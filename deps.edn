@@ -2,7 +2,10 @@
 ;; components, drawn over a datascript graph, with an inspector, a designer, commands and
 ;; a router. It has conventions for its own things (types are entities of the graph) and
 ;; adapts to an application for the rest (co.fwoar.moldable.graph/adapt!).
+;;
+;;   clojure -M:test -e "(require 'co.fwoar.moldable-test) (clojure.test/run-tests 'co.fwoar.moldable-test)"
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
-        datascript/datascript {:mvn/version "1.8.1"}}
+        datascript/datascript {:mvn/version "1.8.1"}
+        org.clojure/data.json {:mvn/version "2.5.1"}}
  :aliases {:test {:extra-paths ["test"]}}}

@@ -1,0 +1,367 @@
+;; (the files and the drawing of what was wiki.ui-store)
+(ns co.fwoar.moldable.store
+  "Where an application keeps its moldable UIs, and what answers the client's
+  requests for them (the JVM side).
+
+    <dir>/<name>.edn             a UI document
+    <dir>/components/<tag>.edn   a composite component, available to every document
+
+  Names and tags are plain ([A-Za-z0-9_-]+), so a name from a request can only
+  ever address a file in those two directories. The application says where the
+  directory is (`configure!`), and hands a drawing what its capabilities read
+  by binding `*given*`."
+  (:require [clojure.java.io :as io]
+            [clojure.pprint :as pprint]
+            [clojure.string :as str]
+            [co.fwoar.moldable.graph :as mg]
+            [co.fwoar.moldable.ui :as ui])
+  (:import (java.io File)))
+
+(defonce ^{:doc "Where the documents are, and how its messages name the application's own files (see `configure!`)."}
+  config
+  (atom {:dir (fn [] (io/file "ui"))
+         :declare-hint "declare it among the graph's types"}))
+
+(defn configure!
+  "Say where the UIs are kept: `:dir` (fn []) -> the directory (asked each time,
+  so it may follow a binding), and `:declare-hint`, how to declare a type a
+  document names that the graph does not have."
+  [m]
+  (swap! config merge m)
+  nil)
+
+(defn- dir ^File [& parts] (apply io/file ((:dir @config)) parts))
+
+(def ^:dynamic *given*
+  "What whoever is drawing hands the components' capabilities, merged into
+  `render`'s options: for an application's own (a page's text, a search) — each
+  made from the request's authority."
+  {})
+
+(def name-re #"[A-Za-z0-9_-]+")
+
+(declare print-doc)
+
+(defn view-tag
+  "The composite a name of the form view:<tag> stands for (its tag as text), or
+  nil: under that name a composite component is read, drawn, designed and saved
+  as a document (co.fwoar.moldable.ui/view->doc)."
+  [name]
+  (second (re-matches #"view:([A-Za-z0-9_-]+)" (str name))))
+
+(defn- edn-files
+  "The .edn files directly in a directory under ui/ -> [[name File] ...], sorted."
+  [& parts]
+  (let [dir ^File (apply dir parts)]
+    (sort-by first
+             (for [^File f (.listFiles dir)
+                   :let [[_ n] (re-matches #"(.+)\.edn" (.getName f))]
+                   :when (and n (.isFile f) (re-matches name-re n))]
+               [n f]))))
+
+(defn library
+  "The composite components in ui/components/ -> {:components {tag definition}
+  :problems [...]}; a file that cannot be read or is malformed is a problem, and
+  is left out."
+  []
+  (reduce (fn [acc [n ^File f]]
+            (let [tag  (keyword n)
+                  path [:ui/components tag]
+                  d    (try (ui/parse (slurp f)) (catch Exception e e))
+                  bad  (if (instance? Exception d)
+                         [{:path path :message (ex-message d)}]
+                         (seq (ui/check-composite path tag d)))]
+              (if bad
+                (update acc :problems into bad)
+                (assoc-in acc [:components tag] d))))
+          {:components {} :problems []}
+          (edn-files "components")))
+
+(defn library-sources
+  "The composite components as written -> {tag-name EDN-text}: what a renderer
+  outside the server (the browser's, the browser's renderer) builds its library from."
+  []
+  (into (sorted-map) (for [[n ^File f] (edn-files "components")] [n (slurp f)])))
+
+(defn names "The UI documents' names." [] (mapv first (edn-files)))
+
+(defn source
+  "A UI document's EDN text, or nil if there is none by that name."
+  [name]
+  (cond
+    (view-tag name)
+    (let [f (dir "components" (str (view-tag name) ".edn"))]
+      (when (.isFile f)
+        (print-doc (ui/view->doc (keyword (view-tag name)) (ui/parse (slurp f))))))
+
+    (re-matches name-re (str name))
+    (let [f (dir (str name ".edn"))]
+      (when (.isFile f) (slurp f)))))
+
+(defn- read-doc
+  "The UI document called `name` -> the document, or an Exception if its text is
+  unreadable; nil if there is none."
+  [name]
+  (when-let [text (source name)]
+    (try (ui/parse text) (catch Exception e e))))
+
+(defn page
+  "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
+  \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table
+  its interaction runs on) \"source\"}, or nil if there is none. `given` is the
+  state to draw it in ({\"slot\" value}, over the document's initial values);
+  `grant` is what its queries may call beyond datascript's built-ins (as
+  co.fwoar.moldable.graph/*granted*)."
+  [snapshot name given grant]
+  (when-let [text (source name)]
+    (let [{:keys [components problems]} (library)
+          doc  (read-doc name)
+          bad? (instance? Exception doc)
+          {:keys [title html state regions] found :problems}
+          (if bad?
+            (let [found [{:path [] :message (ex-message doc)}]]
+              {:title name :problems found
+               :html (str "<div class=\"ui-root\">" (ui/problems-html found) "</div>")})
+            (binding [mg/*granted* (merge mg/*granted* grant)]
+              (ui/render snapshot doc (merge *given* {:library components
+                                       :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+      {"name"     name
+       "title"    title
+       "html"     html
+       ;; what the UI drew for named places of the viewer's shell (:region), if any
+       "regions"  (or regions {})
+       "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
+                         {"path" (mapv pr-str path) "message" message}))
+       "state"    (ui/plain (or state {}))
+       "table"    (ui/table (if bad? {} doc) (:db snapshot))
+       "source"   text})))
+
+(defn accept
+  "The view that gathers `command`'s arguments, drawn for a sheet -> {\"title\"
+  \"html\" \"args\" {argument live-source-name}}, or nil when no view accepts the
+  command. `supplied` is the arguments it already has ({\"argument\" value})."
+  [snapshot command supplied]
+  (let [{:keys [components]} (library)]
+    (when-let [[tag d] (ui/accepting components command)]
+      (let [;; a value arrives marked as one ("=…"): the view is given what it says
+            plain (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+            {:keys [title doc args]} (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (plain v)])))
+            {:keys [html]} (ui/render snapshot doc (merge *given* {
+                                                    :library components}))]
+        {"title" title "html" html "args" args}))))
+
+(defn editor
+  "The view that edits a kind of value, drawn with the value as it stands (as
+  written) -> {\"title\" \"html\" \"value\" (the live source the edited value is
+  read from)}, or nil when no view edits that kind."
+  [snapshot kind value]
+  (let [{:keys [components]} (library)]
+    (when-let [[tag d] (ui/editing components kind)]
+      (let [{:keys [title doc] live :value} (ui/edit-view tag d value)
+            {:keys [html]} (ui/render snapshot doc (merge *given* {
+                                                    :library components}))]
+        {"title" title "html" html "value" live}))))
+
+(defn applicable
+  "Which of the UI's tested translators apply to which objects (node refs) ->
+  {translator-id {ref true | presentation}} (co.fwoar.moldable.ui/applicable), or nil if there
+  is no such UI. `source`, when given, is a designer's working copy to ask about
+  in place of the saved document."
+  [snapshot name source refs grant]
+  (let [doc (if (str/blank? source)
+              (read-doc name)
+              (try (ui/parse source) (catch Exception _ nil)))]
+    (when (map? doc)
+      (binding [mg/*granted* (merge mg/*granted* grant)]
+        (ui/applicable snapshot doc refs)))))
+
+(defn listing
+  "Every UI document -> [{\"name\" \"title\" \"doc\" \"exemplifies\" [tag ...]} ...]:
+  what it is called, what it is for, and the components it is an example of."
+  []
+  (vec (for [n (names)
+             :let [doc (read-doc n)
+                   doc (if (map? doc) doc {})]]
+         {"name" n
+          "title" (if (string? (:ui/title doc)) (:ui/title doc) n)
+          "doc" (if (string? (:ui/doc doc)) (:ui/doc doc) "")
+          "exemplifies" (if (sequential? (:ui/exemplifies doc))
+                          (mapv #(subs (str %) 1) (filter keyword? (:ui/exemplifies doc)))
+                          [])})))
+
+(defn vocabulary
+  "Every component a document here may use (co.fwoar.moldable.ui/vocabulary with the library)."
+  []
+  (ui/vocabulary (:components (library))))
+
+;; ------------------------------------------------------------------ designing
+
+(def ^:private key-order
+  [:ui/title :ui/doc :ui/exemplifies :ui/view :ui/state :ui/types :ui/sources :ui/commands :ui/translators
+   :ui/components :ui/layout])
+
+(defn print-doc
+  "A document as EDN text, its keys in the conventional order. (Comments in a
+  hand-written file do not survive a designer's save.)"
+  [doc]
+  (let [ordered (apply array-map (mapcat (fn [k] [k (doc k)])
+                                         (concat (filter #(contains? doc %) key-order)
+                                                 (remove (set key-order) (keys doc)))))]
+    (binding [pprint/*print-right-margin* 100
+              pprint/*print-miser-width* nil
+              *print-namespace-maps* false]
+      ;; pprint ends each map entry with a comma; EDN written by hand has none
+      (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
+
+(def ^:private composite-key-order
+  [:doc :presents :when :title :order :props :example :sources :layout])
+
+(defn print-composite
+  "A composite component as EDN text, its keys in the conventional order."
+  [d]
+  (let [ordered (apply array-map (mapcat (fn [k] [k (d k)])
+                                         (concat (filter #(contains? d %) composite-key-order)
+                                                 (remove (set composite-key-order) (keys d)))))]
+    (binding [pprint/*print-right-margin* 100
+              pprint/*print-miser-width* nil
+              *print-namespace-maps* false]
+      (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
+
+(defn draft
+  "A designer's working copy, edited and drawn without being saved: read
+  `source` (EDN text), apply `commands` in order (co.fwoar.moldable.ui/edit), and draw the
+  result in `state` -> {\"source\" (the new text) \"title\" \"html\" (each node of the
+  layout boxed with its path) \"problems\" \"state\" \"table\" \"outline\" \"sources\"
+  [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
+  EDN-text}}. A command that cannot apply
+  leaves the text as it was and says why in \"error\"."
+  [snapshot source commands given grant]
+  (let [{:keys [components problems]} (library)
+        before (ui/parse source)
+        [doc error] (try [(reduce #(ui/edit %1 components %2) before commands) nil]
+                         (catch clojure.lang.ExceptionInfo e [before (ex-message e)]))
+        {:keys [title html state] found :problems}
+        (binding [mg/*granted* (merge mg/*granted* grant)]
+          (ui/render snapshot doc (merge *given* {:library components :design? true
+                                   :state (into {} (for [[k v] given] [(keyword k) v]))})))]
+    (cond-> {"source"   (print-doc doc)
+             "title"    title
+             "html"     html
+             "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
+                               {"path" (mapv pr-str path) "message" message}))
+             "state"    (ui/plain (or state {}))
+             "table"    (ui/table doc (:db snapshot))
+             "outline"  (ui/outline doc components)
+             "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
+                               {"name" (name k)
+                                "query" (ui/format-query (:query src))
+                                "inputs" (if (seq (:inputs src)) (pr-str (vec (:inputs src))) "")}))
+             "slots"    (into {} (for [[k v] (when (map? (:ui/state doc)) (:ui/state doc))]
+                                   [(name k) (if (nil? v) "" (pr-str v))]))
+             ;; the parts of the interaction a designer edits as EDN
+             "keys"     (into {} (for [k [:ui/commands :ui/translators :ui/types]]
+                                   [(name k) (if (contains? doc k)
+                                               (binding [pprint/*print-right-margin* 60]
+                                                 (str/trim (with-out-str (pprint/pprint (doc k)))))
+                                               "")]))}
+      error (assoc "error" error))))
+
+(declare drawn-problems)
+
+(defn save!
+  "Write a UI document's text to ui/<name>.edn -> {\"name\" \"problems\" n}. The
+  text must read as a document; one with problems is saved all the same (it
+  draws as their list), since a half-made UI is still worth keeping."
+  [name source]
+  (if-let [tag (view-tag name)]
+    ;; a view document is saved as the composite it stands for
+    (let [doc  (ui/parse (str source))
+          view (ui/doc->view doc)
+          f    (dir "components" (str tag ".edn"))
+          lib  (dissoc (:components (library)) (keyword tag))]
+      (.mkdirs (.getParentFile f))
+      (spit f (print-composite view))
+      {"name" name
+       "problems" (+ (count (ui/check doc lib))
+                     (count (ui/check-composite [(keyword tag)] (keyword tag) view)))})
+    (do
+      (when-not (re-matches name-re (str name))
+        (throw (ex-info "a UI's name is letters, digits, - and _" {:status 400})))
+      (let [doc (ui/parse (str source))
+            f   (dir (str name ".edn"))]
+        (.mkdirs (.getParentFile f))
+        (spit f source)
+        {"name" name "problems" (count (ui/check doc (:components (library))))}))))
+
+(defn- presented-types
+  "Every presentation type a layout's components are told to give their rows
+  (a :presents prop: a type, or one per column)."
+  [layout]
+  (for [node (tree-seq sequential? seq layout)
+        :when (map? node)
+        t (let [p (:presents node)] (if (sequential? p) p [p]))
+        :when (keyword? t)]
+    t))
+
+(defn undeclared-types
+  "The types a document or a composite names that nothing declares: not in the
+  graph's hierarchy (graph/types.json), nor in the document's own :ui/types."
+  [snapshot path d]
+  (let [declared (-> #{:command ui/root-type ui/value-root}
+                     (into (map keyword (keys (:parents (mg/type-lattice (:db snapshot))))))
+                     (into (when (map? (:ui/types d)) (keys (:ui/types d)))))
+        used     (concat
+                  (for [t (when (sequential? (:ui/translators d)) (:ui/translators d))
+                        :when (map? t) k [:from :to] :when (keyword? (k t))]
+                    [(k t) "a translator"])
+                  (for [[_ c] (when (map? (:ui/commands d)) (:ui/commands d))
+                        [_ type] (when (sequential? (:args c)) (:args c))
+                        :when (keyword? type)]
+                    [type "a command's argument"])
+                  (when (keyword? (:presents d)) [[(:presents d) ":presents"]])
+                  (for [t (presented-types (or (:ui/layout d) (:layout d)))] [t "a component's :presents"]))]
+    (for [[t where] (distinct used) :when (not (declared t))]
+      {:path path :message (str "type " t " (" where ") is not declared: " (:declare-hint @config)
+                                (when (:ui/layout d) " or the document's :ui/types"))})))
+
+(defn drawn-problems
+  "Draw a well-formed document as a test of it (an example is run, not only
+  read): a query that fails is a problem, and so is a subject it names that is
+  no component."
+  [snapshot doc components]
+  (let [{:keys [html]} (ui/render snapshot doc (merge *given* {:library components}))
+        known (set (map :tag (ui/vocabulary components)))]
+    (concat
+     (undeclared-types snapshot [:types] doc)
+     (for [[_ msg] (re-seq #"<span class=\"g-err mono\">query error: ([^<]*)" html)]
+       {:path [:drawn] :message (str "a query fails: " msg)})
+     (for [tag (:ui/exemplifies doc) :when (not (known tag))]
+       {:path [:ui/exemplifies] :message (str "no component " tag)}))))
+
+(defn check
+  "Every document's and component's problems -> [{:file :path :message} ...]:
+  each well-formed document is drawn over `snapshot` as a test (nil: only read),
+  and a component with an example is run on it."
+  [snapshot]
+  (let [{:keys [components problems]} (library)
+        where (.getName (dir))]
+    (concat
+     (for [p problems] (assoc p :file (str where "/components")))
+     (when snapshot
+       (for [[tag d] (sort-by key components)
+             p (concat (undeclared-types snapshot [tag] d)
+                       ;; a component with an example is run on it, as a document is
+                       (when (:example d)
+                         (let [{:keys [html]} (ui/render snapshot (ui/view->doc tag d)
+                                                         {:library (dissoc components tag)})]
+                           (for [[_ msg] (re-seq #"<span class=\"g-err mono\">query error: ([^<]*)" html)]
+                             {:path [tag :example] :message (str "a query fails on its example: " msg)}))))]
+         (assoc p :file (str where "/components"))))
+     (for [n (names)
+           p (try (let [doc (ui/parse (source n))
+                        ps  (ui/check doc components)]
+                    (if (or (seq ps) (nil? snapshot))
+                      ps
+                      (drawn-problems snapshot doc components)))
+                  (catch Exception e [{:path [] :message (ex-message e)}]))]
+       (assoc p :file (str where "/" n ".edn"))))))

@@ -81,8 +81,8 @@
   and is then granted in its context under the same key. `make` is (fn [env]) ->
   what the component gets (usually a function), made from the drawing's
   environment: {:snapshot :doc :library :state :design? :regions :once} and
-  whatever whoever is drawing passed to `render` (:text, :listing, :search,
-  :models …) — so what a capability reads, it reads under the authority of the
+  :given — whatever else whoever is drawing passed to `render` (:text, :listing,
+  :search, :models …) — so what a capability reads, it reads under the authority of the
   one drawing. The framework has :place and :inspect; an application adds its
   own (a page drawn, a search) before the components that need them."
   [need doc make]
@@ -1160,7 +1160,7 @@
   document's layout in a box carrying its path, for the designer's canvas). A
   document with problems draws as the list of them, not as a partial UI."
   ([snapshot doc] (render snapshot doc nil))
-  ([snapshot doc {:keys [library design? text listing search models] given :state}]
+  ([snapshot doc {:keys [library design?] given :state :as opts}]
    (let [problems (check doc library)
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
          state    (state doc given)
@@ -1171,14 +1171,12 @@
                        (nil? snapshot) "<p class=\"g-empty\">the graph is not available here</p>"
                        :else (let [{expanded :doc} (expand doc library)]
                                (draw {:snapshot snapshot
-                                      :models   models
-                                      :search   search
-                                      :listing  listing
+                                      ;; what whoever draws passed for the capabilities (:text, :search …)
+                                      :given    (dissoc opts :library :state :design?)
                                       :layout   (:ui/layout expanded)
                                       :provided (volatile! {})
                                       :once     (volatile! {})
                                       :regions  regions
-                                      :text     text
                                       :pages    (volatile! {})
                                       :state    state
                                       :design?  design?
