@@ -16,7 +16,8 @@
              :primary-type (fn [db eid]) -> the one type an entity is given
              :href        (fn [ref]) -> an object's address
              :colors      (fn []) -> {:ns of a described object -> the colour of its node in a graph}
-             :link-attr   the attribute by which one object links to another, drawn among a graph's nodes})
+             :link-attr   the attribute by which one object links to another, drawn among a graph's nodes
+             :ident       the attribute an object is named by in a transaction's lookup refs ([\":node/ref\" \"x\"])})
 
   Without a host an entity is its id: no refs, no titles, the type `entity`.
 
@@ -39,7 +40,8 @@
          :primary-type (fn [_db _eid] "entity")
          :href         (fn [ref] (str "/" ref))
          :colors       (fn [] {})
-         :link-attr    nil}))
+         :link-attr    nil
+         :ident        nil}))
 
 (defn adapt!
   "Tell the framework what the application's objects are: a map of any of
@@ -460,3 +462,234 @@
     (let [q (read-query src)]
       (if (vector? q) (mapv str (:in (clauses q))) []))
     (catch #?(:clj Throwable :cljs :default) _ [])))
+
+;; --------------------------------------------------------------------- the store
+;;
+;; The graph is built from layers of transactions kept as JSON-shaped data (so a
+;; file, a browser and a server read them alike): attributes are strings like
+;; ":node/ref", a lookup ref is [":node/ref", "some-page"], converted to keywords
+;; at this boundary. The schema describes itself — one entity per attribute
+;; (:attr/ident, :attr/kind, :attr/layer …) — so a query asks which attributes are
+;; references instead of carrying a list.
+
+(defn vocabulary
+  "graph/schema.json (string keys) -> {:ds datascript-schema, :layer {attr layer},
+  :refs #{ref-typed attrs}}. Only the :db/* keys of each spec reach datascript; the
+  :graph/* ones (layer, doc, label, inverse) are the wiki's own annotations."
+  [schema-json]
+  {:ds    (into {}
+                (for [[a spec] schema-json]
+                  [(kw a) (into {}
+                                (for [[k v] spec
+                                      :when (str/starts-with? k ":db/")]
+                                  [(kw k) (kw v)]))]))
+   :layer (into {} (for [[a spec] schema-json] [(kw a) (get spec ":graph/layer")]))
+   :refs  (set (for [[a spec] schema-json
+                     :when (= ":db.type/ref" (get spec ":db/valueType"))]
+                 (kw a)))})
+
+(defn- lookup-json? [v]
+  (and (vector? v) (= 2 (count v))
+       (string? (first v)) (str/starts-with? (first v) ":")))
+
+(defn- ->lookup [v]
+  (if (lookup-json? v) [(kw (first v)) (second v)] v))
+
+(defn- ->value
+  "A ref attribute's value is a lookup ref or a list of them; other values pass through."
+  [refs a v]
+  (cond
+    (not (contains? refs a)) v
+    (lookup-json? v)         (->lookup v)
+    (sequential? v)          (mapv ->lookup v)
+    :else                    v))
+
+(defn tx->edn
+  "One JSON transaction (entity maps and [op e a v] vectors, string attributes) ->
+  datascript tx-data."
+  [refs tx]
+  (mapv (fn [item]
+          (if (map? item)
+            (into {}
+                  (for [[a v] item
+                        :let [a (kw a)]]
+                    [a (if (= a :db/id) (->lookup v) (->value refs a v))]))
+            (let [[op e a v] item
+                  a (kw a)]
+              (cond-> [(kw op) (->lookup e) a]
+                (> (count item) 3) (conj (->value refs a v))))))
+        tx))
+
+(defn- object-lookup?
+  "Is this a lookup ref by the attribute the application names its objects with?"
+  [v]
+  (and (vector? v) (= 2 (count v)) (some? (:ident @host)) (= (:ident @host) (first v))))
+
+(defn prepare-tx
+  "Validate one *authored* transaction (one a person or a model wrote, as
+  against what a program extracts) against the vocabulary and the current db:
+  an attribute the schema does not have, or one of a `protected` layer, is
+  dropped; a ref to an object that does not exist is minted (`mint`: (fn [ref])
+  -> its entity map); the tx-metadata entity is stamped with :tx/source,
+  :tx/file and :tx/committed.
+  -> {:tx tx-data, :mint-tx tx-data, :minted [refs], :warnings [strings]}.
+  `opts`: {:mint :source (default \"authored\") :protected (layers it may not
+  assert; default #{\"derived\"}) :names {:schema :layer} (how messages name the
+  schema's file and this layer)}."
+  [db {:keys [layer refs]} {:keys [mint source protected names]} tx-json file committed]
+  (let [ident    (:ident @host)
+        source   (or source "authored")
+        protected (or protected #{"derived"})
+        schema-name (or (:schema names) "the schema")
+        layer-name  (or (:layer names) "an authored layer")
+        mint     (or mint (fn [ref] {ident ref}))
+        warnings (volatile! [])
+        minted   (volatile! [])
+        warn     (fn [& xs] (vswap! warnings conj (apply str file ": " xs)))
+        exists?  (fn [ref] (some? (entid db ref)))
+        want     (fn [ref]
+                   (when (and (string? ref)
+                              (not (exists? ref))
+                              (not (some #{ref} @minted)))
+                     (vswap! minted conj ref)))
+        want-val (fn [v]
+                   (cond
+                     (object-lookup? v) (want (second v))
+                     (sequential? v)  (run! #(when (object-lookup? %) (want (second %))) v)))
+        ok-attr? (fn [a]
+                   (cond
+                     (= a :db/id) true
+                     (not (contains? layer a))
+                     (do (warn "unknown attribute " a
+                               " (add it to " schema-name ") — dropped")
+                         false)
+                     (and (protected (layer a)) (not= a ident))
+                     (do (warn a " is " (layer a) "-derived; " layer-name " must not assert it — dropped")
+                         false)
+                     :else true))
+        stamp    (cond-> {:tx/source source :tx/file file}
+                   committed (assoc :tx/committed committed))
+        meta?    (fn [item] (and (map? item) (= "datomic.tx" (:db/id item))))
+        out      (reduce
+                  (fn [out item]
+                    (cond
+                      (meta? item)
+                      (do (want-val (:tx/basis item))
+                          (conj out (merge item stamp)))
+
+                      (map? item)
+                      (let [ent (into {} (filter (fn [[a _]] (ok-attr? a))) item)]
+                        (run! want-val (vals ent))
+                        (want (get ent ident))
+                        (conj out ent))
+
+                      :else
+                      (let [[op e a v] item]
+                        (if (ok-attr? a)
+                          (do (when (object-lookup? e) (want (second e)))
+                              (when (not= op :db/retract) (want-val v))
+                              (conj out item))
+                          out))))
+                  []
+                  (tx->edn refs tx-json))
+        out      (if (some meta? out)
+                   out
+                   (conj out (assoc stamp :db/id "datomic.tx")))
+        minted   @minted]
+    (when (seq minted)
+      (warn "minted " (count minted) " node(s) with no page: "
+            (str/join ", " (take 8 minted))
+            (when (> (count minted) 8) ", …")))
+    {:tx       out
+     :mint-tx  (mapv mint minted)
+     :minted   minted
+     :warnings @warnings}))
+
+(declare derived-types)
+
+(defn build-db
+  "Build the graph from its layers: the schema, then the *base* transactions (what
+  a program extracted, taken as they are), then the *authored* files in order
+  (each validated: `prepare-tx`), and last what follows from them (each object's
+  types). All inputs are JSON-shaped data: `schema` is {\":attr\" {\":db/…\"
+  \":graph/layer\" …}}, `base` a seq of transactions, `authored` a seq of {:file
+  :data tx-json :committed iso-string}; `opts` is `prepare-tx`'s, with :names
+  {:types} too.
+  -> {:db, :warnings [strings], :llm-report [{:file :datoms :minted}]}."
+  [{:keys [schema base authored opts]}]
+  (let [vocab (vocabulary schema)
+        conn  (d/create-conn (:ds vocab))]
+    ;; the vocabulary describes itself: one entity per attribute of the schema, so a
+    ;; query can ask which attributes are references, or belong to a layer, instead
+    ;; of carrying a list of them that goes stale
+    (when (contains? (:ds vocab) :attr/ident)
+      (d/transact! conn
+                   (conj (vec (for [[a spec] (sort-by key schema)]
+                                (cond-> {:attr/ident (kw a)
+                                         :attr/kind  (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")}
+                                  (get spec ":graph/layer") (assoc :attr/layer (get spec ":graph/layer"))
+                                  (true? (get spec ":graph/sensitive")) (assoc :attr/sensitive true)
+                                  (get spec ":graph/doc")   (assoc :attr/doc (get spec ":graph/doc")))))
+                         {:db/id "datomic.tx" :tx/source "schema" :tx/label "attributes"})))
+    (doseq [tx base]
+      (d/transact! conn (tx->edn (:refs vocab) tx)))
+    (let [{:keys [warnings report]}
+          (reduce
+           (fn [acc {:keys [file data committed]}]
+             (if-not (sequential? data)
+               (update acc :warnings conj
+                       (str file ": must be a JSON array of tx-data — skipped"))
+               (let [prep (prepare-tx @conn vocab opts data file committed)
+                     acc  (update acc :warnings into (:warnings prep))]
+                 (try
+                   (when (seq (:mint-tx prep))
+                     (d/transact! conn (conj (:mint-tx prep)
+                                             {:db/id     "datomic.tx"
+                                              :tx/source (or (:source opts) "authored")
+                                              :tx/label  "minted refs"
+                                              :tx/file   file})))
+                   (let [rep (d/transact! conn (:tx prep))]
+                     (update acc :report conj
+                             {:file   file
+                              :datoms (count (:tx-data rep))
+                              :minted (count (:minted prep))}))
+                   (catch #?(:clj Throwable :cljs :default) e
+                     (update acc :warnings conj
+                             (str file ": transaction failed (" (ex-message e)
+                                  ") — skipped")))))))
+           {:warnings [] :report []}
+           authored)
+          ;; what follows from the two layers: every node's types (see `derived-types`)
+          {:keys [tx] derived-warnings :warnings} (derived-types @conn (get-in opts [:names :types]))]
+      (when (seq tx)
+        (d/transact! conn (conj tx {:db/id "datomic.tx" :tx/source "derived" :tx/label "types"})))
+      {:db @conn :warnings (into warnings derived-warnings) :llm-report report})))
+
+(defn derived-types
+  "What the graph adds once its layers are in: for every object (an entity
+  with the application's :ident attribute), :entity/isa — its primary type, the computed types whose query finds it,
+  and all their supertypes. -> {:tx tx-data :warnings [strings]}. A computed
+  type's query is run on the db as it stands, so it sees :entity/type but not
+  another computed type."
+  ([db] (derived-types db nil))
+  ([db types-name]
+  (let [lattice  (type-lattice db)
+        ident    (:ident @host)
+        closure  (fn [t] (cons t (supertypes lattice t)))
+        warnings (volatile! [])
+        computed (reduce
+                  (fn [m [type text]]
+                    (try
+                      (reduce (fn [m eid] (if (integer? eid) (update m eid (fnil conj []) type) m))
+                              m
+                              (map first (d/q (read-query text) db)))
+                      (catch #?(:clj Throwable :cljs :default) e
+                        (vswap! warnings conj (str (or types-name "the types") ": the :when of type " type
+                                                   " cannot be run (" (ex-message e) ") — it has no members"))
+                        m)))
+                  {}
+                  (sort (:when lattice)))]
+    {:warnings @warnings
+     :tx (vec (for [[eid] (when ident (d/q '[:find ?e :in $ ?a :where [?e ?a]] db ident))
+                    :let [types (distinct (mapcat closure (cons (primary-type db eid) (get computed eid))))]]
+                {:db/id eid :entity/isa (vec types)}))})))

@@ -27,6 +27,40 @@
              :href         (fn [ref] (str "/people/" ref))
              :link-attr    :person/knows}))
 
+(deftest the-store-builds-another-applications-graph
+  (adapt!)
+  (g/adapt! {:ident :person/id})
+  (let [schema {":person/id"    {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":person/name"  {":graph/layer" "base"}
+                ":person/knows" {":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many"
+                                 ":graph/layer" "authored"}
+                ":type/name"    {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":type/isa"     {":db/cardinality" ":db.cardinality/many" ":graph/layer" "base"}
+                ":entity/isa"   {":db/cardinality" ":db.cardinality/many" ":graph/layer" "derived"}
+                ":attr/ident"   {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":attr/kind"    {":graph/layer" "base"}
+                ":attr/layer"   {":graph/layer" "base"}
+                ":tx/source"    {":graph/layer" "base"}
+                ":tx/label"     {":graph/layer" "base"}
+                ":tx/file"      {":graph/layer" "base"}}
+        {:keys [db warnings llm-report]}
+        (g/build-db {:schema schema
+                     :base [[{":type/name" "person"}
+                             {":person/id" "ada" ":person/name" "Ada"}]]
+                     :authored [{:file "people/0001.json"
+                                 :data [{":person/id" "ada" ":person/knows" [[":person/id" "grace"]]
+                                         ":person/name" "Ada L." ":entity/isa" ["wizard"] ":nope/x" 1}]}]})]
+    (is (= [{:file "people/0001.json" :datoms 5 :minted 1}] llm-report))
+    (testing "an authored layer asserts what is its own, and a ref it names is minted"
+      (is (= #{"grace"} (set (d/q '[:find [?k ...] :where [?a :person/id "ada"] [?a :person/knows ?g] [?g :person/id ?k]] db))))
+      (is (= "Ada L." (:person/name (d/entity db [:person/id "ada"]))) "an attribute of an unprotected layer may be asserted"))
+    (testing "what is derived or unknown is dropped, with a warning"
+      (is (some #(re-find #":entity/isa is derived-derived; an authored layer must not assert it" %) warnings))
+      (is (some #(re-find #"unknown attribute :nope/x \(add it to the schema\)" %) warnings)))
+    (testing "every object has its types, and the schema describes itself"
+      (is (= #{"person"} (:entity/isa (d/entity db [:person/id "grace"]))))
+      (is (= "ref" (:attr/kind (d/entity db [:attr/ident :person/knows])))))))
+
 (deftest another-application
   (adapt!)
   (let [doc {:ui/title "People"
