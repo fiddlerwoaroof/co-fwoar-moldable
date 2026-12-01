@@ -1362,6 +1362,20 @@
              (behaviour-mark "router" {:live (when as (live-name as :current))
                                        :routes (g/print-form (vec routes))}))})
 
+(register! :scroll-observer
+  {:kind :behaviour
+   :doc "invisible: watches the page scroll past the elements a source's rows name (the column \"id\") and provides, live, the one being read — the last to have passed the top — as :reading, for a heading index to follow"
+   :props {:source {:type :source :required true :doc "what to watch: rows with an \"id\" column — a Markdown block's :sections"}}
+   :provides {:reading {:doc "the id being read (made in the browser as the page scrolls)" :columns ["id"] :live true
+                        :rows (fn [_ _ _] [])}}
+   :render (fn [_ {:keys [source as]} _]
+             (let [{:keys [columns rows]} (when-not (:waiting source) ((:records source)))
+                   at (or (first (keep-indexed (fn [i c] (when (= "id" c) i)) columns)) 0)]
+               ;; the ids, one after another (an id holds no space)
+               (behaviour-mark "scroll-observer"
+                               {:live (when as (live-name as :reading))
+                                :ids  (str/join " " (keep #(nth % at nil) rows))})))})
+
 (register! :links
   {:kind :control
    :doc "a row of links, as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked"

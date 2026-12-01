@@ -1,0 +1,779 @@
+(ns co.fwoar.moldable.client
+  "Moldable UIs in the viewer — /ui lists them, /ui/<name> shows one (the wiki
+  page moldable-ui).
+
+  The server draws a UI (GET /api/ui/<name>: wiki.ui); this places the HTML,
+  hydrates the views graph.js knows how to make interactive, and runs the
+  interaction, which is CLIM's. Components wire no events. Everything that
+  stands for something is a *presentation* — an element carrying data-pt (its
+  presentation type) and data-pobj (the object) — and one listener on the UI's
+  root turns a DOM event into \"this object, of this type, in this context\",
+  then asks the command table which *translator* applies
+  (co.fwoar.moldable.interact/applicable). The winner's command runs. Sensitivity (the
+  hover highlight), the pointer documentation and the menu come from that same
+  test, so nothing looks clickable that is not.
+
+  The context is \"command\" at the top level. A command run without one of its
+  arguments *accepts* it: the context becomes the argument's type, and the
+  presentations that can supply it are the sensitive ones until one is chosen
+  or Esc aborts.
+
+  The state (the frame's slots) lives here and in the address; an effect that
+  changes it asks the server to draw the UI again and swaps in what differs."
+  (:require [clojure.string :as str]
+            [shadow.cljs.modern :refer [js-await]]
+            [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
+            [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.grid]
+            [co.fwoar.moldable.live :as live]
+            [co.fwoar.moldable.route :as route]
+            [co.fwoar.moldable.sheet :as sheet]))
+
+(defonce ^{:doc "The running UI: its name, command table, state, input context,
+  the pending accept ({:type :prompt :resolve :reject}), the server's answers for
+  tested translators, and — while a designer is trying its working copy — :draw
+  ((fn [state]) draws the copy in that state) and :source (its text)."}
+  rt
+  (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {}
+         :draw nil :source nil}))
+
+(defonce ^{:doc "The view last chosen for each type of object, so walking from
+  person to person stays on \"Works\"."} tabs (atom {}))
+
+(defonce ^{:doc "The effects an application added: name -> (fn [[a b c] at])."} effects (atom {}))
+
+(defn effect!
+  "Say what an effect of the application's own does (one it added to the command
+  table: co.fwoar.moldable.ui/extend-table!). `f` is (fn [[a b c] at]) — the
+  effect's arguments, substituted, and the element the command came from — and
+  answers whether the state changed, or a promise of that."
+  [name f]
+  (swap! effects assoc name f)
+  nil)
+
+(defn plain "An effect's argument as plain data: a presentation's object, or a literal." [x]
+  (if (map? x) (:object x) x))
+
+(defn value-text "An effect's argument that is a value, as its text (without the mark of one)." [x]
+  (let [v (str (plain x))] (if (str/starts-with? v "=") (subs v 1) v)))
+
+(defonce ^{:doc "What else is done to a UI once it is drawn: [(fn [root])]."} drawn (atom []))
+(defn on-draw! "Have `f` (fn [root]) run on each drawn UI or part of one (to enhance what was drawn)." [f]
+  (swap! drawn conj f) nil)
+
+(defonce ^{:doc "What else listens on a UI's root: [(fn [root])]."} attached (atom []))
+(defn on-attach! "Have `f` (fn [root]) run when the listener is put on a UI's root (to add its own)." [f]
+  (swap! attached conj f) nil)
+
+(defn- env [] (select-keys @rt [:table :context :tested]))
+
+(defn ui-path [name given]
+  (str (dom/api "ui/" (enc name))
+       (when (seq given) (str "?state=" (enc (js/JSON.stringify (clj->js given)))))))
+
+;; ------------------------------------------------------------------ presenting
+
+(defn presentation-at
+  "The innermost presentation at an event target -> {:el :type :object :eid
+  :view}, or nil."
+  [target root]
+  (let [el (dom/closest target "[data-pt]")]
+    (when (and el (.contains root el))
+      {:el     el
+       :type   (dom/data el "pt")
+       :also   (some-> (dom/data el "pisa") (str/split #" ")) ; its computed types
+       :object (dom/data el "pobj")
+       :value? (some? (dom/data el "pvalue")) ; a plain value, not an entity
+       :eid    (some-> (dom/data el "eid") js/Number)
+       :view   (some-> (dom/closest el ".ui-view") (dom/data "view"))})))
+
+(declare fire!)
+
+(defn hydrate!
+  "Direct manipulation, which is not a command: a force graph can be dragged,
+  panned and zoomed (graph.js). Everything else is whole as the server drew it,
+  and what can be done to it is a gadget's command. A graph is laid out for its
+  box, so one in a hidden tab waits until its tab is shown (`shown?`)."
+  ([root] (hydrate! root false))
+  ([root shown?]
+   (doseq [f @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
+   ;; a :dialog whose slot holds something is shown as a sheet
+   (sheet/attach! (or (dom/closest root ".ui-root") root))
+   (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))
+           :let [view (dom/data fig "view")]
+           :when (and (= "graph" view)
+                      (not (dom/data fig "waiting"))
+                      (or shown? (not (dom/closest fig ".ui-tab-panel[hidden]"))))]
+     (dom/hydrate-view!
+      ($ fig ".dl-out")
+      {:src    (dom/data fig "q")
+       :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
+       :view   view
+       :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
+      ;; a draggable graph takes its nodes' clicks itself: hand a plain click
+      ;; back as the select gesture on that node's presentation
+      (fn [eid]
+        (let [el   ($ fig (str ".g-node[data-eid=\"" eid "\"]"))
+              root (dom/closest fig ".ui-root")
+              p    (when (and el root) (presentation-at el root))
+              hit  (when p (first (interact/applicable (env) p "select")))]
+          (when hit (fire! hit p))))))))
+
+(defn- show-tab!
+  "An inspector shows one of its views at a time."
+  [inspector name remember?]
+  (when inspector
+    (let [mine (fn [sel] (filter #(= inspector (dom/closest % ".ui-inspector")) ($$ inspector sel)))]
+      (when (some #(= name (dom/data % "tab")) (mine ".ui-tabs [data-tab]"))
+        (doseq [b (mine ".ui-tabs [data-tab]")]
+          (dom/class! b "active" (= name (dom/data b "tab"))))
+        (doseq [panel (mine ".ui-tab-panel")]
+          (set! (.-hidden panel) (not= name (dom/data panel "tab")))
+          (when (and (not (.-hidden panel)) (not (dom/data panel "hydrated")))
+            (dom/data! panel "hydrated" "1")
+            (hydrate! panel true)))
+        (when remember?
+          (swap! tabs assoc (dom/data inspector "type") name))))))
+
+(defn restore-tabs! [root]
+  (doseq [ins (if (dom/matches? root ".ui-inspector") [root] ($$ root ".ui-inspector"))]
+    (when-let [first-tab ($ ins ".ui-tabs [data-tab]")]
+      (show-tab! ins (or (@tabs (dom/data ins "type")) (dom/data first-tab "tab")) false))))
+
+(defn load-applicable!
+  "Ask the server which tested translators (a :when or a :value query) apply to
+  the objects now on the page -> a promise."
+  [root]
+  (swap! rt assoc :tested {})
+  (let [objects (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))]
+    (if (or (empty? objects) (not-any? #(get % "tested") (get-in @rt [:table "translators"])))
+      (js/Promise.resolve nil)
+      (-> (dom/post-json (dom/api "ui-applicable")
+                         ;; a designer asks about its working copy, which is not on the server
+                         {:name (:name @rt) :source (or (:source @rt) "") :objects objects})
+          (.then (fn [out] (swap! rt assoc :tested out)))
+          (.catch (fn [_] nil)))))) ; tested translators stay inapplicable
+
+;; ------------------------------------------------------------------- redrawing
+
+(defn- pointer-doc! [text] (dom/text! ($ "#ui-pointer-doc") text))
+
+(defn- signature
+  "What makes a drawn part what it is: redrawn only when this differs."
+  [el]
+  ;; …and whether a sheet is open: its contents are the same either way
+  (str (dom/data el "in") (dom/data el "slot") (dom/data el "open") (.-innerHTML el)))
+
+(defn- showing?
+  "Is the UI called `name` still what the viewer shows? As /ui/<name>, or as a
+  page's view (show-page)."
+  [name]
+  (let [cur (dom/current)]
+    (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))))
+
+(defn redraw!
+  "Draw the UI again in the current state and swap in what differs: the views
+  and slots are matched up in order, and one whose markup is unchanged is left
+  alone (its sort order, a dragged graph). -> a promise."
+  []
+  (let [{:keys [name draw]} @rt
+        given (into {} (remove (comp nil? val) (:state @rt)))]
+    (if draw
+      (draw given) ; a designer's working copy: it draws itself
+      (do
+        ;; the state travels in the address — unless the UI is a page's view, whose
+        ;; address is the page's own
+        (when-not (:route @rt)
+          (.pushState js/history nil ""
+                      (str (dom/ui-href name) (when (seq given) (str "?" (dom/query-string given))))))
+        (-> (dom/fetch-json (ui-path name given))
+            (.then
+             (fn [ui]
+               (let [root (dom/mount ".ui-root")]
+                 (when (and root (showing? name))
+                   (swap! rt assoc :state (get ui "state"))
+                   (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))
+                         ;; a region is matched whole: what is in it goes with it
+                         parts ".ui-region, .ui-view, .ui-value, .ui-markdown, .ui-sheet"
+                         outer (fn [el] (remove #(some-> (.-parentElement %) (dom/closest ".ui-region")) ($$ el parts)))
+                         olds  (outer root)
+                         news  (outer fresh)]
+                     (if (not= (count olds) (count news))
+                       (do (dom/html! root (.-innerHTML (.-firstElementChild fresh)))
+                           (hydrate! root)
+                           (restore-tabs! root))
+                       (doseq [[old new] (map vector olds news)
+                               ;; a view inside a swapped view went with its parent
+                               :when (and (.-isConnected old) (not= (signature old) (signature new)))]
+                         (.replaceWith old new)
+                         (hydrate! new)
+                         (restore-tabs! new)))
+                     ;; a drill-down grows to the right: keep its newest pane in view
+                     (doseq [cols ($$ root ".ui-columns")]
+                       (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
+                     (load-applicable! root))))))
+            (.catch (fn [e] (pointer-doc! (.-message e)))))))))
+
+;; -------------------------------------------------------------------- commands
+
+(declare explain! sort-view! show)
+
+(defn- run-effect!
+  "Do one effect -> a promise of whether the state changed. `at` is the element
+  the command came from (a gadget, or the presentation a translator fired on):
+  the effects that act on a view find the view from it."
+  [[effect a b c] at]
+  (let [done    (fn [changed?] (js/Promise.resolve (boolean changed?)))
+        object  (fn [p] (when (map? p) (:object p)))
+        ;; an argument as plain data: a presentation's object, or a literal
+        plain   (fn [x] (if (map? x) (:object x) x))
+        ;; what a slot is given: an object's ref, a value with its mark
+        stored  (fn [x] (if (map? x) (interact/object-key x) (not-empty x)))]
+    (case effect
+      ;; those that only move what is on the screen
+      "fold"      (do (live/fold! (plain a)) (done false))
+      "scroll-to" (do (live/scroll-to! (plain a)) (done false))
+      ;; what an address shows: a UI by its name (the rest of the route table's
+      ;; commands are the application's)
+      "show-ui"   (do (show (str (plain a))) (done false))
+
+      "navigate" (do (when-let [o (object a)] (dom/navigate! (dom/ns-href o))) (done false))
+      "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
+      "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
+      "describe" (let [box ($ "#ui-entity")]
+                   (if (and box (map? a) (some? (:eid a)))
+                     (-> (dom/describe-entity! box (:eid a))
+                         (.catch (fn [e]
+                                   (set! (.-hidden box) false)
+                                   (dom/html! box (str "<span class=\"g-err mono\">" (esc (.-message e)) "</span>"))))
+                         (.then (fn [_]
+                                  (.scrollIntoView box #js {:block "nearest" :behavior "smooth"})
+                                  false)))
+                     (done false)))
+      "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
+      "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
+      ;; the gadgets': every position is an argument
+      "assign"   (do (swap! rt assoc-in [:state (plain a)] (stored b)) (done true))
+      "unassign" (do (swap! rt assoc-in [:state (plain a)] nil) (done true))
+      "tab"      (do (show-tab! (dom/closest at ".ui-inspector") (plain a) true) (done false))
+      "sort"     (-> (sort-view! (dom/closest at ".ui-view") (plain a)) (.then (fn [_] false)))
+      "explain"  (do (explain! (dom/closest at ".ui-view")) (done false))
+      ;; extend the path a slot holds with an object, after the pane the gesture
+      ;; was made in: what was open to its right is replaced
+      "drill"    (let [pane  (some-> (:el b) (dom/closest ".ui-pane"))
+                       depth (some-> pane (dom/data "depth") js/Number)
+                       path  (when (object b) (interact/drill (get-in @rt [:state a]) depth (object b)))]
+                   (when path (swap! rt assoc-in [:state a] path))
+                   (done path))
+      ;; an effect the application added (`effect!`)
+      (if-let [f (get @effects effect)]
+        (-> (js/Promise.resolve (f [a b c] at)) (.then boolean))
+        (done false)))))
+
+(defn- accept!
+  "Wait for the reader to point at something that can be a `type` -> a promise
+  of the presentation, rejected on Esc."
+  [type prompt]
+  (let [root (dom/mount ".ui-root")]
+    (-> (js/Promise.
+         (fn [resolve reject]
+           (swap! rt assoc :context type :accepting {:type type :prompt prompt :resolve resolve :reject reject})
+           (dom/class! root "ui-accepting" true)
+           (doseq [el ($$ root "[data-pt]")]
+             (dom/class! el "ui-acceptable"
+                         (seq (interact/applicable (env) (presentation-at el root) "select"))))
+           (pointer-doc! (interact/accept-prompt prompt type))))
+        (.finally
+         (fn []
+           (swap! rt assoc :context "command" :accepting nil)
+           (dom/class! root "ui-accepting" false)
+           (doseq [el ($$ root ".ui-acceptable")] (dom/class! el "ui-acceptable" false))
+           (pointer-doc! ""))))))
+
+(defn- accept-values!
+  "A command's arguments, asked for in one sheet -> a promise of {argument
+  value} for every argument the sheet holds, rejected if it is cancelled. The
+  sheet shows all the command's arguments at once: what it already has is what a
+  field holds to begin with. It is the view that accepts the command (the server
+  draws it, given the arguments in hand), or, where no view does, a field for
+  each argument. A value comes back marked as one (\"=…\"), as what is typed into
+  any gadget is; an object comes back as its ref."
+  [name cmd supplied]
+  (let [specs  (vec (get cmd "args"))
+        bare   (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+        given  (into {} (for [[i [arg _]] (map-indexed vector specs)
+                              :let [v (nth supplied i nil)]
+                              :when (string? v)]
+                          [arg v]))
+        title  (or (get cmd "doc") name)
+        values (fn [el sources]
+                 (into {} (for [[arg type] specs
+                                :let [v (sheet/live-value el (get sources arg arg))]
+                                :when (some? v)]
+                            [arg (if (= "any" type) (str "=" v) (not-empty (str/trim v)))])))]
+    (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))))
+        (.then (fn [view]
+                 (-> (sheet/accept! {:title (get view "title") :html (get view "html") :ok title})
+                     (.then (fn [el] (values el (get view "args")))))))
+        ;; no view accepts it: a field for each argument
+        (.catch (fn [e]
+                  (if (= "cancelled" (.-message e))
+                    (throw e)
+                    (-> (sheet/accept! {:title title
+                                        :html (sheet/fields (for [[arg _] specs] [arg (bare (get given arg))]))
+                                        :ok title})
+                        (.then (fn [el] (values el {}))))))))))
+
+(defonce ^:private shell-ui (atom nil)) ; the shell's own command table, read once
+
+(defn- shell-table []
+  (or @shell-ui
+      (reset! shell-ui (or (some-> ($ "#shell-ui") .-textContent not-empty js/JSON.parse js->clj (get "table")) {}))))
+
+(defn- command-named
+  "A command by its name: the UI's that is showing, else the shell's own (which
+  every page has: the commands of the route table are there before any page)."
+  [name]
+  (or (get-in @rt [:table "commands" name])
+      (get-in (shell-table) ["commands" name])))
+
+(defn run-command!
+  "Run a command `[name arg ...]`. An argument is a name in `given` (a
+  translator's \"object\" is the presentation it fired on), a literal, or missing
+  — and then it is accepted, one input context per argument. `at` is the element
+  it came from. -> a promise."
+  ([command] (run-command! command {} nil))
+  ([command given] (run-command! command given nil))
+  ([[name & supplied] given at]
+   (if-let [cmd (command-named name)]
+     (let [specs (vec (get cmd "args"))
+           ;; it asks in a sheet when it lacks an argument that is a value, or always
+           ;; does (:sheet) — once: what the sheet gave is not asked for again
+           wanting (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
+                         (map-indexed vector specs))]
+      (if (and (not (::accepted given)) (or wanting (get cmd "sheet")))
+        (-> (accept-values! name cmd (vec supplied))
+            (.then (fn [values]
+                     ;; the sheet held every argument: what it gave stands; what it left
+                     ;; empty — an object, to be pointed at — the command loop accepts
+                     (run-command! (into [name] (map-indexed (fn [i [arg type]]
+                                                               (if (contains? values arg)
+                                                                 (get values arg)
+                                                                 (or (nth supplied i nil) (when (= "any" type) "="))))
+                                                             specs))
+                                   (assoc given ::accepted true) at)))
+            (.catch (fn [_] nil))) ; the sheet was cancelled
+     (let [gather (fn gather [i args]
+                    (if (= i (count specs))
+                      (js/Promise.resolve args)
+                      (let [[arg type] (specs i)
+                            v (nth supplied i nil)]
+                        (if (nil? v)
+                          (js-await [p (accept! type (str (or (get cmd "doc") name) ": " arg))]
+                            (gather (inc i) (assoc args arg p)))
+                          (gather (inc i) (assoc args arg (if (and (string? v) (contains? given v))
+                                                            (get given v)
+                                                            {:object v :eid nil})))))))
+           effects (fn effects [todo args changed?]
+                     (if (empty? todo)
+                       (js/Promise.resolve changed?)
+                       (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
+                         (effects (rest todo) args (or changed? c)))))]
+       (-> (gather 0 {})
+           ;; a command that says what to confirm asks it first, in a sheet, of what it was given
+           (.then (fn [args]
+                    (if-let [question (get cmd "confirm")]
+                      (-> (sheet/accept! {:title (or (get cmd "doc") name)
+                                          :html (str "<p>" (esc question) "</p>"
+                                                     (apply str (for [[arg _] specs :let [v (get args arg)]]
+                                                                  (str "<p class=\"mono\">" (esc (str (if (map? v) (:object v) v))) "</p>"))))
+                                          :ok (or (get cmd "doc") name)})
+                          (.then (fn [_] args)))
+                      args)))
+           (.then (fn [args]
+                    (-> (effects (get cmd "do") args false)
+                        ;; a command of the route table: the address follows it
+                        (.then (fn [changed?]
+                                 (route/executed! name (into {} (for [[k v] args] [k (if (map? v) (:object v) v)])))
+                                 changed?)))))
+           (.then (fn [changed?] (when changed? (redraw!))))
+           (.catch (fn [_] nil)))))) ; an accept aborted
+     (js/Promise.resolve nil))))
+
+(defn fire!
+  "What an applicable translator does: answer the pending argument, or run its
+  command on the presentation."
+  [{:keys [t result]} p]
+  (if-let [accepting (:accepting @rt)]
+    ((:resolve accepting) (or result p))
+    (when-let [command (get t "command")]
+      (run-command! command {"object" p} (:el p)))))
+
+;; --------------------------------------------------------------------- sorting
+
+(defn- sort-view!
+  "Sort a table by a column — the other way, if it is sorted by it already — by
+  having the server draw it again (the view keeps its value presentations)."
+  [fig column]
+  (let [out    ($ fig ".dl-out")
+        column (js/Number column)
+        th     ($ fig (str "th[data-col=\"" column "\"]"))]
+    (if-not (and out th)
+      (js/Promise.resolve nil)
+      (-> (dom/graph-render (dom/data fig "q")
+                            (js/JSON.parse (or (dom/data fig "in") "[]"))
+                            "table"
+                            (cond-> {:sort column :desc (.contains (.-classList th) "asc")}
+                              (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))))
+          (.then (fn [html] (dom/html! out html)))
+          (.catch (fn [e] (pointer-doc! (.-message e))))))))
+
+;; ------------------------------------------------------------------ explaining
+
+(defn- explain!
+  "Ask a model what a view's query finds, and say it under the query."
+  [fig]
+  (let [box    ($ fig ".dl-explanation")
+        button ($ fig ".dl-explain")]
+    (when (and box (not (dom/data box "asked")))
+      (dom/data! box "asked" "1")
+      (set! (.-hidden box) false)
+      (set! (.-disabled button) true)
+      (dom/text! box "asking the model…")
+      (-> (dom/post-json (dom/api "ui-explain") {:query (dom/data fig "q") :inputs (or (dom/data fig "in") "")})
+          (.then (fn [out]
+                   (dom/text! box (get out "text"))
+                   (.remove button)))
+          (.catch (fn [e]
+                    (dom/text! box (str "could not explain: " (.-message e)))
+                    (.removeAttribute box "data-asked")
+                    (set! (.-disabled button) false)))))))
+
+;; ------------------------------------------------------------------------ menu
+
+(defn- close-menu! [] (some-> ($ ".ui-menu") .remove))
+
+(defn- menu!
+  "The menu gesture: every command some translator offers for this presentation
+  -> whether there was anything to show."
+  [p x y]
+  (close-menu!)
+  (let [items (interact/menu-items (env) p)]
+    (when (seq items)
+      (let [menu (.createElement js/document "div")]
+        (set! (.-className menu) "ui-menu")
+        (dom/html! menu
+                   (str "<div class=\"ui-menu-head mono\">" (esc (:type p)) "</div>"
+                        (str/join
+                         (map-indexed
+                          (fn [i {:keys [label gesture-label]}]
+                            (str "<button data-i=\"" i "\">" (esc label)
+                                 (when gesture-label (str "<span class=\"mono\">" gesture-label "</span>"))
+                                 "</button>"))
+                          items))))
+        (dom/on! menu "click"
+                 (fn [ev]
+                   (when-let [b (dom/closest (.-target ev) "button")]
+                     (close-menu!)
+                     (fire! (nth items (js/Number (dom/data b "i"))) p))))
+        (.appendChild (.-body js/document) menu)
+        ;; kept inside the window: on a narrow screen the point touched is often near its edge
+        (let [left-most (+ (.-scrollX js/window) 8)
+              right-most (- (+ (.-scrollX js/window) (.-innerWidth js/window)) (.-offsetWidth menu) 8)]
+          (set! (.. menu -style -left) (str (max left-most (min x right-most)) "px"))
+          (set! (.. menu -style -top) (str y "px")))
+        true))))
+
+;; ------------------------------------------------------------- the long press
+;;
+;; A touch screen has no right button and no hover, so what those give a mouse —
+;; the menu of everything that can be done with an object, which is also where
+;; its pointer documentation is read — is reached there by holding a finger on
+;; the object. It is the same menu gesture, by another route.
+
+(def ^:private long-press-ms 500)
+(def ^:private long-press-slop "How far a held finger may drift, in pixels." 10)
+
+(defonce ^:private press (atom nil)) ; {:timer :x :y} while a finger is down
+(defonce ^:private pressed-at (atom 0)) ; when a long press last opened the menu
+
+(defn- cancel-press! []
+  (when-let [{:keys [timer]} @press] (js/clearTimeout timer))
+  (reset! press nil))
+
+(defn- long-press!
+  "Watch a UI's root for a finger (or pen) held on a presentation."
+  [root presentation-at]
+  (dom/on! root "pointerdown"
+           (fn [ev]
+             (cancel-press!)
+             (when (not= "mouse" (.-pointerType ev))
+               (when-let [p (presentation-at (.-target ev) root)]
+                 (let [x (.-pageX ev) y (.-pageY ev)]
+                   (reset! press {:x x :y y
+                                  :timer (js/setTimeout
+                                          (fn []
+                                            (reset! press nil)
+                                            (when (menu! p x y)
+                                              (reset! pressed-at (js/Date.now))))
+                                          long-press-ms)}))))))
+  (dom/on! root "pointermove"
+           (fn [ev]
+             (when-let [{:keys [x y]} @press]
+               (when (or (> (js/Math.abs (- (.-pageX ev) x)) long-press-slop)
+                         (> (js/Math.abs (- (.-pageY ev) y)) long-press-slop))
+                 (cancel-press!)))))
+  (doseq [type ["pointerup" "pointercancel" "pointerleave"]]
+    (dom/on! root type (fn [_] (cancel-press!)))))
+
+(defn- after-long-press?
+  "Is this the click a finger makes on lifting from a long press? It opened the
+  menu; it is not also a click on what was pressed, nor one that closes the menu."
+  []
+  (< (- (js/Date.now) @pressed-at) 700))
+
+;; ---------------------------------------------------------------- the listener
+
+(defn- gesture
+  "The gesture a click makes, or nil to leave it to the browser (new tab, …)."
+  [ev]
+  (when-not (or (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev) (not= 0 (.-button ev)))
+    (if (.-altKey ev) "describe" "select")))
+
+(defn interact!
+  "Put the one listener on a drawn UI's root."
+  [root]
+  (when (and root (:table @rt))
+    (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>")
+    (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>")
+    (let [lit     (atom nil)
+          unlight (fn []
+                    (some-> @lit (dom/class! "ui-sensitive" false))
+                    (reset! lit nil)
+                    (pointer-doc! (if-let [{:keys [prompt type]} (:accepting @rt)]
+                                    (interact/accept-prompt prompt type)
+                                    "")))]
+      (dom/on! root "mouseover"
+               (fn [ev]
+                 (let [p (presentation-at (.-target ev) root)]
+                   (when-not (= (:el p) @lit)
+                     (unlight)
+                     ;; nothing applies here: it is not sensitive
+                     (when-let [doc (and p (interact/pointer-doc (env) p (some? (:accepting @rt))))]
+                       (reset! lit (:el p))
+                       (dom/class! (:el p) "ui-sensitive" true)
+                       (pointer-doc! doc))))))
+      (dom/on! root "mouseleave" unlight)
+      (dom/on! root "click"
+               (fn [ev]
+                 (let [target (.-target ev)
+                       ;; a gadget: an element naming the command it issues
+                       gadget (dom/closest target "[data-command]")
+                       header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
+                   (cond
+                     ;; a gadget that sends what was typed beside it: its command,
+                     ;; with the text last (a plain value)
+                     (when-let [send (dom/closest target "[data-submit-command]")]
+                       (and (.contains root send)
+                            (do (.preventDefault ev)
+                                (when-not (:accepting @rt)
+                                  (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
+                                    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
+                                                        (str "=" (when area (.-value area))))
+                                                  {} send)))
+                                true)))
+                     nil
+
+                     (and gadget (.contains root gadget))
+                     (do (.preventDefault ev)
+                         (when-not (:accepting @rt)
+                           (run-command! (js->clj (js/JSON.parse (dom/data gadget "command"))) {} gadget)))
+
+                     ;; a table's column header is a gadget too (wiki.views draws it
+                     ;; for every table; here it issues the sort command)
+                     (and header (.contains root header))
+                     (when-not (:accepting @rt)
+                       (run-command! ["sort-view" (dom/data header "col")] {} header))
+
+                     :else
+                     (let [g   (gesture ev)
+                           p   (when g (presentation-at target root))
+                           hit (when p (first (interact/applicable (env) p g)))]
+                       (cond
+                         hit (do (.preventDefault ev) (.stopPropagation ev) (fire! hit p))
+                         ;; while accepting, a click that answers nothing does nothing
+                         (and p (:accepting @rt)) (.preventDefault ev)))))))
+      ;; a gadget whose value changes: its command, with the new value last
+      (dom/on! root "change"
+               (fn [ev]
+                 (when-let [control (dom/closest (.-target ev) "[data-value-command]")]
+                   (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
+                                       ;; text typed into a field is a plain value, marked as one
+                                       ;; (a menu's options carry their own marks)
+                                       (let [v (.-value control)]
+                                         (if (and (dom/data control "value-plain") (not (str/blank? v))) (str "=" v) v)))
+                                 {} control))))
+      (dom/on! root "contextmenu"
+               (fn [ev]
+                 (when-let [p (presentation-at (.-target ev) root)]
+                   ;; a long press may raise this too (Android): the menu is up already
+                   (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
+                     (.preventDefault ev)))))
+      (long-press! root presentation-at)
+      (doseq [f @attached] (f root)))))
+
+(defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
+  accelerators), installed once."} global-listeners
+  (do
+    ;; in the capture phase: the click of a finger lifting from a long press is
+    ;; stopped before anything acts on it
+    (.addEventListener js/document "click"
+                       (fn [ev]
+                         (when (and (after-long-press?) (not (dom/closest (.-target ev) ".ui-menu")))
+                           (.preventDefault ev)
+                           (.stopPropagation ev)))
+                       true)
+    (dom/on! js/document "click"
+             (fn [ev] (when-not (dom/closest (.-target ev) ".ui-menu") (close-menu!))))
+    (dom/on! js/document "keydown"
+             (fn [ev]
+               (when (and (showing? (:name @rt)) (:table @rt))
+                 (cond
+                   (= "Escape" (.-key ev))
+                   (do (close-menu!)
+                       (when-let [{:keys [reject]} (:accepting @rt)] (reject (js/Error. "aborted"))))
+
+                   ;; keystroke accelerators: a command's :key, when not typing somewhere
+                   (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (:accepting @rt)
+                            (dom/closest (.-target ev) "input, textarea, select, [contenteditable]")))
+                   (when-let [[name _] (first (filter (fn [[_ c]] (= (.-key ev) (get c "key")))
+                                                      (get-in @rt [:table "commands"])))]
+                     (.preventDefault ev)
+                     (run-command! [name]))))))
+    true))
+
+;; --------------------------------------------------------------------- showing
+
+(defn start!
+  "Run a drawn UI: its table and state, hydration, the listener, the tested
+  translators. `more` is merged into the runtime (a designer's :draw, :source)."
+  [root {:strs [state table]} name more]
+  (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
+                     :tested {} :draw nil :source nil}
+                    more))
+  (hydrate! root)
+  (restore-tabs! root)
+  (interact! root)
+  (load-applicable! root))
+
+(defn- show-list []
+  (dom/title! "UIs")
+  (-> (dom/fetch-json (dom/api "ui"))
+      (.then
+       (fn [{:strs [uis components]}]
+         (let [cur (dom/current)]
+           (when (and (= "ui" (get cur "kind")) (str/blank? (get cur "name")))
+             (let [item (fn [{:strs [name title doc]}]
+                          (str "<li><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "\">" (esc title) "</a> "
+                               "<span class=\"ui-note mono\">ui/" (esc name) ".edn</span>"
+                               (when (seq doc) (str "<div class=\"ui-note\">" (esc doc) "</div>"))
+                               "</li>"))
+                   bare #(str/replace % #"^:" "")
+                   ;; an example names the components it exemplifies: list them under each
+                   examples (fn [tag]
+                              (str/join ", "
+                                        (for [{:strs [name exemplifies]} uis
+                                              :when (some #{(bare tag)} exemplifies)]
+                                          (str "<a class=\"wl\" href=\"" (esc (dom/ui-href name)) "\">" (esc name) "</a>"))))
+                   row (fn [{:strs [tag kind doc props presents]}]
+                         (str "<tr><td><code>" (esc tag) "</code></td>"
+                              "<td>" (esc (bare kind))
+                              (when presents (str "<div class=\"ui-note\">presents " (esc (bare presents)) "</div>"))
+                              "</td><td>" (esc (or doc "")) "</td>"
+                              "<td class=\"mono\">"
+                              (str/join " " (for [{:strs [name required]} props] (esc (str name (when required "*")))))
+                              "</td><td>" (examples tag) "</td></tr>"))]
+               (dom/set-content!
+                (str "<h1>UIs</h1>"
+                     "<p class=\"g-intro\">Moldable UIs: each is one EDN document in <code>ui/</code> — named "
+                     "Datalog queries, a tree of components over them, and the commands that act on what "
+                     "they show (see <a class=\"wl\" href=\"/moldable-ui\">moldable UI</a>).</p>"
+                     (if (seq uis)
+                       (str "<ul class=\"ui-list ui-index\">" (str/join (map item uis)) "</ul>")
+                       "<p class=\"g-empty\">no UI documents yet (ui/&lt;name&gt;.edn)</p>")
+                     ;; prompt first: say what to find and show, and a model designs it
+                     "<form id=\"ui-ask\" class=\"ui-new ui-ask\"><input name=\"ask\" autocomplete=\"off\" required "
+                     "placeholder=\"Ask for a UI — “the wines I should drink this year, by country”\" /> "
+                     "<button>Ask</button></form>"
+                     "<form id=\"ui-new\" class=\"ui-new\"><input name=\"name\" placeholder=\"new-ui-name\" "
+                     "pattern=\"[A-Za-z0-9_-]+\" required /> <button>Design a new UI</button></form>"
+                     "<h2>Components</h2>"
+                     "<table class=\"g-table\"><thead><tr><th>tag</th><th>kind</th><th>what it is</th>"
+                     "<th>props (* required)</th><th>examples</th></tr></thead><tbody>"
+                     (str/join (map row components))
+                     "</tbody></table>"))
+               (dom/on! ($ "#ui-ask") "submit"
+                        (fn [ev]
+                          (.preventDefault ev)
+                          (let [ask   (str/trim (.get (js/FormData. (.-target ev)) "ask"))
+                                ;; a name from the request's first words, one no UI has yet
+                                words (take 4 (remove #{"the" "a" "an" "of" "my" "me" "i" "show" "find" "for" "to" "and" "all"}
+                                                      (re-seq #"[a-z0-9]+" (str/lower-case ask))))
+                                base  (if (seq words) (str/join "-" words) "asked")
+                                taken (set (map #(get % "name") uis))
+                                name  (first (remove taken (cons base (map #(str base "-" %) (iterate inc 2)))))]
+                            (dom/navigate! (str (dom/ui-href name) "?design=1&first=prompt&ask=" (enc ask))))))
+               (dom/on! ($ "#ui-new") "submit"
+                        (fn [ev]
+                          (.preventDefault ev)
+                          (let [name (str/trim (.get (js/FormData. (.-target ev)) "name"))]
+                            (dom/navigate! (str (dom/ui-href name) "?design=1"))))))))))
+      (.catch (fn [e]
+                (dom/set-content! (str "<h1>UIs</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"))))))
+
+(defonce ^{:doc "Set by co.fwoar.moldable.designer: (fn [name]) shows the designer."} designer (atom nil))
+
+(defn show
+  "The viewer's route for /ui and /ui/<name> (app.js calls it as showUi)."
+  [name]
+  (dom/current! {:kind "ui" :name name})
+  (dom/showing! {:kind "ui" :name name :label "moldable ui"})
+  (route/current! "ui" nil)
+  (swap! rt assoc :draw nil :source nil)
+  (cond
+    (str/blank? name) (show-list)
+
+    (= "1" (get (dom/search-params) "design")) (@designer name)
+
+    :else
+    (do
+      (dom/title! name)
+      ;; the state travels in the address (?slot=value), so a view of a UI can be
+      ;; linked to and the back button undoes a choice
+      (-> (dom/fetch-json (ui-path name (dom/search-params)))
+          (.then
+           (fn [{:strs [title html source] :as ui}]
+             (when (showing? name) ; still here
+                 (dom/title! title)
+                 (dom/set-content!
+                  (str "<h1>" (esc title)
+                       " <a class=\"ui-design-link mono\" href=\"" (esc (dom/ui-href name)) "?design=1\">✎ design</a></h1>"
+                       html
+                       "<details class=\"ui-source mono\"><summary>ui/" (esc name) ".edn</summary>"
+                       "<pre><code>" (esc source) "</code></pre></details>"))
+                 (start! (dom/mount ".ui-root") ui name nil))))
+          (.catch
+           (fn [e]
+             (dom/set-content!
+              (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"
+                   "<p><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
+                   (esc name) " →</a></p>"))))))))
+
+;; the router issues its command, for what the address names, through the one command loop
+(reset! route/run-command (fn [command] (run-command! command {} nil)))
+(reset! route/command-args (fn [name] (mapv first (get (command-named name) "args"))))
+
+;; what the hand-written viewer and the end-to-end test reach by name
+;; a command run by name: what a script outside the command loop asks of it (and the test)
+(unchecked-set js/window "uiRunCommand" (fn [command] (run-command! (js->clj command) {} nil)))
+(unchecked-set js/window "showUi" show)
