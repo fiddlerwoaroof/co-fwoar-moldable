@@ -1,0 +1,544 @@
+;; (the drawing half of what was wiki.views)
+(ns co.fwoar.moldable.views
+  "A Datalog result drawn in one of the framework's views — table, graph,
+  timeline, tree — as HTML that reads without JavaScript; a script only hydrates
+  it (re-sorting a table, dragging a graph from the positions laid out here).
+
+  The force layout is a deterministic port of d3-force's simulation: the same
+  forces and constants, exact pairwise many-body instead of Barnes-Hut, no
+  random jiggle.
+
+  What an entity is called, where it lives and what kind of thing it is are the
+  application's to say (co.fwoar.moldable.graph's host: :describe, :href,
+  :primary-type, :colors). Portable."
+  (:require #?(:clj [clojure.data.json :as json])
+            [clojure.string :as str]
+            [co.fwoar.moldable.graph :as g]
+            [datascript.core :as d])
+  #?(:clj (:import (java.net URLEncoder)
+                   (java.nio.charset StandardCharsets))))
+
+(defn href "An object's address, by its ref: the application's (the host's :href)." [ref] ((:href @g/host) ref))
+
+(def max-rows "Table rows rendered (sorting sees all)." 500)
+(def max-nodes "Nodes a graph draws." 400)
+(def views ["table" "graph" "timeline" "tree"])
+(def ^:private width "The SVG coordinate width; the SVG scales to its box." 720)
+
+;; ----------------------------------------------------------------------- html
+
+(defn esc
+  "HTML-escape text, as the viewer's escapeHtml does."
+  [s]
+  (-> (str s)
+      (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")
+      (str/replace "\"" "&quot;") (str/replace "'" "&#39;")))
+
+(defn- enc
+  "A string as one URL component, as the viewer's encodeURIComponent writes it:
+  everything but letters, digits and - _ . ! ~ * ' ( ) escaped."
+  [s]
+  #?(:clj (-> (URLEncoder/encode (str s) StandardCharsets/UTF_8)
+              ;; URLEncoder writes a space as + and escapes ! ' ( ) ~, which encodeURIComponent leaves
+              (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
+              (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))
+     :cljs (js/encodeURIComponent (str s))))
+(defn url-encode "A string as one URL component." [s] (enc s))
+
+(defn- ns-color
+  "The colour a graph draws a node of this namespace in: the application's (the
+  host's :colors, by the :ns it describes an object with), else a neutral one."
+  [ns]
+  (get ((:colors @g/host) ) ns "var(--ink-soft)"))
+
+(defn- fmt-num [x] (if (and (number? x) (== x #?(:clj (Math/rint (double x)) :cljs (js/Math.round x)))
+                              (< (Math/abs (double x)) 1e15))
+                 (str (long x))
+                 #?(:clj (format "%.2f" (double x)) :cljs (.toFixed x 2))))
+
+;; ------------------------------------------------------------------- entities
+
+(defn presentation-type
+  "The presentation type of a described entity (the interaction model: what
+  kind of thing an element stands for, which decides what a gesture on it does):
+  its :entity/type where the LLM layer gives one, else `page` for an untyped wiki
+  page, else its namespace (source, raw, wp, fact, ann, log, tx), else `entity`.
+  Every type is a subtype of `entity`."
+  [db {:keys [eid]}]
+  (g/primary-type db eid))
+
+(defn- presents
+  "The attributes that make an element a presentation of an entity."
+  [{:keys [pt also ref]}]
+  (str " data-pt=\"" (esc pt) "\""
+       ;; its computed types (author, classified, …), which no chain from pt reaches
+       (when (seq also) (str " data-pisa=\"" (esc (str/join " " also)) "\""))
+       (when ref (str " data-pobj=\"" (esc ref) "\""))))
+
+(defn context
+  "What the renderers share for one result: the db, the schema (for attribute
+  docs), and a memoized describe."
+  [db schema]
+  (let [lattice (delay (g/type-lattice db))]
+    {:db db :schema schema
+     :info (memoize (fn [eid] (let [e (g/describe db eid)]
+                                (assoc e :pt (presentation-type db e)
+                                       :also (g/extra-types db @lattice eid)))))}))
+
+(defn- node-columns
+  "Per column: :eid if the query binds it as an entity, :ref if every (sampled)
+  value is a node's ref, else nil."
+  [{:keys [db]} info rows]
+  (let [cols (if info (:columns info) (map (constantly {}) (first rows)))]
+    (vec (map-indexed
+          (fn [i c]
+            (if (:entity c)
+              :eid
+              (let [vals (take 200 (map #(nth % i nil) rows))]
+                (when (and (seq vals) (every? #(and (string? %) (g/entid db %)) vals))
+                  :ref))))
+          cols))))
+
+(defn- as-eid [{:keys [db]} v kind]
+  (case kind
+    :eid (when (integer? v) v)
+    :ref (g/entid db v)
+    nil))
+
+(defn entity-link
+  "An entity drawn as a link: a presentation of it, at its address."
+  [{:keys [info]} eid]
+  (let [{:keys [ref title ns exists] :as e} (info eid)
+        title (or title (str "#" eid))]
+    (if-not ref
+      (str "<span class=\"g-ent mono\" data-eid=\"" eid "\" title=\"entity " eid "\"" (presents e) ">" (esc title) "</span>")
+      (str "<a class=\"wl g-ent" (when (false? exists) " missing") "\" data-eid=\"" eid "\" href=\"" (esc (href ref))
+           "\" title=\"" (esc ref) "\"" (presents e) "><span class=\"g-ns g-ns-" (esc (or ns "x")) "\">" (esc (or ns ""))
+           "</span>" (esc title) "</a>"))))
+
+(defn title-of
+  "What an entity is called."
+  [{:keys [info]} eid] (or (:title (info eid)) (str "#" eid)))
+
+;; ---------------------------------------------------------------------- table
+
+(defn- json-value
+  "A result value as the browser saw it: keywords spelled \":ns/name\"."
+  [x]
+  (cond (keyword? x) (str x)
+        (map? x) (into {} (for [[k v] x] [(if (keyword? k) (str k) k) (json-value v)]))
+        (coll? x) (mapv json-value x)
+        :else x))
+
+(defn- cell-html [ctx v kind]
+  (let [eid (when kind (as-eid ctx v kind))
+        v   (json-value v)]
+    (cond
+      eid (entity-link ctx eid)
+      (nil? v) "<span class=\"g-nil\">nil</span>"
+      (coll? v) (str "<pre class=\"g-json\">" (esc #?(:clj (json/write-str v) :cljs (js/JSON.stringify (clj->js v)))) "</pre>")
+      (and (string? v) (re-matches #"^:[\w.-]+/[\w*+!?<>=.-]+$" v))
+      (str "<code class=\"g-attr\" title=\"" (esc (get-in (:schema ctx) [v ":graph/doc"] "")) "\">" (esc v) "</code>")
+      (number? v) (esc (fmt-num v))
+      :else (esc v))))
+
+(defn value-presentation
+  "Wrap a drawn value that is not an entity as a presentation of `type` (the framework's
+  interaction model): the element carries the type and the value itself, and is
+  marked a value, so it is never taken for the entity that happens to share its
+  name."
+  [type v html]
+  (str "<span class=\"g-val\" data-pt=\"" (esc (if (keyword? type) (name type) (str type))) "\""
+       " data-pobj=\"" (esc (if (keyword? v) (str v) (str v))) "\" data-pvalue=\"1\">" html "</span>"))
+
+(defn- typed-cell
+  "A cell; one that holds a plain value in a column given a presentation type is a
+  presentation of that type."
+  [ctx v kind type]
+  (let [html (cell-html ctx v kind)]
+    (if (and type (some? v) (not (coll? v)) (not (and kind (as-eid ctx v kind))))
+      (value-presentation type v html)
+      html)))
+
+(defn- sort-key [ctx v kind]
+  (if-let [eid (when kind (as-eid ctx v kind))]
+    (str/lower-case (title-of ctx eid))
+    v))
+
+(defn- compare-keys [a b]
+  (if (and (number? a) (number? b))
+    (compare (double a) (double b))
+    (compare (str/lower-case (str (json-value a))) (str/lower-case (str (json-value b))))))
+
+(defn- table [ctx info rows {:keys [sort desc types]}]
+  (let [kinds (node-columns ctx info rows)
+        cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
+        scol  (if (and (integer? sort) (< -1 sort (count cols))) sort (dec (count cols)))
+        desc? (if (some? desc) (boolean desc) (boolean (and (seq rows) (number? (nth (first rows) scol nil)))))
+        keyed (sort-by #(sort-key ctx (nth % scol nil) (nth kinds scol nil))
+                       (fn [a b] (cond-> (compare-keys a b) desc? -))
+                       rows)
+        shown (take max-rows keyed)]
+    (str "<table class=\"g-table\"><thead><tr>"
+         (apply str (map-indexed (fn [i c]
+                                   (str "<th data-col=\"" i "\" class=\"" (when (= i scol) (if desc? "desc" "asc")) "\">"
+                                        (esc c) "</th>"))
+                                 cols))
+         "</tr></thead><tbody>"
+         (apply str (for [r shown]
+                      (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (typed-cell ctx v (nth kinds i nil) (nth types i nil)) "</td>")) r))
+                           "</tr>")))
+         "</tbody></table>"
+         (when (> (count rows) max-rows)
+           (str "<p class=\"g-more mono\">showing " max-rows " of " (count rows) " rows</p>")))))
+
+;; ------------------------------------------------------------------- timeline
+
+(defn- year-fmt [y] (if (neg? y) (str (- (long y)) " BC") (str (long y))))
+
+(defn- timeline [ctx info rows]
+  (let [kinds (node-columns ctx info rows)
+        ic    (or (first (keep-indexed (fn [i k] (when k i)) kinds)) -1)
+        nums  (filterv (fn [i] (and (not= i ic) (some #(number? (nth % i nil)) rows)))
+                       (range (count (first rows))))]
+    (if (or (neg? ic) (empty? nums))
+      ["<p class=\"g-empty\">A timeline needs an entity column and a numeric (year) column — e.g. <code>[:find ?p ?born ?died …]</code>.</p>" ""]
+      (let [[sc ec] nums
+            items (->> rows
+                       (keep (fn [r]
+                               (let [start (when (number? (nth r sc)) (nth r sc))
+                                     end   (if (and ec (number? (nth r ec))) (nth r ec) start)
+                                     eid   (as-eid ctx (nth r ic) (nth kinds ic))]
+                                 (when (and start eid) {:eid eid :start start :end end}))))
+                       (sort-by (juxt :start :end)))]
+        (if (empty? items)
+          ["<p class=\"g-empty\">No rows with a year.</p>" ""]
+          (let [mn    (apply min (map :start items))
+                mx    (apply max (map :end items))
+                pad   (max 5 (Math/round (* (- mx mn) 0.04)))
+                lo    (- mn pad) hi (+ mx pad)
+                W     width
+                label (min 240 (* W 0.34))
+                row   22
+                H     (+ 30 (* (count items) row))
+                x     (fn [y] (+ label (* (/ (- y lo) (double (if (zero? (- hi lo)) 1 (- hi lo)))) (- W label 12))))
+                step  (or (first (filter #(<= (/ (- hi lo) %) 10) [1 5 10 25 50 100 250 500])) 1000)
+                ticks (range (* (Math/ceil (/ lo (double step))) step) (inc hi) step)]
+            [(str "<svg class=\"g-timeline\" viewBox=\"0 0 " W " " H "\" width=\"100%\" height=\"" H "\" role=\"img\" aria-label=\"timeline\">"
+                  (apply str (for [t ticks]
+                               (str "<line class=\"tl-grid\" x1=\"" (fmt-num (x t)) "\" x2=\"" (fmt-num (x t)) "\" y1=\"18\" y2=\"" H "\"/>"
+                                    "<text class=\"tl-tick\" x=\"" (fmt-num (x t)) "\" y=\"12\">" (year-fmt t) "</text>")))
+                  (apply str (map-indexed
+                              (fn [i {:keys [eid start end]}]
+                                (let [{:keys [ref] :as e} ((:info ctx) eid)
+                                      title (title-of ctx eid)
+                                      y  (+ 26 (* i row))
+                                      x0 (x start)
+                                      x1 (max (x end) (+ x0 3))
+                                      span (if (not= end start) (str (year-fmt start) "–" (year-fmt end)) (year-fmt start))
+                                      lbl (if (> (count title) 34) (str (subs title 0 32) "…") title)]
+                                  (str "<a data-eid=\"" eid "\" href=\"" (if ref (esc (href ref)) "#") "\"" (presents e) "><title>" (esc title) " · " span "</title>"
+                                       "<text class=\"tl-label\" x=\"" (fmt-num (- label 8)) "\" y=\"" (+ y 11) "\">" (esc lbl) "</text>"
+                                       "<rect class=\"tl-bar" (when (= end start) " tl-point") "\" x=\"" (fmt-num x0) "\" y=\"" (+ y 2)
+                                       "\" width=\"" (fmt-num (- x1 x0)) "\" height=\"12\" rx=\"2\"/></a>")))
+                              items))
+                  "</svg>")
+             (str " · " (count items) " on the timeline, " (year-fmt mn) "–" (year-fmt mx))]))))))
+
+;; ----------------------------------------------------------------------- tree
+
+(defn- tree [ctx info rows]
+  (let [kinds (node-columns ctx info rows)
+        cols  (vec (keep-indexed (fn [i k] (when k i)) kinds))]
+    (if (< (count cols) 2)
+      ["<p class=\"g-empty\">A tree needs two node columns: child then parent (e.g. <code>[:find ?narrow ?broad :where [?narrow :rel/broader ?broad]]</code>).</p>" ""]
+      (let [[cc pc] cols
+            pairs (keep (fn [r] (let [c (as-eid ctx (nth r cc) (nth kinds cc))
+                                      p (as-eid ctx (nth r pc) (nth kinds pc))]
+                                  (when (and c p) [c p])))
+                        rows)
+            kids  (reduce (fn [m [c p]] (update m p (fnil conj #{}) c)) {} pairs)
+            child? (set (map first pairs))
+            by-title (fn [es] (sort-by #(str/lower-case (title-of ctx %)) es))
+            roots (by-title (remove child? (keys kids)))
+            seen  (volatile! #{})
+            li    (fn li [e depth]
+                    (if (or (@seen e) (> depth 12))
+                      (str "<li>" (entity-link ctx e) " <span class=\"g-nil\">(cycle)</span></li>")
+                      (do (vswap! seen conj e)
+                          (let [ch (by-title (get kids e))]
+                            (str "<li>" (entity-link ctx e)
+                                 (when (seq ch) (str "<ul>" (apply str (map #(li % (inc depth)) ch)) "</ul>"))
+                                 "</li>")))))]
+        [(str "<ul class=\"g-tree\">" (apply str (map #(li % 0) roots)) "</ul>")
+         (str " · " (count roots) " root" (when (not= 1 (count roots)) "s") ", " (count child?) " child node(s)")]))))
+
+;; ---------------------------------------------------------------------- graph
+
+(defn- rows->graph
+  "Node-valued columns become nodes. Two or more: each row is an edge from the
+  first node column to the second, labelled by the first string column between or
+  after them. One: the nodes plus the links among them (the host's :link-attr)."
+  [ctx info rows]
+  (let [kinds (node-columns ctx info rows)
+        ncols (vec (keep-indexed (fn [i k] (when k i)) kinds))
+        order (volatile! [])
+        add!  (fn [eid] (when (and eid (not (some #{eid} @order)) (< (count @order) (inc max-nodes)))
+                          (vswap! order conj eid))
+                eid)
+        edges
+        (cond
+          (>= (count ncols) 2)
+          (let [[a b] ncols
+                lc (first (keep-indexed (fn [i k] (when (and (nil? k) (not= i a) (not= i b)
+                                                             (some #(string? (nth % i nil)) rows))
+                                                    i))
+                                        kinds))]
+            (vec (keep (fn [r]
+                         (when (<= (count @order) max-nodes)
+                           (let [s (add! (as-eid ctx (nth r a) (nth kinds a)))
+                                 t (add! (as-eid ctx (nth r b) (nth kinds b)))]
+                             (when (and s t (not= s t))
+                               {:s s :t t :label (if lc (str (json-value (nth r lc))) "")}))))
+                       rows)))
+          (= 1 (count ncols))
+          (let [c (first ncols)]
+            (doseq [r (take max-nodes rows)] (add! (as-eid ctx (nth r c) (nth kinds c))))
+            (let [ids @order]
+              (vec (for [[s t] (when-let [link (:link-attr @g/host)]
+                                  (d/q '[:find ?s ?t :in $ ?link [?s ...] [?t ...] :where [?s ?link ?t]]
+                                       (:db ctx) link ids ids))]
+                     {:s s :t t :label ""}))))
+          :else [])
+        ids   (set @order)
+        edges (filterv #(and (ids (:s %)) (ids (:t %))) edges)
+        deg   (frequencies (mapcat (juxt :s :t) edges))]
+    {:nodes (mapv (fn [eid] (assoc ((:info ctx) eid) :id eid :deg (get deg eid 0))) @order)
+     :edges edges}))
+
+(defn- radius [n] (+ 4 (min 10 (* (Math/sqrt (:deg n)) 1.6))))
+
+(defn layout
+  "Positions for `nodes` (each with :deg) and `edges` ({:s :t} by node index), as
+  d3-force would settle them: link (distance, strength 0.4), many-body, center,
+  x/y pull and collide forces, alpha decaying from 1 to 0.001 over ~300 ticks.
+  -> [[x y] ...]."
+  [n-count edges {:keys [w h distance radii charge]}]
+  (let [n     n-count
+        xs    (double-array n) ys (double-array n)
+        vx    (double-array n) vy (double-array n)
+        golden (* Math/PI (- 3 (Math/sqrt 5)))
+        _     (dotimes [i n] ; d3's phyllotaxis start
+                (let [r (* 10 (Math/sqrt (+ 0.5 i))) a (* i golden)]
+                  (aset xs i (* r (Math/cos a))) (aset ys i (* r (Math/sin a)))))
+        cnt   (let [c (int-array n)]
+                (doseq [{:keys [s t]} edges] (aset c s (inc (aget c s))) (aset c t (inc (aget c t))))
+                c)
+        decay (- 1 (Math/pow 0.001 (/ 1 300.0)))
+        cx (/ w 2.0) cy (/ h 2.0)
+        jig   1e-6]
+    (loop [alpha 1.0]
+      (when (>= alpha 0.001)
+        (let [alpha (+ alpha (* (- 0 alpha) decay))]
+          ;; link
+          (doseq [{:keys [s t]} edges]
+            (let [dx (- (+ (aget xs t) (aget vx t)) (+ (aget xs s) (aget vx s)))
+                  dy (- (+ (aget ys t) (aget vy t)) (+ (aget ys s) (aget vy s)))
+                  dx (if (zero? dx) jig dx) dy (if (zero? dy) jig dy)
+                  l  (Math/sqrt (+ (* dx dx) (* dy dy)))
+                  k  (* (/ (- l distance) l) alpha 0.4) ; graph.js set .strength(0.4)
+                  fx (* dx k) fy (* dy k)
+                  b  (/ (double (aget cnt s)) (+ (aget cnt s) (aget cnt t)))]
+              (aset vx t (- (aget vx t) (* fx b))) (aset vy t (- (aget vy t) (* fy b)))
+              (aset vx s (+ (aget vx s) (* fx (- 1 b)))) (aset vy s (+ (aget vy s) (* fy (- 1 b))))))
+          ;; many-body (exact)
+          (dotimes [i n]
+            (dotimes [j n]
+              (when (not= i j)
+                (let [dx (- (aget xs j) (aget xs i)) dy (- (aget ys j) (aget ys i))
+                      dx (if (zero? dx) jig dx)
+                      l  (+ (* dx dx) (* dy dy))
+                      l  (if (< l 1) (Math/sqrt l) l)
+                      k  (/ (* charge alpha) l)]
+                  (aset vx i (+ (aget vx i) (* dx k))) (aset vy i (+ (aget vy i) (* dy k)))))))
+          ;; center
+          (when (pos? n)
+            (let [mx (- (/ (areduce xs i s 0.0 (+ s (aget xs i))) n) cx)
+                  my (- (/ (areduce ys i s 0.0 (+ s (aget ys i))) n) cy)]
+              (dotimes [i n] (aset xs i (- (aget xs i) mx)) (aset ys i (- (aget ys i) my)))))
+          ;; x / y
+          (dotimes [i n]
+            (aset vx i (+ (aget vx i) (* (- cx (aget xs i)) 0.04 alpha)))
+            (aset vy i (+ (aget vy i) (* (- cy (aget ys i)) 0.06 alpha))))
+          ;; collide
+          (dotimes [i n]
+            (let [ri (+ (nth radii i) 2) xi (+ (aget xs i) (aget vx i)) yi (+ (aget ys i) (aget vy i))]
+              (doseq [j (range (inc i) n)]
+                (let [rj (+ (nth radii j) 2) r (+ ri rj)
+                      dx (- xi (+ (aget xs j) (aget vx j))) dy (- yi (+ (aget ys j) (aget vy j)))
+                      dx (if (zero? dx) jig dx)
+                      l  (+ (* dx dx) (* dy dy))]
+                  (when (< l (* r r))
+                    (let [l (Math/sqrt l) k (/ (- r l) l)
+                          fx (* dx k) fy (* dy k)
+                          w  (/ (* rj rj) (+ (* ri ri) (* rj rj)))]
+                      (aset vx i (+ (aget vx i) (* fx w))) (aset vy i (+ (aget vy i) (* fy w)))
+                      (aset vx j (- (aget vx j) (* fx (- 1 w)))) (aset vy j (- (aget vy j) (* fy (- 1 w))))))))))
+          ;; velocity
+          (dotimes [i n]
+            (aset vx i (* (aget vx i) 0.6)) (aset vy i (* (aget vy i) 0.6))
+            (aset xs i (+ (aget xs i) (aget vx i))) (aset ys i (+ (aget ys i) (aget vy i))))
+          (recur alpha))))
+    (mapv (fn [i] [(aget xs i) (aget ys i)]) (range n))))
+
+(defn- force-graph [{:keys [nodes edges]} {:keys [height focus labels distance]}]
+  (if (empty? nodes)
+    ["<p class=\"g-empty\">No node-valued columns to draw — return entities (e.g. <code>?e</code> from <code>[?e :node/ref]</code>) or node refs.</p>" ""]
+    (let [W     width
+          H     (or height (max 420 (min 720 (+ 160 (* (count nodes) 6)))))
+          idx   (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
+          ie    (mapv (fn [e] (assoc e :s (idx (:s e)) :t (idx (:t e)))) edges)
+          radii (mapv radius nodes)
+          pos   (layout (count nodes) ie {:w W :h H :distance (or distance 70) :radii radii
+                                          :charge (if (> (count nodes) 150) -60 -160)})
+          hub   (if (<= (count nodes) 120) 0 (inc (or (nth (sort > (map :deg nodes)) 40 nil) 0)))
+          label? (fn [n] (or (= focus (:id n)) (and (if (some? labels) labels true) (>= (:deg n) hub))))]
+      [(str "<svg class=\"g-svg\" viewBox=\"0 0 " W " " H "\" height=\"" H "\" data-w=\"" W "\" data-h=\"" H "\""
+            " data-distance=\"" (or distance 70) "\">"
+            "<defs><marker id=\"g-arrow\" viewBox=\"0 -4 8 8\" refX=\"8\" refY=\"0\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0,-4L8,0L0,4\" fill=\"var(--ink-faint)\"/></marker></defs>"
+            "<g>"
+            (apply str (for [{:keys [s t label]} ie
+                             :let [[x1 y1] (pos s) [x2 y2] (pos t)
+                                   dx (- x2 x1) dy (- y2 y1)
+                                   len (let [l (Math/hypot dx dy)] (if (zero? l) 1 l))
+                                   r (+ (radii t) 1)]]
+                         (str "<line class=\"g-link\" marker-end=\"url(#g-arrow)\" data-s=\"" s "\" data-t=\"" t "\""
+                              " x1=\"" (fmt-num x1) "\" y1=\"" (fmt-num y1) "\" x2=\"" (fmt-num (- x2 (* (/ dx len) r))) "\" y2=\"" (fmt-num (- y2 (* (/ dy len) r))) "\">"
+                              (when (seq label) (str "<title>" (esc label) "</title>")) "</line>")))
+            (apply str (map-indexed
+                        (fn [i {:keys [id ref title ns exists] :as n}]
+                          (let [[x y] (pos i) title (or title (str "#" id))]
+                            (str "<g class=\"g-node" (when (false? exists) " missing") (when (= focus id) " focus") "\""
+                                 " data-eid=\"" id "\"" (presents n) " data-r=\"" (fmt-num (radii i)) "\" transform=\"translate(" (fmt-num x) "," (fmt-num y) ")\">"
+                                 (if ref (str "<a href=\"" (esc (href ref)) "\">") "")
+                                 "<title>" (esc title) (when (and ref (not= ref title)) (str "  ·  " (esc ref))) "</title>"
+                                 "<circle r=\"" (fmt-num (radii i)) "\" fill=\"" (ns-color ns) "\"/>"
+                                 (when (label? n)
+                                   (str "<text x=\"" (fmt-num (+ (radii i) 3)) "\" y=\"4\">"
+                                        (esc (if (> (count title) 38) (str (subs title 0 36) "…") title)) "</text>"))
+                                 (if ref "</a>" "")
+                                 "</g>")))
+                        nodes))
+            "</g></svg><div class=\"g-tip mono\" hidden></div>")
+       (str " · " (count nodes) " nodes, " (count edges) " edges")])))
+
+;; --------------------------------------------------------------------- render
+
+(defn present
+  "An entity (an id, or a node's ref) drawn as a presentation: the link a table
+  cell would hold. nil if there is no such entity."
+  [{:keys [db schema]} x]
+  (when-let [eid (if (integer? x) x (g/entid db x))]
+    (entity-link (context db schema) eid)))
+
+(defn entities
+  "The entities in a result's first column, in order, each once -> [{:eid :ref
+  :title :pt} ...] (for components that offer a choice among them)."
+  [{:keys [db schema]} src inputs]
+  (let [{:keys [info rows]} (g/execute db src (or inputs []))
+        ctx  (context db schema)
+        kind (first (node-columns ctx info rows))]
+    (vec (distinct (for [r rows
+                         :let [eid (when kind (as-eid ctx (first r) kind))]
+                         :when eid]
+                     (select-keys ((:info ctx) eid) [:eid :ref :title :pt]))))))
+
+(defn cells
+  "A query's result as HTML cells -> {:columns [name ...] :rows [[html ...] ...]},
+  entities drawn as links like a table's (for components that lay a result out
+  themselves: the framework's list and stat). `types` gives a presentation type per
+  column (nil for none): a plain value in such a column is drawn as a presentation
+  of that type. Throws on a bad query."
+  ([snapshot src inputs] (cells snapshot src inputs nil))
+  ([{:keys [db schema]} src inputs types]
+   (let [{:keys [info rows]} (g/execute db src (or inputs []))
+         ctx   (context db schema)
+         kinds (node-columns ctx info rows)]
+     {:columns (if info (mapv :name (:columns info)) [])
+      :rows    (mapv (fn [r] (vec (map-indexed (fn [i v] (typed-cell ctx v (nth kinds i nil) (nth types i nil))) r))) rows)})))
+
+(defn records
+  "A query's result as plain data -> {:columns [name ...] :rows [[value ...] ...]},
+  an entity as {:eid :ref :title :pt} (for components that lay a result out
+  themselves and need more of a row than its drawn cells)."
+  [{:keys [db schema]} src inputs]
+  (let [{:keys [info rows]} (g/execute db src (or inputs []))
+        ctx   (context db schema)
+        kinds (node-columns ctx info rows)]
+    {:columns (if info (mapv :name (:columns info)) [])
+     :rows    (mapv (fn [r]
+                      (vec (map-indexed
+                            (fn [i v]
+                              (if-let [eid (when-let [kind (nth kinds i nil)] (as-eid ctx v kind))]
+                                (select-keys ((:info ctx) eid) [:eid :ref :title :pt])
+                                (json-value v)))
+                            r)))
+                    rows)}))
+
+(defn first-values
+  "The plain values in a result's first column, in order, each once (for
+  components that offer a choice among values that are not entities)."
+  [{:keys [db]} src inputs]
+  (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (:rows (g/execute db src (or inputs []))))))))
+
+(defn render
+  "A query's result in `view` -> {:html :status :rows}. `opts`: :sort (column),
+  :desc and :types (a presentation type per column, for plain values) for a table, :height :focus (an entity id) :labels :distance for a
+  graph. Throws on a bad query (the caller reports it)."
+  [{:keys [db schema]} src inputs view opts]
+  (let [{:keys [info rows]} (g/execute db src (or inputs []))
+        ctx  (context db schema)
+        view (if (some #{view} views) view "table")
+        [html status] (case view
+                        "graph"    (force-graph (rows->graph ctx info rows) opts)
+                        "timeline" (timeline ctx info rows)
+                        "tree"     (tree ctx info rows)
+                        [(table ctx info rows opts) ""])]
+    {:html html :status status :rows (count rows)}))
+
+(defn query-view
+  "The view a block's fence names (```datalog graph, ```tree, ...), else table."
+  [lang]
+  (or (some #(when (re-find (re-pattern (str "\\b" % "\\b")) (or lang "")) %) views) "table"))
+
+(defn page-inputs
+  "A block whose :in clause is exactly `$ ?page` runs against the current page."
+  [src page-ref]
+  (let [ins (g/query-inputs src)]
+    (if (and (= ins ["$" "?page"]) page-ref) [page-ref] [])))
+
+(defn explorer-href
+  "The /graph explorer's address for a query (graph.js graphHref)."
+  [src inputs view]
+  (str "/graph?q=" (enc src) (apply str (for [x inputs] (str "&in=" (enc x))))
+       (when (not= view "table") (str "&view=" view))))
+
+(defn block
+  "A whole ```datalog block, rendered: the figure graph.js would have built and
+  then filled, marked data-ssr so the viewer adopts it instead of querying again.
+  `snapshot` nil (no graph authority) leaves a note in place of the result."
+  [snapshot src lang page-ref]
+  (let [view   (query-view lang)
+        inputs (page-inputs src page-ref)
+        out    (if-not snapshot
+                 "<span class=\"mono g-status\">the graph is not available here</span>"
+                 (try (:html (render snapshot src inputs view
+                                     (cond-> {:height 380}
+                                       page-ref (assoc :focus (g/entid (:db snapshot) page-ref)))))
+                      (catch #?(:clj Exception :cljs :default) e
+                        (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))]
+    (str "<figure class=\"dl-block\" data-view=\"" view "\" data-q=\"" (esc src) "\" data-ssr=\"1\">"
+         "<div class=\"dl-out\">" out "</div>"
+         "<figcaption class=\"mono\"><details><summary>datalog</summary><pre><code>" (esc src) "</code></pre></details>"
+         "<a class=\"dl-open\" href=\"" (esc (explorer-href src inputs view)) "\">open in explorer →</a></figcaption>"
+         "</figure>")))

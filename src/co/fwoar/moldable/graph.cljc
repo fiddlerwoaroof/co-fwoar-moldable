@@ -13,7 +13,10 @@
     (adapt! {:entid       (fn [db ref]) -> the entity a ref names, or nil
              :object?     (fn [db eid]) -> is this entity one of the host's objects?
              :describe    (fn [db eid]) -> {:eid :ref :title :ns :exists}
-             :primary-type (fn [db eid]) -> the one type an entity is given})
+             :primary-type (fn [db eid]) -> the one type an entity is given
+             :href        (fn [ref]) -> an object's address
+             :colors      (fn []) -> {:ns of a described object -> the colour of its node in a graph}
+             :link-attr   the attribute by which one object links to another, drawn among a graph's nodes})
 
   Without a host an entity is its id: no refs, no titles, the type `entity`.
 
@@ -33,7 +36,10 @@
   (atom {:entid        (fn [_db _ref] nil)
          :object?      (fn [_db _eid] false)
          :describe     (fn [_db eid] {:eid eid :title (str "#" eid) :exists true})
-         :primary-type (fn [_db _eid] "entity")}))
+         :primary-type (fn [_db _eid] "entity")
+         :href         (fn [ref] (str "/" ref))
+         :colors       (fn [] {})
+         :link-attr    nil}))
 
 (defn adapt!
   "Tell the framework what the application's objects are: a map of any of
