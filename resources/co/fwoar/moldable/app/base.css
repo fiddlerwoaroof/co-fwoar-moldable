@@ -1,0 +1,39 @@
+/* co.fwoar/moldable — the page an application starts with: the variables the framework's
+   styles are written in, and a frame that gives the one place a UI is shown the whole window. */
+:root {
+  --paper: #f6f4ef;
+  --paper-deep: #ebe7dd;
+  --paper-card: #fbfaf6;
+  --paper-raised: #ffffff;
+  --ink: #1f1d1a;
+  --ink-soft: #4c4841;
+  --ink-faint: #8a8377;
+  --rule: rgba(31, 29, 26, 0.16);
+  --rule-soft: rgba(31, 29, 26, 0.08);
+  --oxblood: #8c2f1d;
+  --oxblood-deep: #6e2415;
+  --accent: #8c2f1d;
+  --brass: #95742c;
+  --display: "Iowan Old Style", Georgia, serif;
+  --body: Georgia, serif;
+  --sans: "Avenir Next", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body.moldable-app {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 17px;
+  line-height: 1.5;
+}
+body.moldable-app #shell { min-height: 100%; }
+body.moldable-app #article { min-height: 100vh; padding: 1.2rem 1.6rem; container-type: inline-size; }
+body.moldable-app a.wl { color: var(--oxblood); }
+body.moldable-app .mono { font-family: var(--mono); font-size: 0.82em; }
+body.moldable-app h1 { font-family: var(--display); font-weight: 500; margin: 0 0 0.8rem; }
+/* the designer has the whole page */
+body.moldable-app #article:has(> .ud) { padding: 0; }
+body.moldable-app #article > .ud { min-height: 100vh; padding: 0 1rem 1rem; }

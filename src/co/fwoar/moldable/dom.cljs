@@ -134,8 +134,11 @@
 (defonce ^:private shown (atom nil))
 (defn current "What is being shown." []
   (if-let [f (:current @host)] (f) @shown))
-(defn current! [m]
-  (if-let [f (:current! @host)] (f m) (reset! shown m)))
+(defn current!
+  "Note what is being shown. (It is read back with string keys, as an application
+  that keeps it in a JavaScript object gives it.)"
+  [m]
+  (if-let [f (:current! @host)] (f m) (reset! shown (js->clj (clj->js m)))))
 
 (defonce ^{:doc "Set by the router: (fn []) shows what the address names."} router (atom nil))
 (defn route! "Show what the address names." []

@@ -3,9 +3,14 @@
 ;; a router. It has conventions for its own things (types are entities of the graph) and
 ;; adapts to an application for the rest (co.fwoar.moldable.graph/adapt!).
 ;;
+;;   clojure -M:run DIR      serve DIR as an application: an empty one opens in the designer
 ;;   clojure -M:test -e "(require 'co.fwoar.moldable-test) (clojure.test/run-tests 'co.fwoar.moldable-test)"
-{:paths ["src"]
+;;   clojure -M:test -e "(require 'co.fwoar.moldable-app-test) (clojure.test/run-tests 'co.fwoar.moldable-app-test)"
+{:paths ["src" "resources"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
         datascript/datascript {:mvn/version "1.8.1"}
         org.clojure/data.json {:mvn/version "2.5.1"}}
- :aliases {:test {:extra-paths ["test"]}}}
+ :aliases {:test {:extra-paths ["test"]}
+           ;; the framework as an application by itself: clojure -M:run [DIR] [PORT]
+           :run {:extra-deps {http-kit/http-kit {:mvn/version "2.8.0"}}
+                 :main-opts ["-m" "co.fwoar.moldable.run"]}}}

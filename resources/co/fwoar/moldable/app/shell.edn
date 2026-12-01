@@ -1,0 +1,11 @@
+;; The frame of an application that has not made its own: the routes — which address shows
+;; what — and the one place a UI is put. A project's ui/shell.edn takes its place.
+{:ui/title "App"
+ :ui/doc   "The application's frame: its routes, and the place a UI is shown in."
+ :ui/layout
+ [:region {:name "shell"}
+  [:el {:hidden true}
+   [:router {:routes [["/"            "show-home"]
+                      ["/ui"          "show-ui" {:name ""}]
+                      ["/ui/{name*}"  "show-ui"]]}]]
+  [:el {:tag "main" :id "article"}]]}
