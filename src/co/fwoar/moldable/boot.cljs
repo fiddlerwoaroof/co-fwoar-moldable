@@ -30,12 +30,5 @@
                     :else (client/show "")))
                 false)))))
 
-;; here the server draws every UI: a plugin that registers a component, a
-;; capability or a command for both sides has nothing to register in the page
-(plugins/expose! 'co.fwoar.moldable.ui
-                 {'register!     (fn [tag & _] tag)
-                  'capability!   (fn [need & _] need)
-                  'extend-table! (fn [& _] nil)})
-
 (defonce ^{:doc "The address is shown, once the page is in place and the project's plugins have run."} started
   (do (.then (plugins/load!) (fn [_] (route/dispatch!))) true))

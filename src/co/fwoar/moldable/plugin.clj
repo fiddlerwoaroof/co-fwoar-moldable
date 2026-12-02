@@ -5,8 +5,10 @@
   A plugin is one name and one or two files in a plugins directory:
 
     <name>.clj    runs in the server (the JVM): ordinary Clojure, loaded as a file
-    <name>.cljs   runs in the browser: ClojureScript, sent to the page as text and
-                  evaluated there (co.fwoar.moldable.plugins)
+    <name>.cljs   runs in the browser: ClojureScript compiled as a bundle of its
+                  own (<name>.js beside it: co.fwoar.moldable.build), which the
+                  page adds as a script and which meets the page at one interface
+                  (co.fwoar.moldable.plugins, co.fwoar.moldable.plugin.api)
     <name>.cljc   runs in both, with reader conditionals where they differ — a
                   component that draws on the server and behaves in the browser
                   (a <name>.clj beside a <name>.cljs is the same plugin in two files)
@@ -143,9 +145,53 @@
 (defn loaded "What the last load of a directory (or :bundled) reported, or nil." [dir]
   (get-in @registry [:loaded (if (instance? File dir) (.getPath ^File dir) dir)]))
 
-(defn browser-sources
-  "What a page is sent of a directory's plugins: [{\"name\" \"file\" \"source\"} ...],
-  the .cljs and .cljc files as text, in name order."
+;; ------------------------------------------------------- the browser's bundles
+;;
+;; A plugin's browser half is compiled, apart from the page's script, into a
+;; bundle of its own beside its source (co.fwoar.moldable.build): <name>.js,
+;; whose first line says what text it was compiled from.
+
+(defn- sha256 [^String s]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) d))))
+
+(defn stamp-line
+  "The first line of a bundle compiled from this source text."
+  [source]
+  (str "// moldable-plugin: " (sha256 source) " (compiled by co.fwoar.moldable.build — do not edit)"))
+
+(defn bundle-file "Where a browser plugin's bundle is: <name>.js beside its source." ^File [^File source]
+  (io/file (.getParentFile source) (str (second (re-matches #"(.*)\.cljc?s?" (.getName source))) ".js")))
+
+(defn bundle-state
+  "Is a browser plugin's bundle there and compiled from its source as it now
+  stands? -> :current, :stale or :missing."
+  [^File source]
+  (let [f (bundle-file source)]
+    (cond
+      (not (.isFile f)) :missing
+      (= (stamp-line (slurp source :encoding "UTF-8"))
+         (with-open [r (io/reader f)] (first (line-seq r)))) :current
+      :else :stale)))
+
+(defn browser-plugins
+  "The plugins of a directory that run in the browser -> [{:name :source File
+  :bundle File :state} ...], in name order."
   [^File dir]
   (vec (for [{:keys [name browser]} (sources dir) :when browser]
-         {"name" name "file" (.getName ^File browser) "source" (slurp browser :encoding "UTF-8")})))
+         {:name name :source browser :bundle (bundle-file browser) :state (bundle-state browser)})))
+
+(defn browser-scripts
+  "What a page is told of a directory's plugins: [{\"name\" \"script\"} ...] — each
+  bundle that exists, at `prefix`/<name>.js (a stale one is served: it is what
+  was built), in name order."
+  [^File dir prefix]
+  (vec (for [{:keys [name state]} (browser-plugins dir) :when (not= :missing state)]
+         {"name" name "script" (str prefix "/" name ".js")})))
+
+(defn bundle
+  "The bundle of the browser plugin called `name`, or nil: for whoever serves it."
+  ^File [^File dir name]
+  (when (re-matches #"[A-Za-z0-9_-]+" (str name))
+    (some (fn [{n :name ^File f :bundle state :state}] (when (and (= n name) (not= :missing state)) f))
+          (browser-plugins dir))))

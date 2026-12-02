@@ -67,7 +67,6 @@
 (defonce ^{:doc "What the application says of its page (see `host!`)."} host
   (atom {:mount   "#article"
          :api     "/api"
-         :plugins-script "/moldable-plugins.js"
          :ui-href (fn [name] (str "/ui/" (enc name)))
          :href    (fn [ref] (str "/" ref))
          :explore-href (fn [ref] (str "/graph?ent=" (enc ref)))
@@ -92,7 +91,6 @@
   "Tell the framework's client about the page it runs in — a map of any of:
     :mount   the selector of the element a UI is shown in
     :api     the prefix of the addresses its store answers at (GET <api>/ui/<name>, …)
-    :plugins-script  the address of the script that runs plugins (co.fwoar.moldable.plugins.sci)
     :ui-href (fn [name]) -> the address a UI is shown at
     :href    (fn [ref]) -> an object's address
     :explore-href (fn [ref]) -> where an object is explored

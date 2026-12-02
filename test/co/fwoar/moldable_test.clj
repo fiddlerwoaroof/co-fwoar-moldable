@@ -118,8 +118,19 @@
           (is (= [nil true true nil] (mapv :browser? results)))
           (is (= [false false false true] (mapv #(boolean (:error %)) results)))
           (is (re-find #"d_broken.*did not load: boom" (str err)))
-          (is (= ["b_page.cljs" "c_both.cljc"] (mapv #(get % "file") (plugin/browser-sources dir))))
-          (is (str/includes? (get (second (plugin/browser-sources dir)) "source") ":cljs")))
+          (is (= [["b_page" :missing] ["c_both" :missing]] (mapv (juxt :name :state) (plugin/browser-plugins dir))))
+          (is (= [] (plugin/browser-scripts dir "/plugins")) "a plugin that is not compiled is not a script yet"))
+        (testing "a browser plugin's bundle is beside it, and says what it was compiled from"
+          (let [src (clojure.java.io/file dir "b_page.cljs")]
+            (spit (plugin/bundle-file src) (str (plugin/stamp-line (slurp src)) "\nconsole.log(1)\n"))
+            (is (= :current (plugin/bundle-state src)))
+            (is (= [{"name" "b_page" "script" "/plugins/b_page.js"}] (plugin/browser-scripts dir "/plugins")))
+            (is (= "b_page.js" (.getName (plugin/bundle dir "b_page"))))
+            (is (nil? (plugin/bundle dir "../b_page")))
+            (is (nil? (plugin/bundle dir "c_both")))
+            (spit src "(ns plugins.b-page)\n(js/console.log \"changed\")\n")
+            (is (= :stale (plugin/bundle-state src)) "edited since: stale, and still what the page is given")
+            (is (= 1 (count (plugin/browser-scripts dir "/plugins"))))))
         (testing "a model plugin's provider speaks for what it claims, and a default for the rest"
           (is (= "zz-echo" (:id (models/provider-for {:api-base "echo://"}))))
           (is (= "a_model" (:plugin (models/provider-for {:api-base "echo://"}))))

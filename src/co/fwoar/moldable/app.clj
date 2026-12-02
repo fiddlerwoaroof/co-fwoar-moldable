@@ -157,11 +157,16 @@
           (cond
             (= uri "/moldable.js")  (asset "moldable.js" "text/javascript; charset=utf-8")
             (= uri "/moldable.css") (asset "moldable.css" "text/css; charset=utf-8")
-            (= uri "/moldable-plugins.js") (asset "moldable-plugins.js" "text/javascript; charset=utf-8")
             ;; whoever can reach the application designs it; it asks no model
             (= uri "/api/session")  (respond-json 200 {"ops" ["design"]})
             (= uri "/api/models")   (respond-json 200 {"default" "" "models" []})
-            (= uri "/api/plugins")  (respond-json 200 {"plugins" (plugin/browser-sources (io/file root "plugins"))})
+            ;; the project's plugins that run in the page: their bundles, each a script
+            (= uri "/api/plugins")  (respond-json 200 {"plugins" (plugin/browser-scripts (io/file root "plugins") "/plugins")})
+            (re-matches #"/plugins/[A-Za-z0-9_-]+\.js" uri)
+            (if-let [f (plugin/bundle (io/file root "plugins") (second (re-matches #"/plugins/(.+)\.js" uri)))]
+              {:status 200 :headers {"Content-Type" "text/javascript; charset=utf-8" "Cache-Control" "no-cache"}
+               :body (slurp f :encoding "UTF-8")}
+              {:status 404 :headers {"Content-Type" "text/plain"} :body "no such plugin"})
             (= uri "/api/ui")       (respond-json 200 {"uis" (store/listing)
                                                        "components" (api/->json (store/vocabulary))
                                                        "library" (store/library-sources)})
