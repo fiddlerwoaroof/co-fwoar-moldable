@@ -77,6 +77,7 @@
                                             :desc     (get opts "desc")
                                             ;; the next rows of a long table, as it is scrolled
                                             :offset   (get opts "offset")
+                                            :headings (get opts "headings")
                                             :height   (get opts "height")
                                             :focus    focus
                                             :labels   (get opts "labels")

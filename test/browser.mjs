@@ -103,7 +103,7 @@ try {
     [true, "Countess", true]);
 
   await goto("/ui/browse");
-  check("the screens are linked — the one being shown is marked — and the graph is browsed: a type clicked shows its objects, an object clicked opens it",
+  check("the screens are linked — the one being shown is marked — and the graph is browsed: a type clicked shows its objects, an object clicked is shown there, beside the list",
     await page(`const nav = [...document.querySelectorAll(".moldable-nav a")].map((a) => [a.textContent, a.classList.contains("active")]);
       const kind = await until(() => [...document.querySelectorAll('.ui-root [data-pt="kind"]')].find((x) => x.textContent === "person"));
       click(kind);
@@ -114,14 +114,25 @@ try {
       const row = await until(() => [...document.querySelectorAll(".ui-root a[data-pobj]")].find((a) => a.dataset.pobj === "person:1"));
       const type = new URLSearchParams(location.search).get("type");
       click(row);
-      await until(() => location.pathname === "/ui/inspect");
-      const fact = await until(() => [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/name"));
-      return [nav, type, location.pathname + location.search, fact && fact.children[1].textContent]`),
+      const shown = await until(() => { const i = document.querySelector(".ui-panel .ui-inspecting"); return i && i.textContent.includes("Ada Lovelace"); });
+      return [nav, type, location.pathname, new URLSearchParams(location.search).get("object"), !!shown]`),
     [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false]],
-     "=person", "/ui/inspect?path=person%3A1", "Ada Lovelace"]);
+     "=person", "/ui/browse", "person:1", true]);
+  check("views are panels: side by side their bodies begin and end together; a heading says what the view is of, with a ✕ to let go; columns are headed in words",
+    await page(`const r = (e) => { const x = e.getBoundingClientRect(); return Math.round(x.top) + ":" + Math.round(x.bottom); };
+      const rows = [...document.querySelectorAll(".ui-fill > .ui-row")].map((row) => new Set([...row.querySelectorAll(":scope > .ui-cell .ui-view > .dl-out, :scope > .ui-cell .ui-panel > .ui-inspecting")].filter((e) => !e.parentElement.closest(".ui-inspecting")).map(r)).size);
+      const head = document.querySelector('.ui-view[data-source="attributes"] > .ui-view-head');
+      const chip = head.querySelector(".ui-chip"); const said = [head.querySelector(".ui-title").textContent, chip.dataset.slot, chip.querySelector(".ui-chip-value").textContent];
+      const ths = [...document.querySelectorAll('.ui-view[data-source="kinds"] thead th')].map((t) => [t.textContent, t.title]);
+      click(chip.querySelector(".ui-clear"));
+      await until(() => !new URLSearchParams(location.search).get("type"));
+      return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]')]`),
+    [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true]);
 
+  await goto("/ui/inspect?path=person%3A1");
   check("the inspector is the one of many columns: an object's views in a pane, a fact asserted in it, and an object clicked there opened in the next pane",
     await page(`const pane = () => [...document.querySelectorAll(".ui-columns .ui-pane")];
+      await until(() => pane().length === 1 && pane()[0].querySelector(".ui-facts .ui-form"));
       const tabs = [...pane()[0].querySelectorAll('[role="tab"]')].map((t) => t.textContent);
       const form = pane()[0].querySelector(".ui-facts .ui-form");
       form.querySelector('[data-field="attr"]').value = ":object/links";

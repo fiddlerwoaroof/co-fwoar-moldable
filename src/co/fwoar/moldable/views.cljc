@@ -176,9 +176,17 @@
   (data-shown, data-total), so that a script can ask for the next rows as the
   table is scrolled — `:offset n` draws only those: rows n … n+max-rows, as
   <tr>s to add to the table."
-  [ctx info rows {:keys [sort desc types offset]}]
+  [ctx info rows {:keys [sort desc types offset headings]}]
   (let [kinds (node-columns ctx info rows)
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
+        ;; what a column is headed: what the view was told (`headings`), else its
+        ;; variable's name as a word — ?type is "type", (count ?e) is "count"
+        head  (fn [i c]
+                (or (nth headings i nil)
+                    (let [c (str c)]
+                      (cond (str/starts-with? c "?") (subs c 1)
+                            (str/starts-with? c "(") (first (str/split (subs c 1) #"[ )]"))
+                            :else c))))
         scol  (if (and (integer? sort) (< -1 sort (count cols))) sort (dec (count cols)))
         desc? (if (some? desc) (boolean desc) (boolean (and (seq rows) (number? (nth (first rows) scol nil)))))
         keyed (sort-by #(sort-key ctx (nth % scol nil) (nth kinds scol nil))
@@ -193,8 +201,8 @@
     body
     (str "<table class=\"g-table\"><thead><tr>"
          (apply str (map-indexed (fn [i c]
-                                   (str "<th data-col=\"" i "\" class=\"" (when (= i scol) (if desc? "desc" "asc")) "\">"
-                                        (esc c) "</th>"))
+                                   (str "<th data-col=\"" i "\" class=\"" (when (= i scol) (if desc? "desc" "asc")) "\""
+                                        " title=\"" (esc c) "\">" (esc (head i c)) "</th>"))
                                  cols))
          "</tr></thead><tbody>"
          body

@@ -1236,44 +1236,154 @@ dialog.ui-sheet::backdrop {
   margin-top: 1rem;
 }
 
-/* ---------------- long views, and a screen that fits the window ----------------
+/* ---------------- panels: what makes views line up ----------------
 
-   A view never grows without end: a table's or a list's box is at most so tall, and
-   scrolls inside itself with its headings in place — so a long result does not push
-   what is under it off the page. A table is as wide as its box. */
+   Every view is a panel of the same anatomy — a heading, a body, the query under a
+   disclosure — and it is the anatomy, not the document, that lines panels up:
+
+   - the heading is one line of a fixed height: the title and, beside it, what the view is
+     of (a chip for each slot its source reads). Two panels side by side therefore start
+     their bodies at the same height, whatever one of them is "of";
+   - the body is a box with an edge of its own. It is what scrolls: a table's or a list's
+     body is at most so tall, its column headings stay in place, and a table is as wide as
+     the box;
+   - the query sits under the body on one quiet line.
+
+   Nothing here asks how wide the window is (container queries, below). */
+.ui-root .ui-view {
+  display: grid;
+  /* the query's line is kept even where there is none to show (a view still waiting), so
+     bodies side by side end together as well as begin together */
+  grid-template-rows: auto minmax(0, 1fr) minmax(1.45rem, auto);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ui-root .ui-view > .ui-view-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.6rem;
+  height: 1.9rem;
+  margin: 0 0 0.35rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ui-root .ui-view > .ui-view-head > .ui-title {
+  margin: 0;
+  flex: 0 0 auto;
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+/* what the view is of: the slot's name, small, and what it holds; ✕ lets go */
+.ui-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.05rem 0.2rem 0.05rem 0.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper-card, #fbf7ee);
+  font-size: 0.85rem;
+  flex: 0 1 auto;
+}
+/* a heading too narrow for what it says shortens the values, never the title or the ✕ */
+.ui-chip-label,
+.ui-chip .ui-clear {
+  flex: 0 0 auto;
+}
+.ui-chip-value {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-chip-label {
+  font-family: var(--sans);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.ui-chip .ui-clear {
+  font-size: 0.7rem;
+  padding: 0 0.3rem;
+}
 .ui-root .ui-view[data-view="table"] > .dl-out,
 .ui-root .ui-view[data-view="list"] > .dl-out {
   max-height: var(--ui-view-max, 28rem);
   overflow: auto;
   overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  background: var(--paper-card, #fbf7ee);
 }
-/* (a table, whatever the page around it makes of tables: its box scrolls, not it) */
+/* (a table, whatever the page around it makes of tables: its box has the edge and scrolls) */
 .ui-root .ui-view[data-view="table"] > .dl-out > table.g-table {
   display: table;
   width: 100%;
   margin: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
   overflow: visible;
 }
 .ui-root .ui-view[data-view="table"] > .dl-out thead th {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--paper, #f4eee0);
-  box-shadow: 0 1px 0 var(--rule);
+  background: var(--paper-card, #fbf7ee);
+  box-shadow: 0 1px 0 var(--ink-soft);
+  border-bottom: 0;
+}
+.ui-root .ui-view[data-view="table"] > .dl-out td:last-child,
+.ui-root .ui-view[data-view="table"] > .dl-out th:last-child {
+  border-right: 0;
+}
+/* a number is read down its column */
+.ui-root .ui-view[data-view="table"] > .dl-out td:not(:has(*)) {
+  font-variant-numeric: tabular-nums;
+}
+/* nothing to show yet, or nothing found: said in the middle of the body, not as a stray line */
+.ui-root .ui-view > .dl-out > .g-empty {
+  margin: 0;
+  padding: 1.4rem 1rem;
+  text-align: center;
+  color: var(--ink-faint);
 }
 .ui-root .ui-view .g-more {
   position: sticky;
   left: 0;
   margin: 0;
-  padding: 0.4rem 0;
+  padding: 0.4rem 0.9rem;
   color: var(--ink-faint);
 }
+/* the query: one quiet line under the body */
+.ui-root .ui-view > figcaption {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+  opacity: 0.75;
+}
+.ui-root .ui-view:hover > figcaption,
+.ui-root .ui-view > figcaption:focus-within,
+.ui-root .ui-view > figcaption:has(details[open]) {
+  opacity: 1;
+}
 
-/* a stack that fills the window (:fill): as tall as there is room for (the script says
+/* ---------------- a screen that fits the window ----------------
+
+   A stack that fills the window (:fill) is as tall as there is room for (the script says
    how much: --ui-fill-height; a fair guess before it runs). Its rows share the height
-   (--ui-share, a row's :grow), their cells are as tall as the row, and a view in a cell
-   takes the cell's height and scrolls inside itself. What is not a row (a line of text,
-   a value) keeps its own height. */
+   (--ui-share, a row's :grow) and are exactly that tall: a cell is as tall as its row,
+   and a panel in a cell is as tall as the cell — so panels in a row begin and end
+   together, and it is each panel's body that scrolls. Nothing can make a row taller
+   than its share: what would is cut off at the cell, never spilt over what is under it.
+   What is not a row (a line of text) keeps its own height. */
 .ui-stack.ui-fill {
   height: var(--ui-fill-height, 72dvh);
   min-height: 20rem;
@@ -1285,60 +1395,120 @@ dialog.ui-sheet::backdrop {
 .ui-stack.ui-fill > .ui-row,
 .ui-stack.ui-fill > .ui-node:has(> .ui-row) {
   flex: var(--ui-share, 1) 1 0;
-  align-items: stretch;
   flex-wrap: nowrap;
+  align-items: stretch;
+  overflow: hidden;
 }
 .ui-stack.ui-fill > .ui-node > .ui-row {
   height: 100%;
-  align-items: stretch;
   flex-wrap: nowrap;
+  align-items: stretch;
 }
 .ui-stack.ui-fill .ui-cell {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
-.ui-stack.ui-fill .ui-cell > .ui-node,
-.ui-stack.ui-fill .ui-cell > .ui-stack,
-.ui-stack.ui-fill .ui-cell > .ui-node > .ui-stack {
+/* what is in a cell is as tall as the cell: a panel, or a stack of things ending in one */
+.ui-stack.ui-fill .ui-cell > *,
+.ui-stack.ui-fill .ui-cell > .ui-node > * {
   flex: 1 1 0;
   min-height: 0;
+  max-height: 100%;
+}
+.ui-stack.ui-fill .ui-cell > .ui-node {
+  display: flex;
+  flex-direction: column;
 }
 .ui-stack.ui-fill .ui-cell .ui-stack > * {
   flex: 0 0 auto;
-}
-.ui-stack.ui-fill .ui-view[data-view="table"],
-.ui-stack.ui-fill .ui-view[data-view="list"] {
-  flex: 1 1 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  margin: 0;
 }
-.ui-stack.ui-fill .ui-node:has(> .ui-view[data-view="table"], > .ui-view[data-view="list"]) {
+.ui-stack.ui-fill .ui-cell .ui-stack > .ui-view[data-view="table"],
+.ui-stack.ui-fill .ui-cell .ui-stack > .ui-view[data-view="list"] {
   flex: 1 1 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
 }
 .ui-stack.ui-fill .ui-view[data-view="table"] > .dl-out,
 .ui-stack.ui-fill .ui-view[data-view="list"] > .dl-out {
-  flex: 1 1 0;
-  min-height: 0;
   max-height: none;
+  min-height: 0;
 }
-/* in a narrow box the rows stack again and the screen is a page that scrolls */
-@container (max-width: 40rem) {
+/* a panel that is not a view (an inspector given a title): the same heading, and a body
+   with an edge that scrolls */
+.ui-root .ui-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ui-root .ui-panel > .ui-view-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  height: 1.9rem;
+  margin: 0 0 0.35rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ui-root .ui-panel > .ui-view-head > .ui-title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.ui-root .ui-panel > .ui-inspecting {
+  max-height: var(--ui-view-max, 28rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  background: var(--paper-card, #fbf7ee);
+  padding: 0.6rem 0.9rem;
+}
+.ui-root .ui-panel > .ui-inspecting > .g-empty {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  text-align: center;
+  color: var(--ink-faint);
+}
+.ui-stack.ui-fill .ui-panel > .ui-inspecting {
+  max-height: none;
+  min-height: 0;
+}
+/* (it has no query line under it: its body ends where its neighbours' do) */
+.ui-stack.ui-fill .ui-panel {
+  padding-bottom: 1.45rem;
+}
+
+/* where the UI itself is in a narrow box the rows stack again and the screen is a page
+   that scrolls. (Asked of the UI's root by name: a cell is a box too, and a narrow cell
+   in a wide screen is no reason to give up.) */
+.ui-root {
+  container-name: ui-root;
+}
+@container ui-root (max-width: 40rem) {
   .ui-stack.ui-fill {
     height: auto;
   }
   .ui-stack.ui-fill > .ui-row,
   .ui-stack.ui-fill > .ui-node > .ui-row {
+    flex: 0 0 auto;
     flex-wrap: wrap;
+    overflow: visible;
+  }
+  .ui-stack.ui-fill .ui-cell {
+    overflow: visible;
+  }
+  .ui-stack.ui-fill .ui-cell > *,
+  .ui-stack.ui-fill .ui-cell > .ui-node > * {
+    flex: 0 0 auto;
+    max-height: none;
   }
   .ui-stack.ui-fill .ui-view[data-view="table"] > .dl-out,
   .ui-stack.ui-fill .ui-view[data-view="list"] > .dl-out {
     max-height: var(--ui-view-max, 28rem);
-    flex: 0 1 auto;
   }
 }

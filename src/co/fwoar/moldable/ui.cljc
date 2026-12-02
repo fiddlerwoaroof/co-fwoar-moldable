@@ -951,7 +951,13 @@
                                       [(second (:query (get sources k)))])
                                     (for [i ins :when (and (or (state-ref? i) (object-ref? i)) (nil? (value i)))]
                                       (slot i))))]]
-            [k (cond-> (assoc src :inputs (mapv value ins))
+            [k (cond-> (assoc src :inputs (mapv value ins)
+                              ;; the slots it reads and what each holds: a view says so in its heading
+                              :slots (vec (for [i ins
+                                                :when (or (state-ref? i) (and (object-ref? i) (state-ref? (second i))))
+                                                :let [s (slot i) v (state s)]
+                                                :when (some? v)]
+                                            [s v])))
                  (seq waiting) (assoc :waiting waiting))]))))
 
 ;; Capabilities. A component is handed what it may use and nothing else: there
@@ -1009,6 +1015,7 @@
      :query    query
      :text     text
      :inputs   inputs
+     :slots    (:slots src)
      :waiting  waiting
      :render   (fn [view opts] (views/render snapshot text inputs view opts))
      :cells    (fn [types] (views/cells snapshot text inputs types))
@@ -1055,18 +1062,35 @@
   (fn [source]) -> HTML; a query that throws shows its error in the body's
   place, and a source still waiting for a slot of the state says so. opts:
   :title, :explorer (the view the \"open in explorer\" link uses; nil for no
-  caption), :attrs (extra attributes, already escaped)."
+  caption), :attrs (extra attributes, already escaped).
+
+  Every view is a *panel* of the same anatomy, so that views side by side line
+  up without anyone arranging it: a heading — the title and, beside it, what
+  the view is of: each slot its source reads, with what the slot holds and a ✕
+  that empties it — then the body, which is what scrolls, then the query, under
+  a disclosure. A document does not put a slot's value above a view by hand."
   [{:keys [tag]} source {:keys [title explorer attrs]} body]
-  (let [{:keys [text inputs waiting]} source
+  (let [{:keys [text inputs waiting slots]} source
+        article (fn [word] (if (re-find #"^[aeiouAEIOU]" (str word)) "an" "a"))
         html (if waiting
                (str "<p class=\"g-empty ui-waiting\">choose "
-                    (str/join ", " (map #(str "a " (esc (name %))) waiting)) "</p>")
+                    (str/join ", " (map #(str (article (name %)) " " (esc (name %))) waiting)) "</p>")
                (try (body source)
                     (catch #?(:clj Exception :cljs :default) e
                       (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))]
     (str "<figure class=\"dl-block ui-view ui-" (name tag) "\" data-view=\"" (name tag) "\" data-source=\"" (esc (name (:name source))) "\""
          " data-q=\"" (esc text) "\" data-in=\"" (attr-json inputs) "\"" (when waiting " data-waiting=\"1\"") attrs ">"
-         (when title (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
+         (when (or title (seq slots))
+           (str "<header class=\"ui-view-head\">"
+                (when title (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
+                (apply str
+                       (for [[slot v] slots
+                             :let [text (if (value? v) (subs (str v) (count value-mark)) (str v))]]
+                         (str "<span class=\"ui-chip\" data-slot=\"" (esc (name slot)) "\"><span class=\"ui-chip-label\">" (esc (name slot))
+                              "</span><span class=\"ui-chip-value\" title=\"" (esc text) "\">" (esc text) "</span>"
+                              "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name slot)])
+                              "\">✕</button></span>")))
+                "</header>"))
          "<div class=\"dl-out\">" html "</div>"
          (when (and explorer (not waiting) (:query source))
            (str "<figcaption class=\"mono\"><details><summary>datalog · " (esc (name (:name source))) "</summary>"
@@ -1851,13 +1875,17 @@
   {:kind :view :doc "the result as a sortable table"
    :props (assoc view-props
                  :presents {:type :types
-                            :doc "a presentation type per column, for plain values: [:course nil] makes the first column's values clickable as courses"})
-   :render (fn [ctx {:keys [source title presents]} _]
-             (let [types (when presents (mapv #(when % (name %)) presents))]
+                            :doc "a presentation type per column, for plain values: [:course nil] makes the first column's values clickable as courses"}
+                 :columns  {:type :value
+                            :doc "what each column is headed, one per column: [\"type\" \"objects\"]; a column with none (nil) is headed by its variable's name"})
+   :render (fn [ctx {:keys [source title presents columns]} _]
+             (let [types (when presents (mapv #(when % (name %)) presents))
+                   heads (when (sequential? columns) (mapv #(when % (str %)) columns))]
                (view-figure ctx source {:title title :explorer "table"
-                                        :attrs (when types (str " data-types=\"" (attr-json types) "\""))}
+                                        :attrs (str (when types (str " data-types=\"" (attr-json types) "\""))
+                                                    (when heads (str " data-headings=\"" (attr-json heads) "\"")))}
                             (fn [source]
-                              (let [{:keys [html rows]} (render-view source "table" {:types types})]
+                              (let [{:keys [html rows]} (render-view source "table" {:types types :headings heads})]
                                 (if (zero? rows) no-results html))))))})
 
 (doseq [[tag doc] {:timeline "the result on a time axis: rows of [entity year] or [entity start end]"
@@ -2032,13 +2060,21 @@
    :doc "the object a slot holds, through every view that presents its type: one tab each"
    :needs #{:inspect}
    :props {:slot  {:type :slot :required true :doc "the slot holding the object"}
-           :empty {:type :string :doc "what to say while the slot is empty"}}
-   :render (fn [{:keys [inspect]} {:keys [slot empty]} _]
-             (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
-                  (if-let [ref (:value slot)]
-                    (inspect-object inspect (str ref))
-                    (str "<p class=\"g-empty\">" (esc (or empty "nothing to inspect yet")) "</p>"))
-                  "</div>"))})
+           :empty {:type :string :doc "what to say while the slot is empty"}
+           :title {:type :string :doc "a heading: with one the inspector is a panel like a view — heading, then a body that scrolls — and lines up with the views beside it"}}
+   :render (fn [{:keys [inspect]} {:keys [slot empty title]} _]
+             (let [body (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
+                             (if-let [ref (:value slot)]
+                               (inspect-object inspect (str ref))
+                               (str "<p class=\"g-empty\">" (esc (or empty "nothing to inspect yet")) "</p>"))
+                             "</div>")]
+               (if title
+                 (str "<section class=\"ui-panel\"><header class=\"ui-view-head\"><h3 class=\"ui-title\">" (esc title) "</h3>"
+                      (when (:value slot)
+                        (str "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name (:name slot))])
+                             "\">✕</button>"))
+                      "</header>" body "</section>")
+                 body)))})
 
 (defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
   (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))

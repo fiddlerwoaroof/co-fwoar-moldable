@@ -149,7 +149,8 @@
                               "table"
                               (cond-> {:offset shown}
                                 th (assoc :sort (js/Number (dom/data th "col")) :desc (.contains (.-classList th) "desc"))
-                                (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))))
+                                (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))
+                              (dom/data fig "headings") (assoc :headings (js->clj (js/JSON.parse (dom/data fig "headings"))))))
             (.then (fn [html]
                      (let [before (.-length (.-rows body))]
                        (.insertAdjacentHTML body "beforeend" html)
@@ -614,7 +615,8 @@
                             (js/JSON.parse (or (dom/data fig "in") "[]"))
                             "table"
                             (cond-> {:sort column :desc (.contains (.-classList th) "asc")}
-                              (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))))
+                              (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))
+                              (dom/data fig "headings") (assoc :headings (js->clj (js/JSON.parse (dom/data fig "headings"))))))
           (.then (fn [html] (dom/html! out html)))
           (.catch (fn [e] (pointer-doc! (.-message e))))))))
 
