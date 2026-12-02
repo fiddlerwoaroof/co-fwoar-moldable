@@ -1,0 +1,8 @@
+;; The framework's own script: what the page of an application that is only its UIs loads
+;; (co.fwoar.moldable.app). ./build.sh compiles it and installs it, with the stylesheet,
+;; under resources/co/fwoar/moldable/public/ (committed).
+{:builds
+ {:moldable {:target :browser
+             :output-dir "target/moldable"
+             :modules {:moldable {:entries [co.fwoar.moldable.client co.fwoar.moldable.designer
+                                            co.fwoar.moldable.plugins co.fwoar.moldable.boot]}}}}}

@@ -1,0 +1,470 @@
+/* graph store views (viewer/graph.js): /graph explorer, ```datalog blocks,
+   and the per-page "in the graph" panel. Uses style.css's tokens. */
+
+.g-intro {
+  color: var(--ink-soft);
+}
+.g-stats,
+.g-status {
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+  letter-spacing: 0.02em;
+}
+.g-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 0.9rem 0 0.6rem;
+}
+.g-controls select,
+.g-inputs {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  background: var(--paper-card);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  padding: 0.35rem 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.g-inputs {
+  flex: 1 1 16rem;
+}
+.g-query {
+  width: 100%;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  box-shadow: 3px 3px 0 var(--rule-soft);
+  padding: 0.8rem 0.9rem;
+  resize: vertical;
+  tab-size: 2;
+}
+.g-query:focus,
+.g-inputs:focus {
+  outline: 1px solid var(--oxblood);
+}
+.g-views {
+  margin: 0;
+}
+.g-run {
+  margin-left: auto;
+}
+.g-err {
+  color: var(--oxblood);
+}
+.g-out {
+  margin-top: 0.8rem;
+  position: relative;
+}
+.g-schema {
+  margin: 0.6rem 0 1rem;
+}
+.g-schema td:last-child {
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+#article table.g-table {
+  margin: 0.4rem 0;
+  font-size: 0.84rem;
+  width: 100%;
+}
+.g-table th {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.g-table th.asc::after {
+  content: " ▴";
+  color: var(--brass);
+}
+.g-table th.desc::after {
+  content: " ▾";
+  color: var(--brass);
+}
+.g-nil {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+.g-json {
+  margin: 0;
+  font-size: 0.72rem;
+  max-height: 14rem;
+  overflow: auto;
+}
+.g-more,
+.g-empty {
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+}
+code.g-attr {
+  font-size: 0.78rem;
+}
+.g-ns {
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin-right: 0.35rem;
+}
+.g-ns-wiki {
+  display: none; /* the default namespace needs no badge */
+}
+.g-svg {
+  width: 100%;
+  display: block;
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  box-shadow: 3px 3px 0 var(--rule-soft);
+  cursor: grab;
+  touch-action: none;
+}
+.g-svg:active {
+  cursor: grabbing;
+}
+.g-link {
+  stroke: var(--ink-faint);
+  stroke-opacity: 0.45;
+  stroke-width: 1;
+}
+.g-node circle {
+  stroke: var(--paper-card);
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+.g-node.missing circle {
+  fill-opacity: 0.35;
+  stroke: var(--ink-faint);
+  stroke-dasharray: 2 2;
+}
+.g-node.focus circle {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+.g-node text {
+  font-family: var(--sans);
+  font-size: 10px;
+  fill: var(--ink-soft);
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--paper-card);
+  stroke-width: 3px;
+}
+.g-node.focus text {
+  font-weight: 600;
+  fill: var(--ink);
+}
+/* the tip is placed against the box that holds the graph, wherever a graph is
+   drawn (the explorer's .g-out, a figure in a UI document, a page's panel) */
+:has(> .g-tip) {
+  position: relative;
+}
+.g-tip {
+  position: absolute;
+  pointer-events: none;
+  font-size: 0.7rem;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0.2rem 0.5rem;
+  white-space: nowrap;
+  z-index: 5;
+}
+
+/* ```datalog blocks */
+.dl-block {
+  margin: 1.4rem 0;
+}
+.dl-block figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  margin-top: 0.3rem;
+}
+.dl-block details pre {
+  margin: 0.3rem 0 0;
+}
+.dl-open {
+  font-size: 0.7rem;
+  color: var(--oxblood-deep);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* per-page "in the graph" panel (under "cited by") */
+#graph-panel {
+  grid-column: 1;
+}
+#graph-panel:not(:empty) {
+  margin-top: 2rem;
+  border-top: 1px solid var(--rule);
+  padding-top: 1.1rem;
+}
+#graph-panel .bl-label {
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--brass);
+  margin-bottom: 0.55rem;
+}
+.gp-facts {
+  font-size: 0.95rem;
+  margin-bottom: 0.6rem;
+}
+.gp-type {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border: 1px solid var(--oxblood);
+  color: var(--oxblood);
+  padding: 0.05rem 0.4rem;
+}
+.gp-rels {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin: 0.4rem 0 0.8rem;
+  font-size: 0.88rem;
+}
+.gp-rels dt {
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+  padding-top: 0.15rem;
+}
+.gp-rels dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+}
+.gp-rels a.wl,
+#graph-panel a.wl,
+.g-table a.wl {
+  color: var(--oxblood-deep);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(140, 47, 29, 0.45);
+}
+.gp-more {
+  flex-basis: 100%;
+}
+.gp-more summary {
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+.gp-more[open] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+}
+.gp-more[open] summary {
+  flex-basis: 100%;
+}
+.gp-none {
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+}
+.gp-stats,
+.gp-history {
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  margin: 0.4rem 0;
+}
+.gp-date {
+  color: var(--brass);
+}
+.gp-ego {
+  margin: 0.8rem 0 0.3rem;
+}
+
+/* timeline view */
+.g-timeline {
+  display: block;
+  background: var(--paper-card);
+  border: 1px solid var(--rule);
+  box-shadow: 3px 3px 0 var(--rule-soft);
+}
+.tl-grid {
+  stroke: var(--rule-soft);
+}
+.tl-tick {
+  font-family: var(--mono);
+  font-size: 9px;
+  fill: var(--ink-faint);
+  text-anchor: middle;
+}
+.tl-label {
+  font-family: var(--sans);
+  font-size: 11px;
+  fill: var(--ink-soft);
+  text-anchor: end;
+}
+.tl-bar {
+  fill: var(--oxblood);
+  fill-opacity: 0.75;
+}
+.tl-bar.tl-point {
+  fill: var(--brass);
+}
+.g-timeline a:hover .tl-bar {
+  fill-opacity: 1;
+}
+.g-timeline a:hover .tl-label {
+  fill: var(--oxblood-deep);
+}
+
+/* tree view */
+ul.g-tree,
+ul.g-tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 1.1rem;
+}
+ul.g-tree {
+  padding-left: 0;
+  font-size: 0.9rem;
+}
+ul.g-tree li {
+  position: relative;
+  margin: 0.15rem 0;
+}
+ul.g-tree ul li::before {
+  content: "└";
+  position: absolute;
+  left: -0.95rem;
+  color: var(--rule);
+  font-family: var(--mono);
+}
+
+/* health panel */
+.g-health {
+  margin: 0.4rem 0 1rem;
+}
+.gh-check {
+  border-left: 3px solid var(--rule);
+  padding: 0.2rem 0 0.2rem 0.7rem;
+  margin: 0.4rem 0;
+}
+.gh-error {
+  border-left-color: var(--oxblood);
+}
+.gh-warn {
+  border-left-color: var(--brass);
+}
+.gh-check summary {
+  cursor: pointer;
+  font-size: 0.92rem;
+}
+.gh-level {
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.gh-error .gh-level {
+  color: var(--oxblood);
+}
+.gh-warn .gh-level {
+  color: var(--brass);
+}
+.gh-hint {
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  margin: 0.2rem 0;
+}
+.gh-check ul {
+  margin: 0.2rem 0;
+  padding-left: 1rem;
+  font-size: 0.86rem;
+}
+.gh-detail {
+  font-size: 0.78rem;
+  color: var(--ink-faint);
+}
+
+/* entity-type facets on search results */
+.g-facets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: -0.6rem 0 1.2rem;
+}
+.g-facets button {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  background: var(--paper-card);
+  color: var(--ink-soft);
+  border: 1px solid var(--rule);
+  padding: 0.15rem 0.55rem;
+  cursor: pointer;
+}
+.g-facets button.active {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
+}
+.result-card[hidden] {
+  display: none;
+}
+@media (max-width: 880px) {
+  .gp-rels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .g-run {
+    margin-left: 0;
+  }
+}
+
+/* Entity overview in the explorer (click an entity in the results). */
+.g-entity {
+  border: 1px solid var(--rule, rgba(0, 0, 0, 0.12));
+  border-radius: 4px;
+  padding: 0.6rem 0.8rem 0.4rem;
+  margin: 0.6rem 0 1rem;
+  background: var(--paper-raised, transparent);
+}
+.g-entity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.7rem;
+  margin-bottom: 0.3rem;
+}
+.g-entity-title {
+  font-size: 1.05rem;
+}
+.g-entity-id {
+  font-size: 0.78rem;
+  color: var(--ink-faint);
+}
+.g-entity-close {
+  margin-left: auto;
+}
+.g-entity-attrs dt {
+  white-space: nowrap;
+}
+.g-layer,
+.g-count {
+  font-family: var(--mono, monospace);
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+}
+.g-layer-llm {
+  color: var(--oxblood-deep);
+}
+.g-inv {
+  font-style: italic;
+}
+.g-val + .g-val::before {
+  content: " · ";
+  color: var(--ink-faint);
+}
