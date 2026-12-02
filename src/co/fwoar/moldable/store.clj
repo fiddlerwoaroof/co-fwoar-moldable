@@ -66,11 +66,20 @@
 
 (defn- component-texts
   "The composite components as written -> {tag-name EDN-text}: the directory's,
-  and the application's own where the directory has none by that name."
+  and those the application comes with — unless the directory has one by that
+  name, or a view that presents the same type under the same title (it is that
+  view already: an object should not have two tabs called Facts)."
   []
-  (into (sorted-map)
-        (concat (:builtin-components @config)
-                (for [[n ^File f] (edn-files "components")] [n (slurp f)]))))
+  (let [own   (into (sorted-map) (for [[n ^File f] (edn-files "components")] [n (slurp f)]))
+        said  (set (for [[_ text] own
+                         :let [d (try (ui/parse text) (catch Exception _ nil))]
+                         :when (and (map? d) (:presents d))]
+                     [(:presents d) (:title d)]))
+        same? (fn [text] (let [d (try (ui/parse text) (catch Exception _ nil))]
+                           (and (map? d) (:presents d) (contains? said [(:presents d) (:title d)]))))]
+    (into own (for [[n text] (:builtin-components @config)
+                    :when (and (not (contains? own n)) (not (same? text)))]
+                [n text]))))
 
 (defn library
   "The composite components — those in ui/components/, and the application's own

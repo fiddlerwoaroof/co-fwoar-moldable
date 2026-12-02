@@ -1,0 +1,28 @@
+;; The moldable UI as the graph has it: its documents, views, components, commands and
+;; capabilities are entities (co.fwoar.moldable.meta), so what there is to build with, and
+;; what is built of what, is asked for like anything else. One of the screens the framework
+;; comes with.
+{:ui/title "Moldable"
+ :ui/doc   "The UIs themselves, as the graph has them: the documents, the views and the type each presents, the components and what they need, and what is made of what."
+ :ui/exemplifies [:table :graph]
+ :ui/sources
+ {:documents    {:query [:find ?d ?doc
+                         :where [?d :moldable/kind "document"] [(get-else $ ?d :moldable/doc "") ?doc]]}
+  :views        {:query [:find ?v ?type
+                         :where [?v :moldable/kind "view"] [(get-else $ ?v :moldable/presents "") ?type]]}
+  :components   {:query [:find ?c ?kind
+                         :where [?c :moldable/kind "component"] [?c :moldable/component-kind ?kind]]}
+  :needs        {:query [:find ?c ?cap :where [?c :moldable/needs ?cap]]}
+  :commands     {:query [:find ?c ?doc
+                         :where [?c :moldable/kind "command"] [(get-else $ ?c :moldable/doc "") ?doc]]}
+  :made-of      {:query [:find ?d ?c :where [?d :moldable/uses ?c]]}}
+ :ui/layout
+ [:stack
+  [:row
+   [:table {:source :documents :title "Documents"}]
+   [:table {:source :views :title "Views, and the type each presents"}]]
+  [:graph {:source :made-of :title "What is made of what" :height 460}]
+  [:row
+   [:table {:source :components :title "Components"}]
+   [:table {:source :needs :title "What a component needs"}]]
+  [:table {:source :commands :title "Commands every UI has"}]]}

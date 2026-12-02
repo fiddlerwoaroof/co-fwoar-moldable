@@ -15,7 +15,7 @@
                            :where [?x ?rel ?e] [?s :attr/ident ?rel] [?s :attr/kind "ref"]]
                   :inputs [[:prop :object]]}}
  :layout   [:stack
-            [:facts {:object [:prop :object]}]
+            [:facts-of {:object [:prop :object]}]
             [:row
              [:table {:source :out :title "Points at"}]
              [:table {:source :in :title "Pointed at by"}]]]}

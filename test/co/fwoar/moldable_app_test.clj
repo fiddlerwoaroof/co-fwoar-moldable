@@ -26,7 +26,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"ops" ["design"]} (body (get* "/api/session"))))
@@ -38,7 +38,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["main" nil] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))))
@@ -128,7 +128,7 @@
               frame (:body (get* "/"))]
           (is (str/includes? frame "<nav class=\"moldable-nav\">"))
           (is (str/includes? frame "<a href=\"/ui/browse\" data-follows=\"route/current\" data-key=\"ui:browse\">Browse</a>"))
-          (doseq [n ["browse" "inspect" "query" "facts" "schema" "import"]]
+          (doseq [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable"]]
             (is (= [] (get (draw n {}) "problems")) (str n " is a sound document")))
           (let [html (get (draw "browse" {"type" "=scientist"}) "html")]
             (is (str/includes? html "data-pt=\"kind\"") "a type is something to click")
@@ -142,6 +142,20 @@
             (is (str/includes? html "Barbara Liskov"))
             (is (str/includes? html "data-submit-command")))
           (is (str/includes? (get (draw "query" {"q" "=[:find ?t :where"}) "html") "query error"))))
+      (testing "the UI itself is in the graph: documents, views, components, commands and capabilities are objects, and what is made of what can be asked"
+        (let [q (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))]
+          (is (= #{"document" "view" "component" "command" "capability"}
+                 (set (map first (q "[:find ?k :where [?e :moldable/kind ?k]]")))))
+          (is (= [["Home"]] (q "[:find ?t :where [?d :moldable/ident \"document:main\"] [?d :object/title ?t]]"))
+              "the project's own document, an object with a title")
+          (is (some #{["document:browse" "component:table"]}
+                    (q "[:find ?d ?c :where [?x :moldable/uses ?y] [?x :moldable/ident ?d] [?y :moldable/ident ?c]]"))
+              "a document is made of components")
+          (is (some #{["component:markdown" "capability:page"]}
+                    (q "[:find ?c ?n :where [?x :moldable/needs ?y] [?x :moldable/ident ?c] [?y :moldable/ident ?n]]")))
+          (is (= [["view:object-facts" "entity"]] (q "[:find ?i ?t :where [?v :moldable/title \"Facts\"] [?v :moldable/ident ?i] [?v :moldable/presents ?t]]")))
+          (is (some #{["document"]} (q "[:find ?t :where [?e :object/id \"document:browse\"] [?e :entity/isa ?t]]"))
+              "and so browsable with everything else")))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")

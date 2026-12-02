@@ -1524,11 +1524,11 @@
 ;; built from, so every change is kept as what was said.
 
 (capability! :schema
-  "(fn []) -> the graph's attributes: [{\"ident\" \"kind\" (value|ref) \"many\" \"unique\" \"layer\" \"doc\" \"own\" (it can be changed here)} ...], or nil where the application does not say."
+  "(fn []) -> the graph's attributes: {\"attributes\" [{\"ident\" \"kind\" (value|ref) \"many\" \"unique\" \"layer\" \"doc\" \"own\" (it can be taken away here)} ...] \"editable\" (attributes can be added and changed here)}, or nil where the application does not say."
   (fn [env] (fn [] (when-let [f (:schema (:given env))] (f)))))
 
 (capability! :facts
-  "(fn [ref]) -> what the graph says of an object: {\"ref\" \"exists\" \"facts\" [{\"attr\" \"value\" (as text) \"json\" (the value as it is retracted) \"fixed\" (it follows from others: not retracted here)} ...] \"attributes\" [ident ...] (what can be asserted)}, or nil where the application does not say."
+  "(fn [ref]) -> what the graph says of an object: {\"ref\" \"exists\" \"facts\" [{\"attr\" \"value\" (as text) \"json\" (the value as it is retracted) \"fixed\" (it follows from others: not retracted here)} ...] \"attributes\" [ident ...] (what can be asserted) \"editable\" (facts can be asserted and retracted here)}, or nil where the application does not say."
   (fn [env] (fn [ref] (when-let [f (:facts (:given env))] (f ref)))))
 
 (register! :schema
@@ -1537,20 +1537,22 @@
    :props {}
    :needs #{:schema}
    :render (fn [{:keys [schema]} _ _]
-             (let [attrs (schema)]
+             (let [{:strs [editable] attrs "attributes" :as found} (schema)]
                (str "<div class=\"ui-schema ui-part\">"
-                    (if (nil? attrs)
-                      "<p class=\"g-empty\">the schema cannot be edited here</p>"
+                    (if (nil? found)
+                      "<p class=\"g-empty\">the schema is not shown here</p>"
                       (str "<table class=\"ui-edit-table\"><thead><tr><th>attribute</th><th>holds</th><th>how many</th><th>names its object</th><th>layer</th><th>what it says</th><th></th></tr></thead><tbody>"
                            (apply str
                                   (for [{:strs [ident kind many unique layer doc own]} attrs]
                                     (str "<tr><td class=\"mono\">" (esc ident) "</td><td>" (if (= "ref" kind) "an object" "a value") "</td>"
                                          "<td>" (if many "many" "one") "</td><td>" (if unique "yes" "") "</td>"
                                          "<td class=\"mono\">" (esc layer) "</td><td>" (esc doc) "</td><td>"
-                                         (when own (str "<button class=\"ui-clear\" title=\"take it away\" data-command=\""
+                                         (when (and own editable)
+                                               (str "<button class=\"ui-clear\" title=\"take it away\" data-command=\""
                                                         (attr-json ["schema-remove" ident]) "\">✕</button>"))
                                          "</td></tr>")))
                            "</tbody></table>"
+                           (when editable (str
                            "<div class=\"ui-form ui-edit-form\">"
                            "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><input type=\"text\" data-field=\"ident\" placeholder=\":person/born\" spellcheck=\"false\" autocomplete=\"off\"></label>"
                            "<label class=\"ui-input\"><span class=\"ui-label\">holds</span><select data-field=\"kind\"><option value=\"value\">a value</option><option value=\"ref\">an object</option></select></label>"
@@ -1558,10 +1560,10 @@
                            "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"unique\"> names its object (no two share a value)</label>"
                            "<label class=\"ui-input\"><span class=\"ui-label\">what it says</span><input type=\"text\" data-field=\"doc\" autocomplete=\"off\"></label>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-set"]) "\">Add or change</button>"
-                           "</div>"))
+                           "</div>"))))
                     "</div>")))})
 
-(register! :facts
+(register! :facts-of
   {:kind :control
    :doc "what the graph says of an object — the one its slot holds, or the one it is given — to assert more and retract"
    :props {:slot   {:type :slot :doc "the slot that holds the object: its ref (one clicked) or its id as typed"}
@@ -1570,11 +1572,11 @@
    :render (fn [{:keys [facts]} {:keys [slot object]} _]
              (let [held (or (when (string? object) object)
                             (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
-                   {:strs [ref exists attributes] rows "facts" :as found} (when (seq held) (facts held))]
+                   {:strs [ref exists attributes editable] rows "facts" :as found} (when (seq held) (facts held))]
                (str "<div class=\"ui-facts ui-part\">"
                     (cond
                       (not (seq held)) ""
-                      (nil? found) "<p class=\"g-empty\">facts cannot be edited here</p>"
+                      (nil? found) "<p class=\"g-empty\">facts are not shown here</p>"
                       :else
                       (str "<p class=\"ui-import-what mono\">" (esc ref) (when-not exists " · nothing is said of it yet") "</p>"
                            (when (seq rows)
@@ -1582,11 +1584,12 @@
                                   (apply str
                                          (for [{:strs [attr value json fixed]} rows]
                                            (str "<tr><td class=\"mono\">" (esc attr) "</td><td>" (esc value) "</td><td>"
-                                                (when-not fixed
+                                                (when (and editable (not fixed))
                                                   (str "<button class=\"ui-clear\" title=\"retract\" data-command=\""
                                                        (attr-json ["fact-retract" ref attr json]) "\">✕</button>"))
                                                 "</td></tr>")))
                                   "</tbody></table>"))
+                           (when editable (str
                            "<div class=\"ui-form ui-edit-form\">"
                            "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><select data-field=\"attr\">"
                            (apply str (for [a attributes] (str "<option value=\"" (esc a) "\">" (esc a) "</option>")))
@@ -1596,7 +1599,7 @@
                            "<option value=\"auto\">what the attribute holds</option><option value=\"string\">text</option><option value=\"long\">a whole number</option>"
                            "<option value=\"double\">a number</option><option value=\"bool\">true or false</option></select></label>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["fact-assert" ref]) "\">Assert</button>"
-                           "</div>"))
+                           "</div>"))))
                     "</div>")))})
 
 ;; Importing data. The file is the application's to keep and read (the :import
@@ -1607,7 +1610,8 @@
 
 (capability! :import
   "(fn [file]) -> what there is to map of a file kept for importing: {\"file\" \"count\" (its rows) \"columns\" [name ...] \"sample\" {column text} \"suggest\" {\"type\" \"id\" \"title\" \"columns\" [{\"column\" \"attr\" \"as\" \"use\"} ...]}}, or nil where there is no such file (or nothing here reads files)."
-  (fn [env] (fn [file] (when-let [f (:import (:given env))] (f file)))))
+  ;; (where the application imports nothing this way it says so: {"unsupported" true})
+  (fn [env] (fn [file] (if-let [f (:import (:given env))] (f file) {"unsupported" true}))))
 
 (register! :import
   {:kind :control
@@ -1617,10 +1621,14 @@
    :render (fn [{:keys [import]} {:keys [slot]} _]
              (let [slot-name (name (:name slot))
                    held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                   {:strs [file count columns sample suggest] :as found} (when (seq held) (import held))
+                   answer (import (or held ""))
+                   unsupported? (get answer "unsupported")
+                   {:strs [file count columns sample suggest] :as found} (when (and (seq held) (not unsupported?)) answer)
                    option (fn [value label chosen]
                             (str "<option value=\"" (esc value) "\"" (when (= value chosen) " selected") ">" (esc label) "</option>"))]
                ;; (ui-part: drawn again when the slot changes — a file chosen)
+               (if unsupported?
+                 "<p class=\"g-empty\">data is not imported this way here</p>"
                (str "<div class=\"ui-import ui-part\">"
                     "<label class=\"ui-import-file\"><span>" (if found "Another file…" "Choose a CSV or JSON file…") "</span>"
                     "<input type=\"file\" accept=\".csv,.json,text/csv,application/json\" data-file-command=\""
@@ -1653,7 +1661,7 @@
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["import-data" file]) "\">Import</button>"
                            "</div>")
                       (seq held) (str "<p class=\"g-empty\">" (esc held) " is not here to import</p>"))
-                    "</div>")))})
+                    "</div>"))))})
 
 (register! :links
   {:kind :control

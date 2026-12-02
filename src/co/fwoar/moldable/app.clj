@@ -28,8 +28,10 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [co.fwoar.moldable.api :as api]
+            [co.fwoar.moldable.builtin :as builtin]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.import :as import]
+            [co.fwoar.moldable.meta :as meta]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]
@@ -69,15 +71,9 @@
                               (str "/ui/query?q=" (java.net.URLEncoder/encode (str "=" src) "UTF-8")))})
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
-                     :builtin {"browse"  (resource-text "app/ui/browse.edn")
-                               "inspect" (resource-text "app/ui/inspect.edn")
-                               "query"   (resource-text "app/ui/query.edn")
-                               "import" (resource-text "app/ui/import.edn")
-                               "schema" (resource-text "app/ui/schema.edn")
-                               "facts"  (resource-text "app/ui/facts.edn")}
+                     :builtin (builtin/documents)
                      ;; and the views every object has, which the inspector's panes show
-                     :builtin-components {"object-facts" (resource-text "app/ui/components/object-facts.edn")
-                                          "object-text"  (resource-text "app/ui/components/object-text.edn")}
+                     :builtin-components (builtin/components)
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
 
 ;; ------------------------------------------------------------------ the graph
@@ -197,6 +193,8 @@
   project's own to change."
   [^File root snap]
   (let [own (own-schema root)]
+   {"editable" true
+    "attributes"
     (vec (for [[ident spec] (sort-by key (:schema snap))]
            {"ident"  ident
             "kind"   (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")
@@ -206,7 +204,7 @@
             "doc"    (get spec ":graph/doc" "")
             ;; an attribute someone added: not the framework's own, nor an import's
             "own"    (and (contains? own ident) (= "authored" (get spec ":graph/layer"))
-                          (not (re-find #"^:(object|type)/" ident)))}))))
+                          (not (re-find #"^:(object|type)/" ident)))}))}))
 
 (defn- ident-of [text]
   (let [t (str/trim (str text)) t (if (str/starts-with? t ":") t (str ":" t))]
@@ -245,7 +243,7 @@
      "json"  (json/write-str (if (keyword? v) (str v) v) :escape-slash false :escape-unicode false)}))
 
 (defn facts-view
-  "What the graph says of an object, for the :facts component, and what can be
+  "What the graph says of an object, for the :facts-of component, and what can be
   asserted of it: every attribute but the derived ones and the graph's own."
   [snap ref]
   (let [db   (:db snap)
@@ -253,6 +251,7 @@
         ref? (fn [a] (= ":db.type/ref" (get-in (:schema snap) [(str a) ":db/valueType"])))]
     {"ref"    (str ref)
      "exists" (some? eid)
+     "editable" true
      "facts"  (vec (for [datom (when eid (d/datoms db :eavt eid))
                          :let [a (:a datom)]
                          :when (not= a :object/id)]
@@ -319,19 +318,26 @@
         imports     (json-files (io/file root "graph" "imports"))
         data        (sort-by #(.getName ^File %)
                              (for [^File f (or (seq (.listFiles (io/file root "data"))) []) :when (.isFile f)] f))
-        stamp       (vec (for [^File f (concat [schema-file] base authored imports data)]
+        ;; (the UIs are in the graph too: a document saved is a graph to build again)
+        uis         (for [^File f (concat (.listFiles (io/file root "ui")) (.listFiles (io/file root "ui" "components")))
+                          :when (.isFile f)] f)
+        stamp       (vec (for [^File f (concat [schema-file] base authored imports data (sort-by #(.getPath ^File %) uis))]
                            [(.getPath f) (.lastModified f) (.length f)]))]
     (if (= stamp (first @built))
       (second @built)
       (let [{:keys [entities attributes types]} (imported root)
-            schema (into (json/read-str (if (.isFile schema-file) (slurp schema-file) (resource-text "app/schema.json")))
+            ;; the moldable UI itself, as objects: each a part of it, of the type its kind is
+            parts  (meta/transaction (fn [ident kind title] [[":object/id" ident] [":object/type" kind] [":object/title" title]]))
+            schema (into (merge (json/read-str (if (.isFile schema-file) (slurp schema-file) (resource-text "app/schema.json")))
+                                (meta/schema "base"))
                          ;; what the mappings assert is in the schema with them
                          (for [[a kind] attributes]
                            [a (cond-> {":graph/layer" "base" ":graph/doc" "imported"}
                                 (= "ref" kind) (assoc ":db/valueType" ":db.type/ref"))]))
             {:keys [db warnings]}
             (g/build-db {:schema   schema
-                         :base     (cond-> (mapv #(json/read-str (slurp %)) base)
+                         :base     (cond-> (conj (mapv #(json/read-str (slurp %)) base)
+                                                 (into (vec (for [k meta/kinds] {":type/name" k})) parts))
                                      ;; the imported rows: their types, then the objects
                                      (seq entities) (conj (into (vec (for [t types] {":type/name" t})) entities)))
                          :authored (for [^File f authored]
@@ -405,7 +411,7 @@
        (binding [store/*given* {:text   (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))
                                 ;; what the :import component maps: a file kept under data/
                                 :import (fn [file] (preview root file))
-                                ;; what the :schema and :facts components edit
+                                ;; what the :schema and :facts-of components edit
                                 :schema (fn [] (schema-view root @snap))
                                 :facts  (fn [ref] (facts-view @snap ref))}]
        (let [_ nil

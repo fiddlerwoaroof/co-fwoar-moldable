@@ -1,19 +1,20 @@
-;; What is in the graph: its types, the objects of one, and those with none. Shown at
-;; /ui/browse in an application that has not made a `browse` of its own.
+;; What is in the graph: its types, the objects of one, the attributes in use. One of the
+;; screens the framework comes with (co.fwoar.moldable.builtin): written with what any graph
+;; the framework is drawn over has — every object's types (:entity/isa), the schema's
+;; attributes as entities — so it shows an application's data whatever its own attributes are.
 {:ui/title "Browse"
- :ui/doc   "What is in the graph: the types there are, the objects of the one you click, and the objects with no type. Click an object to open it."
+ :ui/doc   "What is in the graph: the types there are, the objects of the one you click, and the attributes in use. Click an object to open it."
  :ui/exemplifies [:table :value]
  :ui/state {:type nil}
  ;; a type's name is a plain value: presented as a :kind, so that a click on one is a command
  :ui/types {:kind {:isa :value}}
  :ui/sources
- {:kinds   {:query [:find ?t (count ?e) :where [?e :object/type ?t]]}
-  :of-kind {:query  [:find ?e ?title
-                     :in $ ?t
-                     :where [?e :object/type ?t] [(get-else $ ?e :object/title "") ?title]]
+ {:kinds   {:query [:find ?t (count ?e) :where [?e :entity/isa ?t]]}
+  :of-kind {:query  [:find ?e :in $ ?t :where [?e :entity/isa ?t]]
             :inputs [[:state :type]]}
-  :untyped {:query [:find ?e :where [?e :object/id] (not [?e :object/type])]}
-  :used    {:query [:find ?a (count ?e) :where [?e ?a] [?e :object/id]]}}
+  ;; (an attribute marked sensitive is left out, as from any general view)
+  :used    {:query [:find ?a (count ?e)
+                    :where [?e ?a] [?s :attr/ident ?a] (not [?s :attr/sensitive true])]}}
  :ui/commands
  {:show-kind {:doc "Show the objects of this type" :args [[:kind :kind]] :do [[:set :type :kind]]}}
  :ui/translators
@@ -25,6 +26,4 @@
    [:stack
     [:value {:slot :type :label "type" :empty "click a type"}]
     [:table {:source :of-kind :title "Objects of that type"}]]]
-  [:row {:ratio [1 2]}
-   [:table {:source :used :title "Attributes in use"}]
-   [:table {:source :untyped :title "Objects with no type"}]]]}
+  [:table {:source :used :title "Attributes in use"}]]}

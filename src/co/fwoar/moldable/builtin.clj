@@ -1,0 +1,31 @@
+(ns co.fwoar.moldable.builtin
+  "The screens and views the framework comes with — its *meta UI*: documents and
+  composite components made of its own components, for looking at any graph and
+  shaping an application from within.
+
+    browse   the types there are, the objects of one, the attributes in use
+    inspect  the inspector of many columns: an object through its views
+    query    a Datalog query written and run
+    facts    what the graph says of one object, to assert and retract
+    schema   the graph's attributes
+    import   data brought in from a file
+    moldable the UIs themselves, as the graph has them: documents, views, components
+
+  and, as views of any object, object-facts and object-text. An application
+  gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
+  :builtin-components); one of its own by the same name takes a document's
+  place, and a view of its own that presents the same type under the same title
+  takes a view's."
+  (:require [clojure.java.io :as io]))
+
+(defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
+
+(defn documents "The documents the framework comes with -> {name EDN-text}." []
+  (into (sorted-map) (for [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable"]
+                           :let [t (text (str n ".edn"))] :when t]
+                       [n t])))
+
+(defn components "The views the framework comes with -> {tag-name EDN-text}." []
+  (into (sorted-map) (for [n ["object-facts" "object-text"]
+                           :let [t (text (str "components/" n ".edn"))] :when t]
+                       [n t])))
