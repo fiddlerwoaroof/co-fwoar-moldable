@@ -1456,6 +1456,12 @@ dialog.ui-sheet {
 dialog.ui-sheet[data-sheet] {
   width: min(44rem, 94vw);
 }
+/* what a click would do, said in the sheet while it is open (the line under the UI is behind it) */
+dialog.ui-sheet > .ui-pointer-doc {
+  position: static;
+  padding: 0.3rem 1.1rem;
+  background: transparent;
+}
 dialog.ui-sheet::backdrop {
   background: rgba(34, 28, 18, 0.35);
 }

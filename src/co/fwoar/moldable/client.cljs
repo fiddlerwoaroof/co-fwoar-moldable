@@ -172,7 +172,21 @@
 
 ;; ------------------------------------------------------------------- redrawing
 
-(defn- pointer-doc! [text] (dom/text! ($ "#ui-pointer-doc") text))
+(defn- pointer-doc!
+  "Say, in the line under the UI, what a click on what is pointed at would do.
+  While a sheet is open the line under the UI is behind it: the sheet has a line
+  of its own (made when first needed), and the one behind is left empty."
+  [text]
+  (if-let [sheet ($ "dialog.ui-sheet[open]")]
+    (let [line (or ($ sheet ":scope > .ui-pointer-doc")
+                   (let [el (.createElement js/document "div")]
+                     (set! (.-className el) "ui-pointer-doc mono")
+                     (.setAttribute el "aria-live" "off")
+                     (.appendChild sheet el)
+                     el))]
+      (dom/text! ($ "#ui-pointer-doc") "")
+      (dom/text! line text))
+    (dom/text! ($ "#ui-pointer-doc") text)))
 
 (defn- signature
   "What makes a drawn part what it is: redrawn only when this differs."
