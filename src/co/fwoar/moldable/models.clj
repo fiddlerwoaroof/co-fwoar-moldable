@@ -18,12 +18,17 @@
   `on-delta` with [kind payload] for kind in \"reasoning\" \"content\" \"toolcall\"
   \"usage\". A provider translates both ways.
 
-  Three providers come with the framework, as plugins on its classpath
-  (resources/plugins/): `local` (any OpenAI-style chat server; the default),
-  `anthropic` (Anthropic's API, by the official Java SDK) and `openrouter`.
-  `activate!` loads them for an environment — a map, which an entry point read
-  and passed in; nothing here reads the process's own: `local` always, the
-  other two when the variable that holds their key is there."
+  Two providers come with the framework, as plugins on its classpath
+  (resources/plugins/): `anthropic` (Anthropic's API, by the official Java SDK)
+  and `openrouter`. `activate!` loads them for an environment — a map, which an
+  entry point read and passed in; nothing here reads the process's own — each
+  when the variable that holds its key is there. An application adds its own
+  (a local server's, say) as plugins of its own.
+
+  **No request goes to a model the person was not shown and could not change.**
+  `catalog` is what a picker offers (Anthropic's Haiku chosen to begin with);
+  whatever asks a model shows that choice before it sends anything, and sends
+  the model chosen."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.plugin :as plugin]))
 
@@ -46,23 +51,49 @@
   sending its model's calls to the default)."
   [{:name "anthropic" :env "ANTHROPIC_API_KEY"
     :claims (fn [b] (boolean (or (str/starts-with? b "anthropic+") (re-find #"^https://api\.anthropic\.com(/|$)" b))))}
-   {:name "local"}
    {:name "openrouter" :env "OPENROUTER_API_KEY"
     :claims (fn [b] (str/includes? b "openrouter"))}])
 
+(defonce ^:private secrets (atom {}))
+
 (defn activate!
   "Load the framework's providers for an environment (a map of variable name ->
-  value, as an entry point read it): `local` always, `anthropic` and
-  `openrouter` when the variable holding their key is set. One whose variable
+  value, as an entry point read it): `anthropic` and `openrouter`, each when
+  the variable holding its key is set. One whose variable
   is missing is not loaded — and what it registered before is dropped.
   -> [{:name :file :bundled? true, and :inactive why | :error why} ...]."
   [env]
+  ;; the keys are kept for the calls `asker` makes; they are never printed or sent anywhere
+  ;; but to the provider they belong to
+  (reset! secrets (into {} (for [{:keys [name] :as p} bundled
+                                 :let [k (str (get env (:env p)))]
+                                 :when (and (:env p) (not (str/blank? k)))]
+                             [name k])))
   (plugin/load-bundled!
    (map :name bundled)
    (into {} (for [{:keys [name] :as p} bundled
                   :let [env-var (:env p)]
                   :when (and env-var (str/blank? (str (get env env-var))))]
               [name (str env-var " is not set")]))))
+
+(def default-model
+  "The model a picker starts on, where its provider is active: Anthropic's Haiku."
+  "claude-haiku-5-5")
+
+(defn catalog
+  "The models there are to choose from, as a picker is given them:
+  {\"default\" id \"models\" [{\"id\" \"label\" \"provider\" \"api_base\" \"model\"} ...]} —
+  Anthropic's when its provider is active, Haiku the one chosen to begin with.
+  (OpenRouter routes to models the framework does not list: an application
+  names those it wants.)"
+  []
+  (let [ms (when (some #(= "anthropic" (:id %)) (providers))
+             (vec (for [[id label] [[default-model "Claude Haiku 5.5"]
+                                    ["claude-sonnet-5-5" "Claude Sonnet 5.5"]
+                                    ["claude-opus-5-5" "Claude Opus 5.5"]]]
+                    {"id" id "label" label "provider" "anthropic"
+                     "api_base" "https://api.anthropic.com" "model" id})))]
+    {"default" (if (seq ms) default-model "") "models" (or ms [])}))
 
 (defn- idle-for
   "The bundled provider that would speak for this api-base but is not active, or nil."
@@ -124,3 +155,21 @@
                    :messages messages :temperature temperature :max-tokens max-tokens}
                   (fn [[kind payload]] (when (= kind "content") (vswap! parts conj payload))))
      (str/trim (apply str @parts)))))
+
+(defn asker
+  "(fn [messages]) -> the reply's text, from the catalogue's model `id`. The
+  model is the one the person chose: with none named, or one the catalogue has
+  not, this refuses — nothing is asked of a model nobody chose."
+  [id]
+  (when (str/blank? (str id)) (fail "no model was chosen: choose the model to ask"))
+  (let [m (or (first (filter #(= (str id) (get % "id")) (get (catalog) "models")))
+              (fail "unknown model '" id "' (there are: "
+                    (or (not-empty (str/join ", " (map #(get % "id") (get (catalog) "models")))) "none") ")"))]
+    (fn [messages]
+      (let [parts (volatile! [])]
+        (chat-stream {:api-base (get m "api_base") :provider (get m "provider") :model (get m "model")
+                      :api-key (get @secrets (get m "provider")) :messages messages :max-tokens 6000}
+                     (fn [[kind payload]] (when (= kind "content") (vswap! parts conj payload))))
+        (let [text (str/trim (apply str @parts))]
+          (when (str/blank? text) (fail "the model gave no answer"))
+          text)))))

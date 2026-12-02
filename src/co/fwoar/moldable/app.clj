@@ -25,6 +25,7 @@
   itself. Here an object is an entity with an :object/id, called by its
   :object/title, of the type its :object/type names."
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [co.fwoar.moldable.api :as api]
@@ -32,6 +33,8 @@
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.meta :as meta]
+            [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]
@@ -426,9 +429,12 @@
           (cond
             (= uri "/moldable.js")  (asset "moldable.js" "text/javascript; charset=utf-8")
             (= uri "/moldable.css") (asset "moldable.css" "text/css; charset=utf-8")
-            ;; whoever can reach the application designs it; it asks no model
-            (= uri "/api/session")  (respond-json 200 {"ops" ["design"]})
-            (= uri "/api/models")   (respond-json 200 {"default" "" "models" []})
+            ;; whoever can reach the application designs it — and may ask a model, where
+            ;; there is one to choose (a provider the environment activated)
+            (= uri "/api/session")  (respond-json 200 {"ops" (cond-> ["design"]
+                                                               (seq (get (models/catalog) "models")) (conj "ask"))})
+            ;; the models there are to choose from (those of the providers the environment activated)
+            (= uri "/api/models")   (respond-json 200 (models/catalog))
             ;; the project's plugins that run in the page: their bundles, each a script
             (= uri "/api/plugins")  (respond-json 200 {"plugins" (plugin/browser-scripts (io/file root "plugins") "/plugins")})
             (re-matches #"/plugins/[A-Za-z0-9_-]+\.js" uri)
@@ -468,6 +474,29 @@
                                            (filter sequential? (get @req "commands"))
                                            (let [st (get @req "state")] (if (map? st) st {}))
                                            nil))
+            ;; a model's proposal for the working copy. The request names its model — the
+            ;; one chosen in the picker beside the prompt: with none it is refused
+            "/api/ui-prompt"
+            (let [model (str (get @req "model" ""))
+                  ask   (models/asker model)]
+              (respond-json 200 (store/prompt @snap (str (get @req "source" ""))
+                                              {:request  (str (get @req "prompt" ""))
+                                               :selected (let [p (get @req "selected")] (when (sequential? p) (vec p)))
+                                               :model    model
+                                               :state    (let [st (get @req "state")] (if (map? st) st {}))}
+                                              nil
+                                              (fn [snapshot doc components opts]
+                                                (prompt/propose snapshot doc components opts ask)))))
+            ;; a model's account of what a view's query finds: the model named, as above
+            "/api/ui-explain"
+            (let [model (str (get @req "model" ""))
+                  ask   (models/asker model)
+                  db    (:db @snap)]
+              (respond-json 200 {"text" (prompt/explain (str (get @req "query" "")) (str (get @req "inputs" "")) model ask
+                                                        {:attr-doc (fn [attr]
+                                                                     (when-let [k (try (edn/read-string attr) (catch Exception _ nil))]
+                                                                       (when (d/entid db [:attr/ident k])
+                                                                         (or (d/q '[:find ?doc . :in $ ?a :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db k) ""))))})}))
             "/api/ui-save"
             (respond-json 200 (store/save! (str (get @req "name" "")) (str (get @req "source" ""))))
             ;; a file to import, kept as it was given (data/<name>): what was there by

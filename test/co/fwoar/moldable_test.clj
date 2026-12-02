@@ -154,17 +154,21 @@
   ;; the framework's own providers are plugins on its classpath; which are loaded is
   ;; decided by an environment passed in (an entry point's), never read here
   (let [ids (fn [] (set (map :id (models/providers))))]
-    (is (= [["anthropic" "ANTHROPIC_API_KEY is not set"] ["local" nil] ["openrouter" "OPENROUTER_API_KEY is not set"]]
+    (is (= [["anthropic" "ANTHROPIC_API_KEY is not set"] ["openrouter" "OPENROUTER_API_KEY is not set"]]
            (mapv (juxt :name :inactive) (models/activate! {}))))
-    (is (= #{"local"} (ids)) "with no key, the default alone")
+    (is (= #{} (ids)) "with no key, none: the framework has no provider of a local server's")
+    (is (= {"default" "" "models" []} (models/catalog)) "and no model to offer")
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"the openrouter provider is not active: OPENROUTER_API_KEY is not set"
                           (models/chat-stream {:api-base "https://openrouter.ai/api" :model "m" :messages []} (fn [_])))
         "a model of a provider that is not active is refused, not sent to the default")
     (models/activate! {"OPENROUTER_API_KEY" "k" "ANTHROPIC_API_KEY" ""})
-    (is (= #{"local" "openrouter"} (ids)) "an empty variable is no key")
+    (is (= #{"openrouter"} (ids)) "an empty variable is no key")
     (is (= "openrouter" (:id (models/provider-for {:api-base "https://openrouter.ai/api"}))))
     (models/activate! {"ANTHROPIC_API_KEY" "k"})
-    (is (= #{"local" "anthropic"} (ids)) "what was active without its key is dropped")
+    (is (= #{"anthropic"} (ids)) "what was active without its key is dropped")
+    (is (= ["claude-haiku-5-5" ["claude-haiku-5-5" "claude-sonnet-5-5" "claude-opus-5-5"]]
+           [(get (models/catalog) "default") (mapv #(get % "id") (get (models/catalog) "models"))])
+        "the models a picker offers: Anthropic's, Haiku chosen to begin with")
     (is (= "anthropic" (:id (models/provider-for {:api-base "https://api.anthropic.com"}))))
     (models/activate! {})))
 

@@ -363,6 +363,95 @@
      (for [tag (:ui/exemplifies doc) :when (not (known tag))]
        {:path [:ui/exemplifies] :message (str "no component " tag)}))))
 
+;; ------------------------------------------------- a model's proposal
+
+(defn look
+  "What a query finds, as text for a model deciding what to design: the columns,
+  up to 20 rows (an entity as its ref and title), and how many rows there are —
+  or why the query cannot be run."
+  [snapshot q]
+  (try
+    (let [db (:db snapshot)
+          {:keys [rows info]} (mg/execute db q [])
+          cols  (:columns info)
+          cell  (fn [i v]
+                  (if (and (:entity (get cols i)) (integer? v))
+                    (let [{:keys [ref title]} (mg/describe db v)]
+                      (if ref (str ref (when (and title (not= title ref)) (str " (" title ")"))) (str "entity " v)))
+                    (pr-str v)))]
+      (str (str/join " | " (map :name cols)) "\n"
+           (str/join "\n" (for [row (take 20 rows)]
+                             (str/join " | " (map-indexed cell (if (sequential? row) row [row])))))
+           (if (empty? rows)
+             ;; said plainly: a model reads an empty table as success
+             "\nNOTHING FOUND (0 rows): this query is wrong or too narrow."
+             (str "\n(" (count rows) " row(s)" (when (> (count rows) 20) ", the first 20 shown") ")"))))
+    (catch Exception e (str "this query cannot be run: " (or (ex-message e) (str e))))))
+
+(defn- amiss
+  "What looks wrong in a proposed document that can nonetheless be drawn, as
+  text for the model that proposed it and for the reader, or nil: a source it
+  added or changed whose query finds nothing (one that takes no input — the
+  others depend on the state), and a graph, tree or timeline given a source
+  with no entities in its columns."
+  [snapshot before after components]
+  (let [db    (:db snapshot)
+        empty (for [[k src] (:ui/sources after)
+                    :when (and (not= src (get-in before [:ui/sources k]))
+                               (or (vector? (:query src)) (map? (:query src)))
+                               (empty? (:inputs src))
+                               (try (empty? (:rows (mg/execute db (mg/print-form (:query src)) [])))
+                                    (catch Exception _ false)))]
+                (str "the source " k " finds nothing: no row matches its query (an attribute, a type or a value it names may not be in the graph)"))
+        drawn (fn [doc] (count (re-seq #"No node-valued columns to draw"
+                                       (:html (ui/render snapshot doc (merge *given* {:library components}))))))
+        blind (when (> (drawn after) (drawn before))
+                ["a graph, tree or timeline is given a source with no entities in its columns: it draws nothing (return the entities themselves, ?e, or node refs)"])
+        found (concat empty blind)]
+    (when (seq found) (str/join "; " found))))
+
+(defn prompt
+  "A model's proposal for a designer's working copy: the commands it answers
+  `request` with, and the copy with them applied, drawn as `draft` draws it ->
+  the draft's map plus \"commands\", \"model\", and, when its answer could not
+  be read or applied, \"error\" and its \"reply\" (the copy is then unchanged).
+  `propose` is who asks: (fn [snapshot doc components opts]) -> what
+  co.fwoar.moldable.prompt/propose returns — the caller's, closed over the model
+  the person chose."
+  [snapshot source {:keys [request selected model state]} grant propose]
+  (let [{:keys [components]} (library)
+        doc   (ui/parse source)
+        {:keys [commands error reply looked advice] after :doc}
+        (propose
+         snapshot doc components
+         {:request request :selected selected :model model :problems (ui/check doc components)
+          ;; the model may look before it designs: a query of its, run with the
+          ;; reader's authority, a few rows shown
+          :look (when snapshot
+                  (fn [q] (binding [mg/*granted* (merge mg/*granted* grant)] (look snapshot q))))
+          ;; a proposal is run, not only read: a problem it introduces, or a query
+          ;; of its that fails, goes back to the model once
+          ;; and one that draws but shows nothing goes back once too; what is still so
+          ;; is told to the reader with the proposal
+          :advise (when snapshot
+                    (fn [after]
+                      (binding [mg/*granted* (merge mg/*granted* grant)]
+                        (amiss snapshot doc after components))))
+          :verify (fn [after]
+                    (let [before (set (map :message (ui/check doc components)))
+                          found  (remove (comp before :message)
+                                         (or (seq (ui/check after components))
+                                             (when snapshot
+                                               (binding [mg/*granted* (merge mg/*granted* grant)]
+                                                 (drawn-problems snapshot after components)))))]
+                      (when (seq found)
+                        (str/join "; " (for [{:keys [path message]} found]
+                                         (str (str/join " " (map pr-str path)) " — " message))))))})
+        out   (draft snapshot (if after (print-doc after) source) [] state grant)]
+    (cond-> (assoc out "commands" (vec commands) "model" (or model "") "looked" (vec looked))
+      advice (assoc "advice" advice)
+      error (assoc "error" error "reply" (or reply "")))))
+
 (defn check
   "Every document's and component's problems -> [{:file :path :message} ...]:
   each well-formed document is drawn over `snapshot` as a test (nil: only read),

@@ -6,7 +6,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [co.fwoar.moldable.app :as app]))
+            [co.fwoar.moldable.app :as app]
+            [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.plugin :as plugin]))
 
 (defn- temp-dir []
   (.toFile (java.nio.file.Files/createTempDirectory "moldable" (make-array java.nio.file.attribute.FileAttribute 0))))
@@ -177,3 +179,44 @@
         (is (str/includes? (:body (get* "/")) "<div id=\"mine\"></div>")))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
+
+(deftest a-model-is-asked-only-when-chosen
+  ;; with a provider active there are models to choose from — Haiku to begin with — and
+  ;; the designer may ask; a request that names no model is refused, never given a default
+  (let [root (temp-dir)
+        h    (app/handler root)
+        get* (fn [uri] (json/read-str (:body (h {:request-method :get :uri uri}))))
+        post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
+        body (fn [r] (json/read-str (:body r)))
+        sent (atom [])
+        source "{:ui/title \"Main\" :ui/layout [:stack {} [:heading {} \"Hello\"]]}"]
+    (try
+      (is (= {"default" "" "models" []} (get* "/api/models")) "no provider, no model")
+      (is (= {"ops" ["design"]} (get* "/api/session")))
+      ;; a stand-in for the Anthropic provider: what it is sent is kept, nothing leaves the process
+      (binding [plugin/*plugin* "anthropic"]
+        (models/provider! "anthropic"
+                          {:chat-stream (fn [opts on-delta]
+                                          (swap! sent conj (select-keys opts [:model :provider]))
+                                          (on-delta ["content" (if (str/includes? (str (get (first (:messages opts)) "content")) "explain")
+                                                                 "It finds things."
+                                                                 "[[\"set-title\", \"Asked\"]]")]))}))
+      (is (= ["claude-haiku-5-5" ["claude-haiku-5-5" "claude-sonnet-5-5" "claude-opus-5-5"]]
+             (let [m (get* "/api/models")] [(get m "default") (mapv #(get % "id") (get m "models"))])))
+      (is (= {"ops" ["design" "ask"]} (get* "/api/session")))
+      (let [r (post "/api/ui-prompt" {"source" source "prompt" "call it Asked"})]
+        (is (= 400 (:status r)))
+        (is (re-find #"no model was chosen" (get (body r) "error")))
+        (is (empty? @sent) "and nothing was asked"))
+      (is (= 400 (:status (post "/api/ui-prompt" {"source" source "prompt" "x" "model" "some-other-model"}))))
+      (is (= 400 (:status (post "/api/ui-explain" {"query" "[:find ?e :where [?e :object/id]]"}))))
+      (is (empty? @sent))
+      (let [out (body (post "/api/ui-prompt" {"source" source "prompt" "call it Asked" "model" "claude-sonnet-5-5"}))]
+        (is (= [["set-title" "Asked"]] (get out "commands")))
+        (is (str/includes? (get out "source") "\"Asked\""))
+        (is (= "claude-sonnet-5-5" (get out "model")))
+        (is (= [{:model "claude-sonnet-5-5" :provider "anthropic"}] @sent) "the model chosen is the one asked"))
+      (is (= {"text" "It finds things."}
+             (body (post "/api/ui-explain" {"query" "[:find ?e :where [?e :object/id]]" "model" "claude-haiku-5-5"}))))
+      (is (= "claude-haiku-5-5" (:model (last @sent))))
+      (finally (plugin/forget! "anthropic")))))

@@ -134,7 +134,8 @@
   resource plugins/<name>.clj (or .cljc) -> results, as `load-dir!`. `idle` is
   {name why}: plugins there are that are not to be loaded now (a provider whose
   key the environment lacks) — what one registered before is dropped, and it is
-  reported with :inactive why."
+  reported with :inactive why. What an earlier call reported of other names is
+  kept: a framework's plugins and an application's are loaded by a call each."
   ([names] (load-bundled! names nil))
   ([names idle]
   (let [results
@@ -148,7 +149,8 @@
                  (assoc (loading name (str "classpath:" path) #(load (str "/" path))) :bundled? true)
                  :else
                  {:name name :file (str "classpath:" path) :bundled? true :error "not on the classpath"})))]
-    (swap! registry assoc-in [:loaded :bundled] results)
+    (swap! registry update-in [:loaded :bundled]
+           (fn [before] (into (vec (remove (comp (set names) :name) before)) results)))
     results)))
 
 (defn loaded "What the last load of a directory (or :bundled) reported, or nil." [dir]

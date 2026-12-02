@@ -623,23 +623,57 @@
 ;; ------------------------------------------------------------------ explaining
 
 (defn- explain!
-  "Ask a model what a view's query finds, and say it under the query."
+  "Ask a model what a view's query finds, and say it under the query. No
+  request goes to a model the person was not shown and could not change: the
+  first press only puts the models there are beside the button (the default
+  chosen); the next sends the question to the one chosen."
   [fig]
   (let [box    ($ fig ".dl-explanation")
-        button ($ fig ".dl-explain")]
-    (when (and box (not (dom/data box "asked")))
+        button ($ fig ".dl-explain")
+        pick   ($ fig ".dl-model")]
+    (cond
+      (or (nil? box) (dom/data box "asked")) nil
+
+      (nil? pick)
+      (do (set! (.-disabled button) true)
+          (-> (dom/fetch-json (dom/api "models"))
+              (.catch (fn [_] nil))
+              (.then (fn [models]
+                       (set! (.-disabled button) false)
+                       (let [ms (remove #(false? (get % "available")) (get models "models"))]
+                         (if (empty? ms)
+                           (do (set! (.-hidden box) false)
+                               (dom/text! box "no model is available to ask"))
+                           (let [sel (js/document.createElement "select")]
+                             (set! (.-className sel) "dl-model")
+                             (.setAttribute sel "aria-label" "Model")
+                             (doseq [m ms]
+                               (let [o (js/document.createElement "option")]
+                                 (set! (.-value o) (get m "id"))
+                                 (set! (.-textContent o) (or (get m "label") (get m "id")))
+                                 (when (= (get m "id") (get models "default")) (set! (.-selected o) true))
+                                 (.appendChild sel o)))
+                             (.insertBefore (.-parentNode button) sel button)
+                             (set! (.-textContent button) "explain with this model"))))))))
+
+      :else
+      (do
       (dom/data! box "asked" "1")
       (set! (.-hidden box) false)
       (set! (.-disabled button) true)
-      (dom/text! box "asking the model…")
-      (-> (dom/post-json (dom/api "ui-explain") {:query (dom/data fig "q") :inputs (or (dom/data fig "in") "")})
+      (set! (.-disabled pick) true)
+      (dom/text! box (str "asking " (.-value pick) "…"))
+      (-> (dom/post-json (dom/api "ui-explain") {:query (dom/data fig "q") :inputs (or (dom/data fig "in") "")
+                                                 :model (.-value pick)})
           (.then (fn [out]
                    (dom/text! box (get out "text"))
+                   (.remove pick)
                    (.remove button)))
           (.catch (fn [e]
                     (dom/text! box (str "could not explain: " (.-message e)))
                     (.removeAttribute box "data-asked")
-                    (set! (.-disabled button) false)))))))
+                    (set! (.-disabled pick) false)
+                    (set! (.-disabled button) false))))))))
 
 ;; ------------------------------------------------------------------------ menu
 

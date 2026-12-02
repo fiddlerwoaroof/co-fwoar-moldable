@@ -814,13 +814,16 @@
                       (-> (if (and (view-tag name) (:existing? @ud) (not (str/blank? object)))
                             (apply! [["set-slot" "object" (pr-str object)]] false)
                             (js/Promise.resolve true))
-                          ;; arrived with a request (?ask=…): put it to the model at once
+                          ;; arrived with a request (?ask=…): it is put in the prompt, beside the
+                          ;; model picker, and waits there — nothing goes to a model the person
+                          ;; was not shown and could not change; Ask (or Enter) sends it
                           (.then (fn [_]
                                    (if (str/blank? asked)
                                      (when (:prompt-first? @ud) (some-> ($ "#ud-prompt") .focus))
                                      (do (set! (.-value ($ "#ud-prompt")) asked)
                                          (swap! ud assoc :take-next? true)
-                                         (ask! asked))))))))))))
+                                         (status! "choose a model, then Ask" false)
+                                         (some-> ($ "#ud-model") .focus))))))))))))
       (.catch (fn [e]
                 (dom/set-content! (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"))))))
 
