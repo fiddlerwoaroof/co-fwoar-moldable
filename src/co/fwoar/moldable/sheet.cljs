@@ -19,42 +19,33 @@
   (when-let [el ($ root (str "[data-live=\"" live "\"]"))]
     (.-value el)))
 
-(defn accept!
-  "Show `html` in a sheet headed `title`, with a button that accepts (`ok`) and
-  one that cancels -> a promise of the sheet's element when it is accepted,
-  rejected when it is cancelled or closed. Enter in a field accepts."
+(defn asking
+  "The sheet that asks for a command's values, as an element not yet shown:
+  `html` under the heading `title`, and gadgets that issue the commands every
+  UI has for it — sheet-accept (the button `ok`), sheet-cancel (cancel, ✕). It
+  has no handlers of its own: whoever shows it (co.fwoar.moldable.client) puts
+  it in the UI's tree, where the one listener hears it as it hears anything."
   [{:keys [title html ok]}]
-  (js/Promise.
-   (fn [resolve reject]
-     (let [sheet (.createElement js/document "dialog")
-           done  (atom false)]
-       (set! (.-className sheet) "ui-sheet ui-accepting-values")
-       (dom/html! sheet (str "<header class=\"ui-sheet-head\"><span class=\"ui-sheet-title\">" (esc title) "</span>"
-                             "<button class=\"ui-sheet-close\" aria-label=\"close\">✕</button></header>"
-                             "<div class=\"ui-sheet-body\">" html "</div>"
-                             "<footer class=\"ui-sheet-actions\"><button class=\"ui-button ui-sheet-cancel\">cancel</button>"
-                             "<button class=\"ui-button ui-sheet-ok\">" (esc ok) "</button></footer>"))
-       (.appendChild (.-body js/document) sheet)
-       (let [accept (fn [] (reset! done true) (resolve sheet) (.close sheet))]
-         (dom/on! ($ sheet ".ui-sheet-ok") "click" accept)
-         (dom/on! ($ sheet ".ui-sheet-cancel") "click" (fn [_] (.close sheet)))
-         (dom/on! ($ sheet ".ui-sheet-close") "click" (fn [_] (.close sheet)))
-         (dom/on! sheet "keydown"
-                  (fn [ev]
-                    (when (and (= "Enter" (.-key ev)) (dom/matches? (.-target ev) "input[type=text]"))
-                      (.preventDefault ev)
-                      (accept))))
-         ;; closed any way but accepted (Esc, ✕, cancel): the command is given up
-         (dom/on! sheet "close"
-                  (fn [_]
-                    ;; what was accepted is read by whoever waits, then the sheet goes
-                    (js/setTimeout (fn [] (.remove sheet)) 0)
-                    (when-not @done (reject (js/Error. "cancelled"))))))
-       (.showModal sheet)
-       ;; the first thing still to be filled in has the focus
-       (some-> (or (some #(when (str/blank? (.-value %)) %) ($$ sheet "input[type=text]"))
-                   ($ sheet "select, input, textarea"))
-               .focus)))))
+  (let [sheet  (.createElement js/document "dialog")
+        cancel (esc (js/JSON.stringify #js ["sheet-cancel"]))
+        accept (esc (js/JSON.stringify #js ["sheet-accept"]))]
+    (set! (.-className sheet) "ui-sheet ui-accepting-values")
+    (dom/html! sheet (str "<header class=\"ui-sheet-head\"><span class=\"ui-sheet-title\">" (esc title) "</span>"
+                          "<button class=\"ui-sheet-close\" aria-label=\"close\" data-command=\"" cancel "\">✕</button></header>"
+                          "<div class=\"ui-sheet-body\">" html "</div>"
+                          "<footer class=\"ui-sheet-actions\">"
+                          "<button class=\"ui-button ui-sheet-cancel\" data-command=\"" cancel "\">cancel</button>"
+                          "<button class=\"ui-button ui-sheet-ok\" data-command=\"" accept "\">" (esc ok) "</button></footer>"
+                          ;; where what a click would do is said (its place kept)
+                          "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"))
+    sheet))
+
+(defn focus-first!
+  "Give the focus to the first thing still to be filled in."
+  [sheet]
+  (some-> (or (some #(when (str/blank? (.-value %)) %) ($$ sheet "input[type=text]"))
+              ($ sheet "select, input, textarea"))
+          .focus))
 
 (defn fields
   "A field for each argument, where no view accepts the command: its name, and

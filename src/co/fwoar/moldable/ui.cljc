@@ -247,6 +247,8 @@
    :tab      "show a view"
    :sort     "sort by a column"
    :explain  "explain the query"
+   :sheet-accept "accept the sheet that is asking"
+   :sheet-cancel "cancel the sheet that is asking"
    :navigate "open the page"
    :describe "show every fact about it"
    :explore  "open it in the graph explorer"
@@ -284,6 +286,9 @@
     :show-tab     {:doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     :explain-view {:doc "Explain this view's query" :args [] :do [[:explain]]}
+    ;; the sheet that asks for a command's values: its buttons issue these
+    :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
+    :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
     ;; what an address shows: the commands of the route table (the :router component),
     ;; each run for its address and, run by anything else, giving the address

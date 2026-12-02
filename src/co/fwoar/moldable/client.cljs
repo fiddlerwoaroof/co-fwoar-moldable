@@ -265,7 +265,7 @@
 
 ;; -------------------------------------------------------------------- commands
 
-(declare explain! sort-view! show)
+(declare explain! sort-view! show settle-sheet! run-command!)
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -307,6 +307,9 @@
                                   (.scrollIntoView box #js {:block "nearest" :behavior "smooth"})
                                   false)))
                      (done false)))
+      ;; the sheet that is asking for a command's values: its gadgets'
+      "sheet-accept" (do (settle-sheet! true) (done false))
+      "sheet-cancel" (do (settle-sheet! false) (done false))
       "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
       "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
       ;; the gadgets': every position is an argument
@@ -347,6 +350,52 @@
            (doseq [el ($$ root ".ui-acceptable")] (dom/class! el "ui-acceptable" false))
            (pointer-doc! ""))))))
 
+(declare listen!)
+
+(defn- ask-in-sheet!
+  "Ask in a sheet -> a promise of the sheet's element when it is accepted,
+  rejected when it is cancelled.
+
+  The sheet is **part of the UI's tree**: it is put in the root of the UI the
+  command came from (`at`), or of the one showing, where the one listener hears
+  it — its buttons are gadgets naming commands (sheet-accept, sheet-cancel), what
+  it shows is pointed at, hinted and clicked as anywhere. Where no UI is
+  listening (a command run from a page), the sheet is given that same listener
+  itself. Either way there is one path for its events, the UI's."
+  [what at]
+  (js/Promise.
+   (fn [resolve reject]
+     (let [sheet (sheet/asking what)
+           root  (or (some-> at (dom/closest "[data-ui-listening]"))
+                     (let [r (dom/mount ".ui-root")] (when (and r (dom/data r "ui-listening")) r)))]
+       ;; one at a time: a sheet left open by a command given up is cancelled
+       (when-let [{old :reject el :el} (:sheet @rt)]
+         (old (js/Error. "cancelled"))
+         (.remove el))
+       (swap! rt assoc :sheet {:el sheet :resolve resolve :reject reject})
+       (if root
+         (.appendChild root sheet)
+         (do (.appendChild (.-body js/document) sheet)
+             (listen! sheet)))
+       ;; Escape: the innermost thing first (a menu in the sheet), else the sheet's cancel
+       (dom/on! sheet "cancel"
+                (fn [ev]
+                  (.preventDefault ev)
+                  (when-not @escape-used (run-command! ["sheet-cancel"] {} sheet))))
+       (.showModal sheet)
+       (sheet/focus-first! sheet)))))
+
+(defn- settle-sheet!
+  "The sheet that is asking is answered: accepted (whoever waits is given its
+  element, to read what it holds) or cancelled; then it goes."
+  [accepted?]
+  (when-let [{:keys [el resolve reject]} (:sheet @rt)]
+    (swap! rt dissoc :sheet)
+    (if accepted? (resolve el) (reject (js/Error. "cancelled")))
+    (when (.-open el) (.close el))
+    ;; what was accepted is read by whoever waits, then the sheet goes
+    (js/setTimeout (fn [] (.remove el)) 0)))
+
 (defn- accept-values!
   "A command's arguments, asked for in one sheet -> a promise of {argument
   value} for every argument the sheet holds, rejected if it is cancelled. The
@@ -355,7 +404,7 @@
   draws it, given the arguments in hand), or, where no view does, a field for
   each argument. A value comes back marked as one (\"=…\"), as what is typed into
   any gadget is; an object comes back as its ref."
-  [name cmd supplied]
+  [name cmd supplied at]
   (let [specs  (vec (get cmd "args"))
         bare   (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
         given  (into {} (for [[i [arg _]] (map-indexed vector specs)
@@ -370,15 +419,16 @@
                             [arg (if (= "any" type) (str "=" v) (not-empty (str/trim v)))])))]
     (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))))
         (.then (fn [view]
-                 (-> (sheet/accept! {:title (get view "title") :html (get view "html") :ok title})
+                 (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
                      (.then (fn [el] (values el (get view "args")))))))
         ;; no view accepts it: a field for each argument
         (.catch (fn [e]
                   (if (= "cancelled" (.-message e))
                     (throw e)
-                    (-> (sheet/accept! {:title title
+                    (-> (ask-in-sheet! {:title title
                                         :html (sheet/fields (for [[arg _] specs] [arg (bare (get given arg))]))
-                                        :ok title})
+                                        :ok title}
+                                       at)
                         (.then (fn [el] (values el {}))))))))))
 
 (defonce ^:private shell-ui (atom nil)) ; the shell's own command table, read once
@@ -409,7 +459,7 @@
            wanting (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
                          (map-indexed vector specs))]
       (if (and (not (::accepted given)) (or wanting (get cmd "sheet")))
-        (-> (accept-values! name cmd (vec supplied))
+        (-> (accept-values! name cmd (vec supplied) at)
             (.then (fn [values]
                      ;; the sheet held every argument: what it gave stands; what it left
                      ;; empty — an object, to be pointed at — the command loop accepts
@@ -440,11 +490,12 @@
            ;; a command that says what to confirm asks it first, in a sheet, of what it was given
            (.then (fn [args]
                     (if-let [question (get cmd "confirm")]
-                      (-> (sheet/accept! {:title (or (get cmd "doc") name)
+                      (-> (ask-in-sheet! {:title (or (get cmd "doc") name)
                                           :html (str "<p>" (esc question) "</p>"
                                                      (apply str (for [[arg _] specs :let [v (get args arg)]]
                                                                   (str "<p class=\"mono\">" (esc (str (if (map? v) (:object v) v))) "</p>"))))
-                                          :ok (or (get cmd "doc") name)})
+                                          :ok (or (get cmd "doc") name)}
+                                         at)
                           (.then (fn [_] args)))
                       args)))
            (.then (fn [args]
@@ -609,12 +660,14 @@
   (when-not (or (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev) (not= 0 (.-button ev)))
     (if (.-altKey ev) "describe" "select")))
 
-(defn interact!
-  "Put the one listener on a drawn UI's root."
+(defn- listen!
+  "The one listener, on an element: everything a UI's events do is decided here
+  — a gadget's command, a gesture on a presentation, a control's new value — for
+  whatever is inside the element, a sheet included. (A UI's root has it; so has
+  a sheet shown where no UI is listening.)"
   [root]
-  (when (and root (:table @rt))
-    (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>")
-    (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>")
+  (when (and root (not (dom/data root "ui-listening")))
+    (dom/data! root "ui-listening" "1")
     (let [lit     (atom nil)
           unlight (fn []
                     (some-> @lit (dom/class! "ui-sensitive" false))
@@ -688,8 +741,26 @@
                    ;; a long press may raise this too (Android): the menu is up already
                    (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
                      (.preventDefault ev)))))
+      ;; Enter in a field of a sheet that is asking accepts it
+      (dom/on! root "keydown"
+               (fn [ev]
+                 (when (and (= "Enter" (.-key ev))
+                            (dom/matches? (.-target ev) "dialog.ui-accepting-values input[type=text]"))
+                   (.preventDefault ev)
+                   (run-command! ["sheet-accept"] {} (.-target ev)))))
       (long-press! root presentation-at)
       (doseq [[_ f] @attached] (f root)))))
+
+(defn interact!
+  "Put the one listener on a drawn UI's root, and beside the root the places
+  for what gestures answer with: an entity described, the line saying what a
+  click would do."
+  [root]
+  (when (and root (:table @rt))
+    (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>")
+    (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>")
+    (.removeAttribute root "data-ui-listening") ; a root drawn again is listened to again
+    (listen! root)))
 
 (defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
   accelerators), installed once."} global-listeners
