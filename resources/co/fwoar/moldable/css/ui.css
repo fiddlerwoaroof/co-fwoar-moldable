@@ -1170,6 +1170,22 @@ dialog.ui-sheet::backdrop {
   font-family: var(--mono);
   font-size: 0.8rem;
 }
+/* a whole kind of object declared at once: the attributes in a box to write or paste in */
+.ui-declare-form {
+  margin-top: 1.2rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--rule-soft);
+}
+.ui-declare-form > .ui-title {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.ui-declare-form textarea {
+  width: min(100%, 44rem);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
 .ui-import-columns input[type="text"].ui-import-of {
   width: 8rem;
 }

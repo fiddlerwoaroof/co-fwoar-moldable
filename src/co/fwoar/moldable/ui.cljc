@@ -252,6 +252,7 @@
    :import-data "import a file's rows as it is mapped"
    :schema-set "add or change an attribute of the graph"
    :schema-remove "take an attribute away"
+   :schema-declare "declare a kind of object: all its attributes at once"
    :fact-assert "assert a fact"
    :fact-retract "retract a fact"
    :sheet-accept "accept the sheet that is asking"
@@ -299,6 +300,7 @@
     ;; the graph edited (the :schema and :facts components' gadgets)
     :schema-set    {:doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
     :schema-remove {:doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
+    :schema-declare {:doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]}
     :fact-assert   {:doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
                     :do [[:fact-assert :object :fact]]}
     :fact-retract  {:doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
@@ -1588,6 +1590,19 @@
                            "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"unique\"> names its object (no two share a value)</label>"
                            "<label class=\"ui-input\"><span class=\"ui-label\">what it says</span><input type=\"text\" data-field=\"doc\" autocomplete=\"off\"></label>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-set"]) "\">Add or change</button>"
+                           "</div>"
+                           ;; a whole kind of object at once: its attributes a line each, or an
+                           ;; example of one to take them from
+                           "<div class=\"ui-form ui-edit-form ui-declare-form\">"
+                           "<h3 class=\"ui-title\">A whole kind of object at once</h3>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">each is a</span><input type=\"text\" data-field=\"type\" placeholder=\"concert\" spellcheck=\"false\" autocomplete=\"off\"></label>"
+                           "<label class=\"ui-input ui-declare-text\"><span class=\"ui-label\">its attributes</span>"
+                           "<textarea data-field=\"text\" rows=\"10\" spellcheck=\"false\" placeholder=\""
+                           "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says&#10;"
+                           "&#10;start&#10;program — what is played&#10;venue -> venue&#10;composer* -> composer&#10;"
+                           "&#10;…or paste an example of one: a JSON object, or the lines of a calendar event (NAME:value)"
+                           "\"></textarea></label>"
+                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-declare"]) "\">Declare them</button>"
                            "</div>"))))
                     "</div>")))})
 

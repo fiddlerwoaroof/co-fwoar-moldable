@@ -87,6 +87,15 @@ try {
       const row = await until(() => [...document.querySelectorAll(".ui-schema tbody tr")].find((r) => r.children[0].textContent === ":person/nickname"));
       return [!!row, row && row.children[4].textContent, row && row.children[5].textContent, !!(row && row.querySelector("[data-command]"))]`),
     [true, "authored", "what friends call them", true]);
+  check("a whole kind of object is declared at once in the page: its attributes a line each, links and several among them",
+    await page(`const form = await until(() => document.querySelector(".ui-schema .ui-declare-form"));
+      form.querySelector('[data-field="type"]').value = "concert";
+      form.querySelector('[data-field="text"]').value = "start\\nprogram — what is played\\nvenue -> venue\\ncomposer* -> composer";
+      click(form.querySelector("[data-form-command]"));
+      const rows = await until(() => { const r = [...document.querySelectorAll(".ui-schema tbody tr")].filter((x) => x.children[0].textContent.startsWith(":concert/")); return r.length === 4 && r; });
+      return rows.map((r) => [0, 1, 2, 5].map((i) => r.children[i].textContent))`),
+    [[":concert/composer", "an object", "many", "a composer"], [":concert/program", "a value", "one", "what is played"],
+     [":concert/start", "a value", "one", ""], [":concert/venue", "an object", "one", "a venue"]]);
 
   await goto("/ui/facts?object=%3Dperson%3A1");
   check("a fact is asserted about an object in the page, and retracted",

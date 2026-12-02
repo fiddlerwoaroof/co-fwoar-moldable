@@ -238,6 +238,93 @@
                           (seq (str doc))   (assoc ":graph/doc" (str doc)))))
     {"ident" ident}))
 
+(declare next-transaction)
+
+(defn- example-cells
+  "An example of an object, as the one row of a table -> {:columns [name ...] :rows
+  [{name text}]}, or nil where the text is not one: a JSON object (a key a
+  column, an array several values), or lines of NAME:value as a calendar event
+  has them (a parameter a column of its own, NAME.PARAM; a name met again,
+  several values; BEGIN and END left out)."
+  [text]
+  (let [lines (remove str/blank? (map str/trim (str/split-lines (str/replace (str text) #"\r?\n[ \t]" ""))))
+        table (fn [pairs]
+                (let [cols (vec (distinct (map first pairs)))]
+                  {:columns cols
+                   :rows [(into {"#" "1"}
+                                (for [c cols]
+                                  [c (str/join import/many-sep (distinct (remove str/blank? (map second (filter #(= c (first %)) pairs)))))]))]}))]
+    (cond
+      (str/starts-with? (str/trim (str text)) "{")
+      (let [m (try (json/read-str text) (catch Exception _ (throw (ex-info "that reads as neither JSON nor a list of attributes" {:status 400}))))]
+        (when (map? m)
+          (table (for [[k v] m, x (if (sequential? v) (if (seq v) v [""]) [v])]
+                   [(str k) (cond (nil? x) "" (coll? x) (json/write-str x) :else (str x))]))))
+
+      (and (seq lines) (every? #(re-matches #"[A-Za-z][A-Za-z0-9-]*(;[^:]*)?:.*" %) lines))
+      (table (for [line lines
+                   :let [[_ pname params value] (re-matches #"([A-Za-z][A-Za-z0-9-]*)((?:;[^:]*)?):(.*)" line)
+                         pname (str/upper-case pname)]
+                   :when (not (#{"BEGIN" "END"} pname))
+                   pair (cons [pname (if (#{"CATEGORIES" "RESOURCES"} pname) (str/replace value #"(?<!\\)," import/many-sep) value)]
+                              (for [p (remove str/blank? (str/split params #";"))
+                                    :let [[k v] (str/split p #"=" 2)]
+                                    :when (not= "VALUE" (str/upper-case (str k)))]
+                                [(str pname "." (str/upper-case (str k))) (str v)]))]
+               pair)))))
+
+(defn- listed-attributes
+  "Attributes written a line each -> [{\"name\" \"kind\" \"many\" \"doc\"} ...]: a name;
+  `name -> type` where it is a link to another object; `*` after the name (or the
+  arrow) where there are several; — (or --, or #) and what it says."
+  [text]
+  (vec (for [line (str/split-lines (str text))
+             :let [line (str/trim line)]
+             :when (seq line)
+             :let [[head doc] (map str/trim (str/split line #"\s+(?:—|--|#)\s+" 2))
+                   [_ nm star1 arrow star2 target] (re-matches #"(\S+?)(\*?)\s*(?:(->)(\*?)\s*(\S+))?" head)]]
+         (if-not nm
+           (throw (ex-info (str "not an attribute: " line " (a name; name -> type; name* for several)") {:status 400}))
+           {"name" nm
+            "kind" (if arrow "ref" "value")
+            "many" (boolean (or (seq star1) (seq star2)))
+            "doc"  (str (when arrow (str "a " target)) (when (and arrow (seq (str doc))) ": ") doc)}))))
+
+(defn declare-kind!
+  "Declare a kind of object, all its attributes at once -> {\"type\" \"attributes\"
+  [ident ...]}. `text` is its attributes a line each (`listed-attributes`), or an
+  example of one (`example-cells`): then they are what importing such a thing
+  would propose (co.fwoar.moldable.import/suggest) — a name without what its
+  fellows all begin with, several where the example has several, a link where
+  it lists names — less what names it and what says only how the example was
+  made. An attribute is :<type>/<name>, unless the name says its own kind
+  (kind/name). The type is declared too."
+  [^File root snap {:strs [type text]}]
+  (let [type  (import/slug type)
+        _     (when-not (seq type) (throw (ex-info "what is each one? (a concert, a person)" {:status 400})))
+        found (if-let [example (example-cells text)]
+                (for [suggested [(import/suggest example (str type ".example"))]
+                      {:strs [attr as many use column]} (get suggested "columns")
+                      ;; (in one example every value is the only one: what names it is only
+                      ;; what is called an id)
+                      :when (or use (and (= column (get suggested "id"))
+                                         (not (#{"id" "uid"} (import/slug column)))))]
+                  {"name" (subs attr 1) "kind" (if (= "ref" as) "ref" "value") "many" many
+                   "doc" (str "as " column " in the example it was declared from")})
+                (listed-attributes text))
+        _     (when (empty? found) (throw (ex-info "no attributes: write one a line, or paste an example" {:status 400})))
+        specs (for [{:strs [name kind many doc]} found]
+                [(ident-of (if (str/includes? name "/") name (str type "/" name)))
+                 (cond-> {":graph/layer" "authored"}
+                   (= "ref" kind)  (assoc ":db/valueType" ":db.type/ref")
+                   (true? many)    (assoc ":db/cardinality" ":db.cardinality/many")
+                   (seq (str doc)) (assoc ":graph/doc" (str doc)))])]
+    (write-json! (io/file root "graph" "schema.json") (into (own-schema root) specs))
+    ;; the kind itself, where the graph has not got it: said in a transaction, as any fact is
+    (when-not (d/q '[:find ?t . :in $ ?n :where [?t :type/name ?n]] (:db snap) type)
+      (write-json! (next-transaction root (str "declare-" type)) [{":type/name" type}]))
+    {"type" type "attributes" (mapv first specs)}))
+
 (defn remove-attribute!
   "Take an attribute out of the project's schema. (What was said with it stays in
   the transactions, and is dropped, with a warning, when the graph is built.)"
@@ -630,9 +717,10 @@
             (respond-json 200 (import! root (str (get @req "file" "")) (let [f (get @req "form")] (if (map? f) f {}))))
             ;; the graph edited: an attribute of the schema, a fact asserted or retracted
             "/api/schema"
-            (respond-json 200 (cond (map? (get @req "set")) (set-attribute! root (get @req "set"))
-                                    (get @req "remove")     (remove-attribute! root (get @req "remove"))
-                                    :else (throw (ex-info "set or remove?" {:status 400}))))
+            (respond-json 200 (cond (map? (get @req "set"))     (set-attribute! root (get @req "set"))
+                                    (map? (get @req "declare")) (declare-kind! root @snap (get @req "declare"))
+                                    (get @req "remove")         (remove-attribute! root (get @req "remove"))
+                                    :else (throw (ex-info "set, declare or remove?" {:status 400}))))
             "/api/facts"
             (respond-json 200 (cond (map? (get @req "assert"))  (assert-fact! root @snap (get @req "assert"))
                                     (map? (get @req "retract")) (retract-fact! root (get @req "retract"))

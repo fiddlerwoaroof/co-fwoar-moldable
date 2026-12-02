@@ -319,3 +319,49 @@
     (is (= [[1]] (q "[:find (count ?v) :where [?v :object/type \"venue\"]]")) "one venue, though two rows name it")
     (is (= [["ref" false]] (q "[:find ?k ?m :where [?a :attr/ident :show/venue] [?a :attr/kind ?k] [(get-else $ ?a :attr/many false) ?m]]"))
         "the mapping declared the attribute: nothing was added to the schema by hand")))
+
+(deftest a-kind-of-object-is-declared-all-at-once
+  ;; the Schema screen's second form: every attribute of a kind of object in one go — written
+  ;; a line each, or taken from an example of one
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        post (fn [body] (let [r (h {:request-method :post :uri "/api/schema" :body (json/write-str body)})]
+                          [(:status r) (json/read-str (:body r))]))
+        attrs (fn [] (into {} (for [a (get (json/read-str (:body (h {:request-method :get :uri "/api/graph" :query-string "fn=schema"}))) "attributes" [])]
+                                [(get a "ident") a])))
+        schema (fn [] (json/read-str (slurp (io/file root "graph" "schema.json"))))]
+    (testing "written a line each: a name, a link (-> type), several (*), what it says"
+      (is (= [200 {"type" "concert" "attributes" [":concert/start" ":concert/program" ":concert/venue" ":concert/composer" ":show/billing"]}]
+             (post {"declare" {"type" "Concert"
+                               "text" "start\nprogram — what is played\n\nvenue -> venue\ncomposer* -> composer\nshow/billing"}})))
+      (is (= {":graph/layer" "authored"} (get (schema) ":concert/start")))
+      (is (= {":graph/layer" "authored" ":graph/doc" "what is played"} (get (schema) ":concert/program")))
+      (is (= {":graph/layer" "authored" ":db/valueType" ":db.type/ref" ":graph/doc" "a venue"} (get (schema) ":concert/venue")))
+      (is (= {":graph/layer" "authored" ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many" ":graph/doc" "a composer"}
+             (get (schema) ":concert/composer")))
+      (is (contains? (schema) ":object/title") "what was there stays")
+      (is (some #(str/includes? (.getName %) "declare-concert") (.listFiles (io/file root "graph" "authored"))) "the kind itself is declared too"))
+    (testing "taken from an example: the lines of a calendar event"
+      (let [[status out] (post {"declare" {"type" "gig"
+                                           "text" (str "BEGIN:VEVENT\nUID:a1@example\nDTSTART;TZID=America/Los_Angeles:20270217T190000\n"
+                                                       "SUMMARY:Late sonatas\nDTSTAMP:20261105T160424Z\nTRANSP:OPAQUE\n"
+                                                       "X-GIG-COMPOSER:Beethoven\nX-GIG-COMPOSER:Saariaho\nX-GIG-VENUE:Zipper Hall\nEND:VEVENT\n")}})]
+        (is (= 200 status))
+        (is (= [":gig/dtstart" ":gig/dtstart-tzid" ":gig/summary" ":gig/composer" ":gig/venue"] (get out "attributes"))
+            "less what names it (UID) and what says how it was made; extension names without what they all begin with")
+        (is (= {":graph/layer" "authored" ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many"
+                ":graph/doc" "as X-GIG-COMPOSER in the example it was declared from"}
+               (get (schema) ":gig/composer"))
+            "a name the example has several times is several links")))
+    (testing "…or a JSON object"
+      (is (= [200 {"type" "book" "attributes" [":book/title" ":book/pages" ":book/authors"]}]
+             (post {"declare" {"type" "book" "text" "{\"title\": \"SICP\", \"pages\": 657, \"authors\": [\"Abelson\", \"Sussman\"]}"}})))
+      (is (= ":db.cardinality/many" (get-in (schema) [":book/authors" ":db/cardinality"]))))
+    (testing "what cannot be read is refused, and nothing is written"
+      (let [before (schema)]
+        (is (= 400 (first (post {"declare" {"type" "" "text" "a"}}))))
+        (is (= 400 (first (post {"declare" {"type" "x" "text" ""}}))))
+        (is (= 400 (first (post {"declare" {"type" "x" "text" "good\ntwo words here"}}))))
+        (is (= before (schema)))))
+    (is (str/includes? (get (json/read-str (:body (h {:request-method :get :uri "/api/ui/schema"}))) "html") "data-form-command=\"[&quot;schema-declare&quot;]\""))
+    (is (map? (attrs)))))
