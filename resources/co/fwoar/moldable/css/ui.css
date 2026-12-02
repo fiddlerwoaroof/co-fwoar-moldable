@@ -1235,3 +1235,110 @@ dialog.ui-sheet::backdrop {
 .ui-query-out {
   margin-top: 1rem;
 }
+
+/* ---------------- long views, and a screen that fits the window ----------------
+
+   A view never grows without end: a table's or a list's box is at most so tall, and
+   scrolls inside itself with its headings in place — so a long result does not push
+   what is under it off the page. A table is as wide as its box. */
+.ui-root .ui-view[data-view="table"] > .dl-out,
+.ui-root .ui-view[data-view="list"] > .dl-out {
+  max-height: var(--ui-view-max, 28rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* (a table, whatever the page around it makes of tables: its box scrolls, not it) */
+.ui-root .ui-view[data-view="table"] > .dl-out > table.g-table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  overflow: visible;
+}
+.ui-root .ui-view[data-view="table"] > .dl-out thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper, #f4eee0);
+  box-shadow: 0 1px 0 var(--rule);
+}
+.ui-root .ui-view .g-more {
+  position: sticky;
+  left: 0;
+  margin: 0;
+  padding: 0.4rem 0;
+  color: var(--ink-faint);
+}
+
+/* a stack that fills the window (:fill): as tall as there is room for (the script says
+   how much: --ui-fill-height; a fair guess before it runs). Its rows share the height
+   (--ui-share, a row's :grow), their cells are as tall as the row, and a view in a cell
+   takes the cell's height and scrolls inside itself. What is not a row (a line of text,
+   a value) keeps its own height. */
+.ui-stack.ui-fill {
+  height: var(--ui-fill-height, 72dvh);
+  min-height: 20rem;
+}
+.ui-stack.ui-fill > * {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.ui-stack.ui-fill > .ui-row,
+.ui-stack.ui-fill > .ui-node:has(> .ui-row) {
+  flex: var(--ui-share, 1) 1 0;
+  align-items: stretch;
+  flex-wrap: nowrap;
+}
+.ui-stack.ui-fill > .ui-node > .ui-row {
+  height: 100%;
+  align-items: stretch;
+  flex-wrap: nowrap;
+}
+.ui-stack.ui-fill .ui-cell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ui-stack.ui-fill .ui-cell > .ui-node,
+.ui-stack.ui-fill .ui-cell > .ui-stack,
+.ui-stack.ui-fill .ui-cell > .ui-node > .ui-stack {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.ui-stack.ui-fill .ui-cell .ui-stack > * {
+  flex: 0 0 auto;
+}
+.ui-stack.ui-fill .ui-view[data-view="table"],
+.ui-stack.ui-fill .ui-view[data-view="list"] {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.ui-stack.ui-fill .ui-node:has(> .ui-view[data-view="table"], > .ui-view[data-view="list"]) {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ui-stack.ui-fill .ui-view[data-view="table"] > .dl-out,
+.ui-stack.ui-fill .ui-view[data-view="list"] > .dl-out {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+}
+/* in a narrow box the rows stack again and the screen is a page that scrolls */
+@container (max-width: 40rem) {
+  .ui-stack.ui-fill {
+    height: auto;
+  }
+  .ui-stack.ui-fill > .ui-row,
+  .ui-stack.ui-fill > .ui-node > .ui-row {
+    flex-wrap: wrap;
+  }
+  .ui-stack.ui-fill .ui-view[data-view="table"] > .dl-out,
+  .ui-stack.ui-fill .ui-view[data-view="list"] > .dl-out {
+    max-height: var(--ui-view-max, 28rem);
+    flex: 0 1 auto;
+  }
+}

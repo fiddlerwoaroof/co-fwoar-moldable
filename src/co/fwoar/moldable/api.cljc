@@ -75,6 +75,8 @@
                                            {:sort     (get opts "sort")
                                             :types    (get opts "types")
                                             :desc     (get opts "desc")
+                                            ;; the next rows of a long table, as it is scrolled
+                                            :offset   (get opts "offset")
                                             :height   (get opts "height")
                                             :focus    focus
                                             :labels   (get opts "labels")

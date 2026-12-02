@@ -108,6 +108,59 @@
 
 (declare fire!)
 
+(declare pointer-doc!)
+
+;; ------------------------------------------------------------------- layout
+;;
+;; Two things a drawing cannot know and a script adds: how tall the window is —
+;; a stack that fills it (:fill) is told how much room there is under where it
+;; starts — and the rows of a long table beyond the first, which are asked for
+;; as the table is scrolled to its end. Both read right before either runs: the
+;; stack has a height of its own to begin with, the table says how many rows
+;; there are.
+
+(defn- fit!
+  "Tell each stack that fills the window how tall it may be: from where it starts
+  (in the page, scrolled to its top) to the window's foot."
+  []
+  (doseq [el ($$ js/document ".ui-stack.ui-fill")]
+    (let [top  (+ (.-top (.getBoundingClientRect el)) (.-scrollY js/window))
+          room (- (.-innerHeight js/window) (min top (* 0.6 (.-innerHeight js/window))) 20)]
+      (.setProperty (.-style el) "--ui-fill-height" (str (max 320 (js/Math.floor room)) "px")))))
+
+(defonce ^{:doc "The window resized: the stacks that fill it are told again."} fitting
+  (do (.addEventListener js/window "resize" (fn [_] (fit!))) true))
+
+(defn- more-rows!
+  "A long table scrolled near its end: the next rows are asked for (in the order
+  it is sorted) and added, until it has them all."
+  [out]
+  (let [fig  (dom/closest out ".ui-view")
+        note ($ out ".g-more[data-total]")
+        body ($ out "table.g-table > tbody")]
+    (when (and fig note body (not (dom/data out "loading"))
+               (>= (+ (.-scrollTop out) (.-clientHeight out)) (- (.-scrollHeight out) 240)))
+      (let [shown (js/Number (dom/data note "shown"))
+            total (js/Number (dom/data note "total"))
+            th    ($ out "th.asc, th.desc")]
+        (dom/data! out "loading" "1")
+        (-> (dom/graph-render (dom/data fig "q")
+                              (js/JSON.parse (or (dom/data fig "in") "[]"))
+                              "table"
+                              (cond-> {:offset shown}
+                                th (assoc :sort (js/Number (dom/data th "col")) :desc (.contains (.-classList th) "desc"))
+                                (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))))
+            (.then (fn [html]
+                     (let [before (.-length (.-rows body))]
+                       (.insertAdjacentHTML body "beforeend" html)
+                       (let [now (+ shown (- (.-length (.-rows body)) before))]
+                         (if (or (>= now total) (= now shown))
+                           (.remove note)
+                           (do (dom/data! note "shown" (str now))
+                               (dom/text! note (str "showing " now " of " total " rows"))))))))
+            (.catch (fn [e] (pointer-doc! (.-message e))))
+            (.finally (fn [] (.removeAttribute out "data-loading"))))))))
+
 (defn hydrate!
   "Direct manipulation, which is not a command: a force graph can be dragged,
   panned and zoomed (graph.js). Everything else is whole as the server drew it,
@@ -116,6 +169,13 @@
   ([root] (hydrate! root false))
   ([root shown?]
    (doseq [[_ f] @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
+   (fit!)
+   ;; a table's box scrolls: near its end, the next rows are asked for (scroll does
+   ;; not bubble, so each box listens; once)
+   (doseq [out ($$ (or (dom/closest root ".ui-root") root) ".ui-view[data-view=\"table\"] > .dl-out")
+           :when (not (dom/data out "rows"))]
+     (dom/data! out "rows" "1")
+     (.addEventListener out "scroll" (fn [_] (more-rows! out)) #js {:passive true}))
    ;; a :dialog whose slot holds something is shown as a sheet
    (sheet/attach! (or (dom/closest root ".ui-root") root) (fn [] @escape-used))
    (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))

@@ -170,7 +170,13 @@
     (compare (double a) (double b))
     (compare (str/lower-case (str (json-value a))) (str/lower-case (str (json-value b))))))
 
-(defn- table [ctx info rows {:keys [sort desc types]}]
+(defn- table
+  "A result as a table: its first `max-rows` rows, sorted. Where there are more,
+  a line under it says so and carries how many are shown and how many there are
+  (data-shown, data-total), so that a script can ask for the next rows as the
+  table is scrolled — `:offset n` draws only those: rows n … n+max-rows, as
+  <tr>s to add to the table."
+  [ctx info rows {:keys [sort desc types offset]}]
   (let [kinds (node-columns ctx info rows)
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
         scol  (if (and (integer? sort) (< -1 sort (count cols))) sort (dec (count cols)))
@@ -178,19 +184,24 @@
         keyed (sort-by #(sort-key ctx (nth % scol nil) (nth kinds scol nil))
                        (fn [a b] (cond-> (compare-keys a b) desc? -))
                        rows)
-        shown (take max-rows keyed)]
+        offset (when (and (integer? offset) (pos? offset)) offset)
+        shown (take max-rows (drop (or offset 0) keyed))
+        body  (apply str (for [r shown]
+                           (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (typed-cell ctx v (nth kinds i nil) (nth types i nil)) "</td>")) r))
+                                "</tr>")))]
+   (if offset
+    body
     (str "<table class=\"g-table\"><thead><tr>"
          (apply str (map-indexed (fn [i c]
                                    (str "<th data-col=\"" i "\" class=\"" (when (= i scol) (if desc? "desc" "asc")) "\">"
                                         (esc c) "</th>"))
                                  cols))
          "</tr></thead><tbody>"
-         (apply str (for [r shown]
-                      (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (typed-cell ctx v (nth kinds i nil) (nth types i nil)) "</td>")) r))
-                           "</tr>")))
+         body
          "</tbody></table>"
          (when (> (count rows) max-rows)
-           (str "<p class=\"g-more mono\">showing " max-rows " of " (count rows) " rows</p>")))))
+           (str "<p class=\"g-more mono\" data-shown=\"" max-rows "\" data-total=\"" (count rows) "\">showing "
+                max-rows " of " (count rows) " rows</p>"))))))
 
 ;; ------------------------------------------------------------------- timeline
 

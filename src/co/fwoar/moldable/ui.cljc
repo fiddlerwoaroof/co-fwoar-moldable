@@ -1361,20 +1361,24 @@
 (def ^:private no-results "<p class=\"g-empty\">no results</p>")
 
 (register! :stack
-  {:kind :container :doc "children one under another" :props {}
-   :render (fn [{:keys [draw]} _ children]
-             (str "<div class=\"ui-stack\">" (apply str (map draw children)) "</div>"))})
+  {:kind :container
+   :doc "children one under another. With :fill it is as tall as the window has room for: its rows share that height, and what is in them scrolls in its own box — for a screen of long lists"
+   :props {:fill {:type :value :doc "true: fit the window's height (below where the stack starts); the rows in it share the height (a row's :grow is its share) and their views scroll inside themselves"}}
+   :render (fn [{:keys [draw]} {:keys [fill]} children]
+             (str "<div class=\"ui-stack" (when fill " ui-fill") "\">" (apply str (map draw children)) "</div>"))})
 
 (register! :row
   {:kind :container :doc "children side by side where there is room (they wrap, then stack, as the box narrows)"
    :props {:ratio {:type :numbers :doc "relative widths, one per child, e.g. [1 2]; equal if absent"}
            :align {:type :string
-                   :doc "how children of unequal height sit: \"top\" (the default), \"stretch\" (all as tall as the tallest), \"center\" or \"bottom\""}}
-   :render (fn [{:keys [draw]} {:keys [ratio align]} children]
+                   :doc "how children of unequal height sit: \"top\" (the default), \"stretch\" (all as tall as the tallest), \"center\" or \"bottom\""}
+           :grow  {:type :number :doc "in a stack that fills the window: this row's share of the height beside the other rows' (1 if absent)"}}
+   :render (fn [{:keys [draw]} {:keys [ratio align grow]} children]
              (let [widths (take (count children) (concat ratio (repeat 1)))]
                ;; each cell carries its share of the row; the stylesheet lets cells
                ;; wrap when what is in them no longer fits side by side
-               (str "<div class=\"ui-row" (when (#{"stretch" "center" "bottom"} align) (str " ui-align-" align)) "\">"
+               (str "<div class=\"ui-row" (when (#{"stretch" "center" "bottom"} align) (str " ui-align-" align)) "\""
+                    (when (number? grow) (str " style=\"--ui-share: " grow "\"")) ">"
                     (apply str (map (fn [w child] (str "<div class=\"ui-cell\" style=\"--ui-grow: " w "\">" (draw child) "</div>"))
                                     widths children))
                     "</div>")))})
