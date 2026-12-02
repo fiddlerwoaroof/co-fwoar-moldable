@@ -26,7 +26,7 @@
 
 (def link-root "The directory, on the classpath, that holds the link to the plugins." "target/plugin-src")
 
-(defn- link!
+(defn link!
   "Make <link-root>/plugins a link to the plugins directory."
   [^File dir]
   (let [root (io/file link-root)
