@@ -14,6 +14,7 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as mg]
+            [datascript.core :as d]
             [co.fwoar.moldable.ui :as ui])
   (:import (java.io File)))
 
@@ -362,6 +363,41 @@
        {:path [:drawn] :message (str "a query fails: " msg)})
      (for [tag (:ui/exemplifies doc) :when (not (known tag))]
        {:path [:ui/exemplifies] :message (str "no component " tag)}))))
+
+;; ------------------------------------------------------------- digging
+
+(defn attributes
+  "What the graph says of one entity, for a designer digging from an object in
+  hand toward a query -> {\"ref\" \"title\" \"type\" \"types\" [most specific first]
+  \"out\" [{\"attr\" \"kind\" (ref|value) \"doc\" \"count\" \"values\" [up to 5: text, or
+  {\"ref\" \"title\"} for an entity]} ...] \"in\" [the same, for what points at it]},
+  or nil if nothing has that ref."
+  [snapshot ref]
+  (let [db (:db snapshot)]
+    (when-let [eid (and db (mg/entid db (str ref)))]
+      (let [refs    (mg/ref-attrs db)
+            docs    (into {} (d/q '[:find ?a ?doc :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db))
+            entity  (fn [v] (let [{:keys [ref title]} (mg/describe db v)]
+                              (if ref {"ref" ref "title" (or title ref)} (str "entity " v))))
+            entry   (fn [a kind vs]
+                      {"attr" (str a) "kind" kind "doc" (get docs a "") "count" (count vs)
+                       "values" (vec (for [v (take 5 (sort-by str vs))]
+                                       (if (= kind "ref") (entity v) (if (string? v) v (pr-str v)))))})
+            out     (for [[a datoms] (sort-by (comp str key) (group-by :a (d/datoms db :eavt eid)))
+                          :when (not= "attr" (namespace a))]
+                      (entry a (if (refs a) "ref" "value") (map :v datoms)))
+            in      (for [[a xs] (sort-by (comp str key)
+                                          (group-by first (d/q '[:find ?a ?x :in $ ?e
+                                                                 :where [?s :attr/kind "ref"] [?s :attr/ident ?a] [?x ?a ?e]]
+                                                               db eid)))]
+                      (entry a "ref" (map second xs)))
+            lattice (mg/type-lattice db)]
+        {"ref"   (str ref)
+         "title" (or (:title (mg/describe db eid)) (str ref))
+         "type"  (mg/primary-type db eid)
+         "types" (mg/types-of db lattice eid)
+         "out"   (vec out)
+         "in"    (vec in)}))))
 
 ;; ------------------------------------------------- a model's proposal
 

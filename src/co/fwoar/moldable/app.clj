@@ -530,7 +530,7 @@
            ["read" nil])
     :post (case uri
             "/api/session" nil
-            ("/api/ui-draft" "/api/ui-applicable") ["read" nil]
+            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ["edit" nil])
@@ -725,6 +725,11 @@
             (respond-json 200 (cond (map? (get @req "assert"))  (assert-fact! root @snap (get @req "assert"))
                                     (map? (get @req "retract")) (retract-fact! root (get @req "retract"))
                                     :else (throw (ex-info "assert or retract?" {:status 400}))))
+            ;; what the graph says of one object: the designer's Dig pane
+            "/api/ui-attributes"
+            (if-let [out (store/attributes @snap (str (get @req "ref" "")))]
+              (respond-json 200 out)
+              (respond-json 404 {"error" (str "nothing called " (get @req "ref" ""))}))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                            (filter string? (get @req "objects")) nil)]

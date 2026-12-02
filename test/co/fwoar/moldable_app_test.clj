@@ -317,6 +317,12 @@
     (is (= #{["Late sonatas" "Zipper Hall"] ["Quartets" "Zipper Hall"]}
            (set (q "[:find ?n ?v :where [?s :show/venue ?x] [?s :object/title ?n] [?x :object/title ?v]]"))))
     (is (= [[1]] (q "[:find (count ?v) :where [?v :object/type \"venue\"]]")) "one venue, though two rows name it")
+    (testing "the designer digs from an object: what it has, and what points at it"
+      (let [dug (post "/api/ui-attributes" {"ref" "venue:zipper-hall"})]
+        (is (= ["venue:zipper-hall" "Zipper Hall" "venue"] (mapv dug ["ref" "title" "type"])))
+        (is (= [[":show/venue" 2]] (mapv (juxt #(get % "attr") #(get % "count")) (get dug "in"))))
+        (is (some #(= ":object/title" (get % "attr")) (get dug "out"))))
+      (is (= {"error" "nothing called nope"} (post "/api/ui-attributes" {"ref" "nope"}))))
     (is (= [["ref" false]] (q "[:find ?k ?m :where [?a :attr/ident :show/venue] [?a :attr/kind ?k] [(get-else $ ?a :attr/many false) ?m]]"))
         "the mapping declared the attribute: nothing was added to the schema by hand")))
 

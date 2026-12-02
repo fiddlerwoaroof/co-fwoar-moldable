@@ -222,7 +222,7 @@
                         "</td></tr>"))]
     (str "<p class=\"ud-doc\">Dig from an object to what is worth showing: follow a reference to see what it leads to; "
          "<strong>＋</strong> makes the path to an attribute a source.</p>"
-         "<div class=\"ud-slot\"><input id=\"ud-dig-ref\" list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"a ref: thomas-aquinas, wine:5410065\" value=\""
+         "<div class=\"ud-slot\"><input id=\"ud-dig-ref\" list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"the id of an object, as its address has it\" value=\""
          (esc (or root "")) "\" /><datalist id=\"ud-dig-refs\">"
          (str/join (for [[slot v] (slot-refs)] (str "<option value=\"" (esc v) "\">" (esc slot) "</option>")))
          "</datalist><button data-dig-root>look</button></div>"
