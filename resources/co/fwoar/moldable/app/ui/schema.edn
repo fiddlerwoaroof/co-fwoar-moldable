@@ -1,0 +1,8 @@
+;; The graph's attributes: what can be said of an object. Shown at /ui/schema in an
+;; application that has not made a `schema` of its own.
+{:ui/title "Schema"
+ :ui/doc   "The graph's attributes — what can be said of an object: add one, change it, take it away."
+ :ui/exemplifies [:schema]
+ :ui/layout [:stack
+             [:text "An attribute is what can be said of an object. The ones you add are kept in graph/schema.json; the ones an import brought come with its mapping."]
+             [:schema]]}

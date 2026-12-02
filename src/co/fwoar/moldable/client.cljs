@@ -317,6 +317,18 @@
                           (.then (fn [{:strs [count type file]}]
                                    (say (str count " object" (when (not= 1 count) "s") " of type " type " from " file))))
                           (.catch (fn [e] (say (str "not imported: " (.-message e)))))))
+      ;; the graph edited (the :schema and :facts components): the store writes the
+      ;; change, and the UI is drawn again over the graph as it now is
+      ("schema-set" "schema-remove" "fact-assert" "fact-retract")
+      (let [form (fn [x] (js->clj (js/JSON.parse (let [t (value-text x)] (if (seq t) t "{}")))))]
+        (-> (dom/post-json (dom/api (if (#{"schema-set" "schema-remove"} effect) "schema" "facts"))
+                           (case effect
+                             "schema-set"    {:set (form a)}
+                             "schema-remove" {:remove (value-text a)}
+                             "fact-assert"   {:assert (assoc (form b) "ref" (value-text a))}
+                             "fact-retract"  {:retract {"ref" (value-text a) "attr" (value-text b) "json" (value-text c)}}))
+            (.then (fn [_] (pointer-doc! "") true))
+            (.catch (fn [e] (pointer-doc! (str "not done: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'
       "sheet-accept" (do (settle-sheet! true) (done false))
       "sheet-cancel" (do (settle-sheet! false) (done false))

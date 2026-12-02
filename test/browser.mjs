@@ -77,6 +77,30 @@ try {
       return [shown, /2 objects of type person from people.csv/.test(said), found.sort()]`),
     [["people.csv · 2 rows", "people", "id", ["id", "name", "born"], "=people.csv"], true,
      [["person:1", "Ada Lovelace", 1815], ["person:2", "Grace Hopper", 1906]]]);
+
+  await goto("/ui/schema");
+  check("an attribute is added to the schema in the page",
+    await page(`const form = await until(() => document.querySelector(".ui-schema .ui-form"));
+      form.querySelector('[data-field="ident"]').value = ":person/nickname";
+      form.querySelector('[data-field="doc"]').value = "what friends call them";
+      click(form.querySelector("[data-form-command]"));
+      const row = await until(() => [...document.querySelectorAll(".ui-schema tbody tr")].find((r) => r.children[0].textContent === ":person/nickname"));
+      return [!!row, row && row.children[4].textContent, row && row.children[5].textContent, !!(row && row.querySelector("[data-command]"))]`),
+    [true, "authored", "what friends call them", true]);
+
+  await goto("/ui/facts?object=%3Dperson%3A1");
+  check("a fact is asserted about an object in the page, and retracted",
+    await page(`const form = await until(() => document.querySelector(".ui-facts .ui-form"));
+      const before = [...document.querySelectorAll(".ui-facts tbody tr")].map((r) => r.children[0].textContent).sort();
+      form.querySelector('[data-field="attr"]').value = ":person/nickname";
+      form.querySelector('[data-field="value"]').value = "Countess";
+      click(form.querySelector("[data-form-command]"));
+      const row = () => [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/nickname");
+      const added = await until(() => row() && row().children[1].textContent);
+      click(row().querySelector("[data-command]"));
+      const gone = await until(() => !row());
+      return [before.includes(":person/born"), added, !!gone]`),
+    [true, "Countess", true]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

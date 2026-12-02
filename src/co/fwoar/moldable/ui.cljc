@@ -250,6 +250,10 @@
    :sort     "sort by a column"
    :explain  "explain the query"
    :import-data "import a file's rows as it is mapped"
+   :schema-set "add or change an attribute of the graph"
+   :schema-remove "take an attribute away"
+   :fact-assert "assert a fact"
+   :fact-retract "retract a fact"
    :sheet-accept "accept the sheet that is asking"
    :sheet-cancel "cancel the sheet that is asking"
    :navigate "open the page"
@@ -292,6 +296,13 @@
     ;; importing data (the :import component's gadgets): the file as it was mapped
     :import-data  {:doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
                    :do [[:import-data :file :mapping]]}
+    ;; the graph edited (the :schema and :facts components' gadgets)
+    :schema-set    {:doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
+    :schema-remove {:doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
+    :fact-assert   {:doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
+                    :do [[:fact-assert :object :fact]]}
+    :fact-retract  {:doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
+                    :do [[:fact-retract :object :attribute :value]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
@@ -1471,6 +1482,86 @@
                          (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>"))
                        ;; its text is not at hand: whoever is drawing fetches it and draws again
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))})
+
+;; The graph edited: its attributes, and what it says of one object. What there
+;; is to show is the application's to give (:schema, :facts) and a change is a
+;; command (schema-set, schema-remove, fact-assert, fact-retract) whose effect
+;; the application's store carries out — here by writing files the graph is
+;; built from, so every change is kept as what was said.
+
+(capability! :schema
+  "(fn []) -> the graph's attributes: [{\"ident\" \"kind\" (value|ref) \"many\" \"unique\" \"layer\" \"doc\" \"own\" (it can be changed here)} ...], or nil where the application does not say."
+  (fn [env] (fn [] (when-let [f (:schema (:given env))] (f)))))
+
+(capability! :facts
+  "(fn [ref]) -> what the graph says of an object: {\"ref\" \"exists\" \"facts\" [{\"attr\" \"value\" (as text) \"json\" (the value as it is retracted) \"fixed\" (it follows from others: not retracted here)} ...] \"attributes\" [ident ...] (what can be asserted)}, or nil where the application does not say."
+  (fn [env] (fn [ref] (when-let [f (:facts (:given env))] (f ref)))))
+
+(register! :schema
+  {:kind :control
+   :doc "the graph's attributes, to add to, change and take from"
+   :props {}
+   :needs #{:schema}
+   :render (fn [{:keys [schema]} _ _]
+             (let [attrs (schema)]
+               (str "<div class=\"ui-schema ui-part\">"
+                    (if (nil? attrs)
+                      "<p class=\"g-empty\">the schema cannot be edited here</p>"
+                      (str "<table class=\"ui-edit-table\"><thead><tr><th>attribute</th><th>holds</th><th>how many</th><th>names its object</th><th>layer</th><th>what it says</th><th></th></tr></thead><tbody>"
+                           (apply str
+                                  (for [{:strs [ident kind many unique layer doc own]} attrs]
+                                    (str "<tr><td class=\"mono\">" (esc ident) "</td><td>" (if (= "ref" kind) "an object" "a value") "</td>"
+                                         "<td>" (if many "many" "one") "</td><td>" (if unique "yes" "") "</td>"
+                                         "<td class=\"mono\">" (esc layer) "</td><td>" (esc doc) "</td><td>"
+                                         (when own (str "<button class=\"ui-clear\" title=\"take it away\" data-command=\""
+                                                        (attr-json ["schema-remove" ident]) "\">✕</button>"))
+                                         "</td></tr>")))
+                           "</tbody></table>"
+                           "<div class=\"ui-form ui-edit-form\">"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><input type=\"text\" data-field=\"ident\" placeholder=\":person/born\" spellcheck=\"false\" autocomplete=\"off\"></label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">holds</span><select data-field=\"kind\"><option value=\"value\">a value</option><option value=\"ref\">an object</option></select></label>"
+                           "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"many\"> many values</label>"
+                           "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"unique\"> names its object (no two share a value)</label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">what it says</span><input type=\"text\" data-field=\"doc\" autocomplete=\"off\"></label>"
+                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-set"]) "\">Add or change</button>"
+                           "</div>"))
+                    "</div>")))})
+
+(register! :facts
+  {:kind :control
+   :doc "what the graph says of the object its slot holds, to assert more and retract"
+   :props {:slot {:type :slot :required true :doc "the slot that holds the object: its ref (one clicked) or its id as typed"}}
+   :needs #{:facts}
+   :render (fn [{:keys [facts]} {:keys [slot]} _]
+             (let [held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+                   {:strs [ref exists attributes] rows "facts" :as found} (when (seq held) (facts held))]
+               (str "<div class=\"ui-facts ui-part\">"
+                    (cond
+                      (not (seq held)) ""
+                      (nil? found) "<p class=\"g-empty\">facts cannot be edited here</p>"
+                      :else
+                      (str "<p class=\"ui-import-what mono\">" (esc ref) (when-not exists " · nothing is said of it yet") "</p>"
+                           (when (seq rows)
+                             (str "<table class=\"ui-edit-table\"><thead><tr><th>attribute</th><th>value</th><th></th></tr></thead><tbody>"
+                                  (apply str
+                                         (for [{:strs [attr value json fixed]} rows]
+                                           (str "<tr><td class=\"mono\">" (esc attr) "</td><td>" (esc value) "</td><td>"
+                                                (when-not fixed
+                                                  (str "<button class=\"ui-clear\" title=\"retract\" data-command=\""
+                                                       (attr-json ["fact-retract" ref attr json]) "\">✕</button>"))
+                                                "</td></tr>")))
+                                  "</tbody></table>"))
+                           "<div class=\"ui-form ui-edit-form\">"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><select data-field=\"attr\">"
+                           (apply str (for [a attributes] (str "<option value=\"" (esc a) "\">" (esc a) "</option>")))
+                           "</select></label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">value</span><input type=\"text\" data-field=\"value\" autocomplete=\"off\"></label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">read as</span><select data-field=\"as\">"
+                           "<option value=\"auto\">what the attribute holds</option><option value=\"string\">text</option><option value=\"long\">a whole number</option>"
+                           "<option value=\"double\">a number</option><option value=\"bool\">true or false</option></select></label>"
+                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["fact-assert" ref]) "\">Assert</button>"
+                           "</div>"))
+                    "</div>")))})
 
 ;; Importing data. The file is the application's to keep and read (the :import
 ;; capability: co.fwoar.moldable.import on the server); the component draws the

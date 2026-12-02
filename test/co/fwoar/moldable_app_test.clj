@@ -26,7 +26,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["import" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["facts" true] ["import" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"ops" ["design"]} (body (get* "/api/session"))))
@@ -38,7 +38,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["import" true] ["main" nil]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["facts" true] ["import" true] ["main" nil] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))))
@@ -90,6 +90,39 @@
           (is (= ["isbn" "title" "year" "tags"] (get pre "columns")))
           (is (= 2 (get pre "count")))
           (is (= "[\"lisp\",\"ai\"]" (get-in pre ["sample" "tags"])) "a nested value is its JSON")))
+      (testing "the graph is edited by writing the files it is built from: an attribute, a fact asserted, a fact retracted"
+        (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
+              draw (fn [name state] (get (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html"))]
+          (is (= {"ident" ":book/pages"} (body (post "/api/schema" {"set" {"ident" "book/pages" "kind" "value" "doc" "how long it is"}}))))
+          (is (= {"ident" ":book/author"} (body (post "/api/schema" {"set" {"ident" ":book/author" "kind" "ref" "many" true}}))))
+          (is (= 400 (:status (post "/api/schema" {"set" {"ident" "no slash"}}))))
+          (let [file (json/read-str (slurp (io/file root "graph" "schema.json")))]
+            (is (= {":graph/layer" "authored" ":graph/doc" "how long it is"} (get file ":book/pages")))
+            (is (= {":graph/layer" "authored" ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many"} (get file ":book/author")))
+            (is (contains? file ":object/id") "the framework's own attributes are kept with it"))
+          (let [html (draw "schema" {})]
+            (is (str/includes? html ":book/pages"))
+            (is (str/includes? html "data-command=\"[&quot;schema-remove&quot;,&quot;:book\\/pages&quot;]\"") "its own attribute can be taken away")
+            (is (not (str/includes? html "[&quot;schema-remove&quot;,&quot;:object/id&quot;]")) "the framework's cannot"))
+          (is (re-matches #"\d{4}-assert\.json" (get (body (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":book/pages" "value" "657"}})) "file")))
+          (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":object/title" "value" "SICP"}})
+          (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":book/author" "value" "ada"}})
+          (is (= 400 (:status (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":nope/x" "value" "1"}}))))
+          (is (= [["SICP" 657 "ada"]] (q "[:find ?t ?p ?a :where [?b :object/id \"book:sicp\"] [?b :object/title ?t] [?b :book/pages ?p] [?b :book/author ?w] [?w :object/id ?a]]"))
+              "a number where it reads as one; an object where the attribute holds one")
+          (let [html (draw "facts" {"object" "=book:sicp"})]
+            (is (str/includes? html "<td class=\"mono\">:book/pages</td><td>657</td>"))
+            (is (str/includes? html "[&quot;fact-retract&quot;,&quot;book:sicp&quot;,&quot;:book\\/pages&quot;,&quot;657&quot;]"))
+            (is (str/includes? html "<option value=\":book/pages\">")))
+          (post "/api/facts" {"retract" {"ref" "book:sicp" "attr" ":book/pages" "json" "657"}})
+          (post "/api/facts" {"retract" {"ref" "book:sicp" "attr" ":book/author" "json" "[\":object/id\",\"ada\"]"}})
+          (is (= [] (q "[:find ?p :where [?b :object/id \"book:sicp\"] [?b :book/pages ?p]]")))
+          (is (= [] (q "[:find ?w :where [?b :object/id \"book:sicp\"] [?b :book/author ?w]]")))
+          (is (= ["0001.json" "0002-assert.json" "0003-assert.json" "0004-assert.json" "0005-retract.json" "0006-retract.json"]
+                 (sort (map #(.getName %) (.listFiles (io/file root "graph" "authored")))))
+              "each change is one more transaction, in order")
+          (post "/api/schema" {"remove" ":book/pages"})
+          (is (not (contains? (json/read-str (slurp (io/file root "graph" "schema.json"))) ":book/pages")))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")

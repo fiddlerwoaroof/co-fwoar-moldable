@@ -5,9 +5,10 @@
     <project>/ui/<name>.edn, ui/components/<tag>.edn   its UIs (co.fwoar.moldable.store)
     <project>/ui/shell.edn          its frame — the routes, the place a UI is shown —
                                     when it has made one (else the framework's)
-    <project>/graph/schema.json     its attributes (else the framework's few)
+    <project>/graph/schema.json     its attributes (else the framework's few); /ui/schema edits it
     <project>/graph/base/*.json     transactions taken as they are, in name order
-    <project>/graph/authored/*.json transactions that are validated, in name order
+    <project>/graph/authored/*.json transactions that are validated, in name order; /ui/facts
+                                    adds one for each fact asserted or retracted
     <project>/data/<file>           data to import, kept as it was given: a CSV or JSON file.
                                     Putting a newer file in its place brings the graph up to date
     <project>/graph/imports/*.json  how each file's rows become objects (co.fwoar.moldable.import)
@@ -64,7 +65,9 @@
              :link-attr    :object/links})
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
-                     :builtin {"import" (resource-text "app/ui/import.edn")}
+                     :builtin {"import" (resource-text "app/ui/import.edn")
+                               "schema" (resource-text "app/ui/schema.edn")
+                               "facts"  (resource-text "app/ui/facts.edn")}
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
 
 ;; ------------------------------------------------------------------ the graph
@@ -160,6 +163,139 @@
       {"file"  (str name)
        "type"  type
        "count" (or (d/q '[:find (count ?e) . :in $ ?t :where [?e :object/type ?t]] (:db (snapshot root)) type) 0)})))
+
+;; -------------------------------------------------------- editing the graph
+;;
+;; The graph is built from files, so it is edited by writing them: an attribute
+;; added or changed is graph/schema.json; a fact asserted or retracted is one
+;; more transaction under graph/authored/, numbered after the last — what was
+;; said, in the order it was said.
+
+(defn- own-schema
+  "The project's schema as its file has it (the framework's few, where it has none)."
+  [^File root]
+  (let [f (io/file root "graph" "schema.json")]
+    (json/read-str (if (.isFile f) (slurp f :encoding "UTF-8") (resource-text "app/schema.json")))))
+
+(defn- write-json! [^File f data]
+  (.mkdirs (.getParentFile f))
+  (spit f (str (with-out-str (json/pprint data :escape-slash false :escape-unicode false)) "\n") :encoding "UTF-8"))
+
+(defn schema-view
+  "The graph's attributes, for the :schema component: those of the schema the
+  graph was built with (an import's among them), each saying whether it is the
+  project's own to change."
+  [^File root snap]
+  (let [own (own-schema root)]
+    (vec (for [[ident spec] (sort-by key (:schema snap))]
+           {"ident"  ident
+            "kind"   (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")
+            "many"   (= ":db.cardinality/many" (get spec ":db/cardinality"))
+            "unique" (some? (get spec ":db/unique"))
+            "layer"  (get spec ":graph/layer" "")
+            "doc"    (get spec ":graph/doc" "")
+            ;; an attribute someone added: not the framework's own, nor an import's
+            "own"    (and (contains? own ident) (= "authored" (get spec ":graph/layer"))
+                          (not (re-find #"^:(object|type)/" ident)))}))))
+
+(defn- ident-of [text]
+  (let [t (str/trim (str text)) t (if (str/starts-with? t ":") t (str ":" t))]
+    (when-not (re-matches #":[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z][A-Za-z0-9_.?!*-]*" t)
+      (throw (ex-info "an attribute is written :kind/name" {:status 400})))
+    t))
+
+(defn set-attribute!
+  "Add an attribute to the project's schema, or change it."
+  [^File root {:strs [ident kind many unique doc]}]
+  (let [ident (ident-of ident)]
+    (write-json! (io/file root "graph" "schema.json")
+                 (assoc (own-schema root) ident
+                        (cond-> {":graph/layer" "authored"}
+                          (= "ref" kind)    (assoc ":db/valueType" ":db.type/ref")
+                          (true? many)      (assoc ":db/cardinality" ":db.cardinality/many")
+                          (true? unique)    (assoc ":db/unique" ":db.unique/identity")
+                          (seq (str doc))   (assoc ":graph/doc" (str doc)))))
+    {"ident" ident}))
+
+(defn remove-attribute!
+  "Take an attribute out of the project's schema. (What was said with it stays in
+  the transactions, and is dropped, with a warning, when the graph is built.)"
+  [^File root ident]
+  (write-json! (io/file root "graph" "schema.json") (dissoc (own-schema root) (str ident)))
+  {"ident" (str ident)})
+
+(defn- shown
+  "A value as the :facts component shows it and as it is retracted (JSON): a
+  reference by the id of what it names."
+  [db ref? v]
+  (if ref?
+    (let [id (:object/id (d/entity db v))]
+      {"value" (or id (str "#" v)) "json" (json/write-str (if id [":object/id" id] v) :escape-slash false)})
+    {"value" (if (keyword? v) (str v) (str v))
+     "json"  (json/write-str (if (keyword? v) (str v) v) :escape-slash false :escape-unicode false)}))
+
+(defn facts-view
+  "What the graph says of an object, for the :facts component, and what can be
+  asserted of it: every attribute but the derived ones and the graph's own."
+  [snap ref]
+  (let [db   (:db snap)
+        eid  (d/entid db [:object/id (str ref)])
+        ref? (fn [a] (= ":db.type/ref" (get-in (:schema snap) [(str a) ":db/valueType"])))]
+    {"ref"    (str ref)
+     "exists" (some? eid)
+     "facts"  (vec (for [datom (when eid (d/datoms db :eavt eid))
+                         :let [a (:a datom)]
+                         :when (not= a :object/id)]
+                     (merge {"attr" (str a)
+                             ;; what follows from the rest is not retracted here
+                             "fixed" (= "derived" (get-in (:schema snap) [(str a) ":graph/layer"]))}
+                            (shown db (ref? a) (:v datom)))))
+     "attributes" (vec (for [[ident spec] (sort-by key (:schema snap))
+                             :when (and (not= "derived" (get spec ":graph/layer"))
+                                        (not (re-find #"^:(type|attr|tx)/|^:object/id$" ident)))]
+                         ident))}))
+
+(defn- next-transaction
+  "The file the next authored transaction is written to: numbered after the last."
+  ^File [^File root label]
+  (let [dir  (io/file root "graph" "authored")
+        last (reduce max 0 (keep #(some-> (re-find #"^(\d+)" (.getName ^File %)) second Long/parseLong) (json-files dir)))]
+    (io/file dir (format "%04d-%s.json" (inc last) label))))
+
+(defn- read-as
+  "What was typed, as the value an attribute takes: a reference where the
+  attribute holds an object, else as `as` says (auto: a whole number, a number,
+  true or false where it reads as one; else text)."
+  [schema attr text as]
+  (let [t (str/trim (str text))]
+    (cond
+      (= ":db.type/ref" (get-in schema [attr ":db/valueType"])) [":object/id" t]
+      (= "string" as) (str text)
+      (and (#{"auto" "long"} as) (re-matches #"-?\d{1,18}" t)) (Long/parseLong t)
+      (and (#{"auto" "double"} as) (re-matches #"-?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?" t)) (Double/parseDouble t)
+      (and (#{"auto" "bool"} as) (re-matches #"(?i)true|false" t)) (= "true" (str/lower-case t))
+      (#{"long" "double" "bool"} as) (throw (ex-info (str (pr-str t) " does not read as that") {:status 400}))
+      :else (str text))))
+
+(defn assert-fact!
+  "Write a transaction asserting one fact about an object (which is made, if the
+  graph has none by that id)."
+  [^File root snap {:strs [ref attr value as]}]
+  (when-not (seq (str/trim (str ref))) (throw (ex-info "which object?" {:status 400})))
+  (when-not (contains? (:schema snap) (str attr)) (throw (ex-info (str attr " is not an attribute of the schema") {:status 400})))
+  (when-not (seq (str/trim (str value))) (throw (ex-info "a fact needs a value" {:status 400})))
+  (let [f (next-transaction root "assert")]
+    (write-json! f [{":object/id" (str/trim (str ref)) (str attr) (read-as (:schema snap) (str attr) value (or as "auto"))}
+                    {":db/id" "datomic.tx" ":tx/label" (str "asserted " attr " of " (str/trim (str ref)))}])
+    {"file" (.getName f)}))
+
+(defn retract-fact!
+  "Write a transaction retracting one fact about an object."
+  [^File root {:strs [ref attr json]}]
+  (let [f (next-transaction root "retract")]
+    (write-json! f [[":db/retract" [":object/id" (str ref)] (str attr) (json/read-str (str json))]
+                    {":db/id" "datomic.tx" ":tx/label" (str "retracted " attr " of " ref)}])
+    {"file" (.getName f)}))
 
 (defonce ^:private built (atom nil)) ; [stamp snapshot]
 
@@ -258,7 +394,10 @@
        ;; an object's text (what :markdown draws of it) is its :object/text
        (binding [store/*given* {:text   (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))
                                 ;; what the :import component maps: a file kept under data/
-                                :import (fn [file] (preview root file))}]
+                                :import (fn [file] (preview root file))
+                                ;; what the :schema and :facts components edit
+                                :schema (fn [] (schema-view root @snap))
+                                :facts  (fn [ref] (facts-view @snap ref))}]
        (let [_ nil
             req  (delay (json-map (if (string? body) body (some-> body (slurp :encoding "UTF-8")))))]
         (case request-method
@@ -323,6 +462,15 @@
             ;; the mapping settled on in the :import component: written, and the graph built with it
             "/api/import"
             (respond-json 200 (import! root (str (get @req "file" "")) (let [f (get @req "form")] (if (map? f) f {}))))
+            ;; the graph edited: an attribute of the schema, a fact asserted or retracted
+            "/api/schema"
+            (respond-json 200 (cond (map? (get @req "set")) (set-attribute! root (get @req "set"))
+                                    (get @req "remove")     (remove-attribute! root (get @req "remove"))
+                                    :else (throw (ex-info "set or remove?" {:status 400}))))
+            "/api/facts"
+            (respond-json 200 (cond (map? (get @req "assert"))  (assert-fact! root @snap (get @req "assert"))
+                                    (map? (get @req "retract")) (retract-fact! root (get @req "retract"))
+                                    :else (throw (ex-info "assert or retract?" {:status 400}))))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                            (filter string? (get @req "objects")) nil)]

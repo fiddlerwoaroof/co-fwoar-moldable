@@ -1,0 +1,10 @@
+;; What the graph says of one object, to add to and take from. Shown at /ui/facts in an
+;; application that has not made a `facts` of its own.
+{:ui/title "Facts"
+ :ui/doc   "What the graph says of one object: assert a fact, retract one. Each change is a transaction kept under graph/authored/."
+ :ui/exemplifies [:facts]
+ :ui/state {:object nil}
+ :ui/layout [:stack
+             [:text "Name an object — one there is, or a new one — to see what the graph says of it, and to say more or less."]
+             [:input {:slot :object :label "object" :placeholder "its id, e.g. person:ada"}]
+             [:facts {:slot :object}]]}

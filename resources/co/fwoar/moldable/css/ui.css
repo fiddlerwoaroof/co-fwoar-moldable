@@ -1173,3 +1173,43 @@ dialog.ui-sheet::backdrop {
 .ui-import-form > .ui-button {
   justify-self: start;
 }
+
+/* the graph edited (the :schema and :facts components): a table of what there is, a form for more */
+.ui-edit-table {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  margin-bottom: 1rem;
+}
+.ui-edit-table th {
+  text-align: left;
+  font-family: var(--sans);
+  font-weight: 500;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.ui-edit-table th,
+.ui-edit-table td {
+  padding: 0.25rem 1rem 0.25rem 0;
+  border-bottom: 1px solid var(--rule-soft);
+  vertical-align: top;
+}
+.ui-edit-form {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 40rem;
+}
+.ui-edit-form .ui-input {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem;
+}
+.ui-edit-form .ui-check {
+  font-family: var(--sans);
+  font-size: 0.85rem;
+}
+.ui-edit-form > .ui-button {
+  justify-self: start;
+}
