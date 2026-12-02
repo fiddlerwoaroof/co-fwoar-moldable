@@ -31,85 +31,21 @@
   (:require [cljs.reader :as reader]
             [clojure.string :as str]
             [co.fwoar.moldable.dom :as dom :refer [$]]
-            [co.fwoar.moldable.live :as live]))
+            [co.fwoar.moldable.live :as live]
+            [co.fwoar.moldable.routes :as routes]))
 
 (defonce ^{:doc "(fn [command]) -> a promise: the command loop, given by co.fwoar.moldable.client."} run-command (atom nil))
 (defonce ^{:doc "(fn [name]) -> the names of a command's arguments, in order: given by co.fwoar.moldable.client."} command-args (atom nil))
 (defonce ^:private from-address? (atom false)) ; a command being run for the address: it is not then put back there
 
 ;; ---------------------------------------------------------------- the table
+;;
+;; Reading the table is portable, and the server reads it too: co.fwoar.moldable.routes.
 
-(defn compile-pattern
-  "A pattern -> its parts: text, and {:param name :rest? bool}."
-  [pattern]
-  (loop [s pattern out []]
-    (if (= s "")
-      out
-      (let [i (.indexOf s "{")]
-        (if (neg? i)
-          (conj out s)
-          (let [j     (.indexOf s "}" i)
-                inner (subs s (inc i) j)
-                rest? (str/ends-with? inner "*")
-                out   (cond-> out (pos? i) (conj (subs s 0 i)))]
-            (recur (subs s (inc j))
-                   (conj out {:param (if rest? (subs inner 0 (dec (count inner))) inner) :rest? rest?}))))))))
-
-(defn compile-routes
-  "[[pattern command extra] ...] -> the table ready to read."
-  [routes]
-  (vec (for [[pattern command extra] routes]
-         {:parts   (compile-pattern pattern)
-          :command command
-          :fixed   (into {} (for [[k v] (dissoc extra :history)] [(name k) v]))
-          :history (:history extra)})))
-
-(defn- fits
-  "What a route's pattern catches of a path -> {name text}, or nil."
-  [parts path]
-  (loop [parts parts at 0 caught {}]
-    (if-let [part (first parts)]
-      (if (string? part)
-        (when (str/starts-with? (subs path at) part)
-          (recur (rest parts) (+ at (count part)) caught))
-        (let [end (if (:rest? part)
-                    (count path)
-                    (let [i (.indexOf path "/" at)] (if (neg? i) (count path) i)))]
-          (when (> end at)
-            (recur (rest parts) end (assoc caught (:param part) (subs path at end))))))
-      (when (= at (count path)) caught))))
-
-(defn match
-  "The route an address's path fits -> {:command :params {name text}}, or nil."
-  [table path]
-  (some (fn [{:keys [parts command fixed]}]
-          (when-let [caught (fits parts path)]
-            {:command command :params (merge fixed caught)}))
-        table))
-
-(defn- encode
-  "A caught value as it is written in an address: each part between slashes
-  encoded, a namespace's colon left as it is."
-  [v rest?]
-  (let [enc (fn [s] (str/replace-first (js/encodeURIComponent s) "%3A" ":"))]
-    (if rest?
-      (str/join "/" (map-indexed (fn [i part] (if (zero? i) (enc part) (js/encodeURIComponent part)))
-                                 (str/split (str v) #"/")))
-      (enc (str v)))))
-
-(defn path-for
-  "The address a command and its arguments ({name value}) are shown at ->
-  {:path :history}, or nil when no route is for them: the first row for the
-  command whose fixed arguments are these and whose pattern they fill."
-  [table command args]
-  (some (fn [{:keys [parts fixed history] route-command :command}]
-          (when (and (= command route-command)
-                     (every? (fn [[k v]] (= v (get args k))) fixed)
-                     (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))
-            {:path (apply str (for [part parts]
-                                (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
-             :history history}))
-        table))
+(def compile-pattern routes/compile-pattern)
+(def compile-routes routes/compile-routes)
+(def match routes/match)
+(def path-for routes/path-for)
 
 ;; ------------------------------------------------------- the router's mark
 

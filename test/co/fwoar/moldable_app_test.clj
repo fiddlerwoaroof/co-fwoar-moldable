@@ -371,3 +371,48 @@
         (is (= before (schema)))))
     (is (str/includes? (get (json/read-str (:body (h {:request-method :get :uri "/api/ui/schema"}))) "html") "data-form-command=\"[&quot;schema-declare&quot;]\""))
     (is (map? (attrs)))))
+
+(deftest an-optional-input-does-not-make-its-source-wait
+  ;; "the concerts of the composer chosen — at the venue chosen, if one is": the second
+  ;; input is optional, so the table shows before a venue is clicked and narrows after
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        post (fn [uri body] (json/read-str (:body (h {:request-method :post :uri uri :body (json/write-str body)}))))
+        doc  (str "{:ui/title \"T\" :ui/state {:composer nil :venue nil}"
+                  " :ui/sources {:shows {:query [:find ?s ?v :in $ ?p ?chosen :where [?s :show/composer ?p] [?s :show/venue ?v]"
+                  "                                (or-join [?v ?chosen] [(nil? ?chosen)] [(= ?v ?chosen)])]"
+                  "                       :inputs [[:state :composer] [:optional [:state :venue]]]}}"
+                  " :ui/layout [:stack [:table {:source :shows :title \"Shows\"}]]}")
+        draw (fn [state] (get (post "/api/ui-draft" {"source" doc "commands" [] "state" state}) "html"))
+        rows (fn [html] (count (re-seq #"<tr><td" html)))]
+    (h {:request-method :post :uri "/api/import-file" :query-string "name=shows.csv"
+        :body "id,name,venue,composer\n1,Late sonatas,Zipper Hall,Beethoven\n2,Quartets,Thayer Hall,Beethoven\n3,Suites,Zipper Hall,Bach\n"})
+    (post "/api/import" {"file" "shows.csv"
+                         "form" {"type" "show" "id" "id" "title" "name"
+                                 "use:venue" true "attr:venue" ":show/venue" "as:venue" "ref" "of:venue" "venue"
+                                 "use:composer" true "attr:composer" ":show/composer" "as:composer" "ref" "of:composer" "composer"}})
+    (is (str/includes? (draw {}) "choose a composer") "an input that is not optional still makes it wait")
+    (is (not (str/includes? (draw {"composer" "composer:beethoven"}) "choose a")) "the optional one does not")
+    (is (= 2 (rows (draw {"composer" "composer:beethoven"}))) "no venue chosen: both of Beethoven's")
+    (is (= 1 (rows (draw {"composer" "composer:beethoven" "venue" "venue:thayer-hall"}))) "a venue chosen: the one there")
+    (let [html (draw {"composer" "composer:beethoven" "venue" "venue:thayer-hall"})]
+      (is (str/includes? html "data-slot=\"venue\"") "and the heading says so, with its ✕")
+      (is (str/includes? html "Thayer Hall")))))
+
+(deftest the-server-routes-by-the-frames-table
+  ;; the :router's routes are the server's too, read as the frame is saved: an address no
+  ;; route has a command for is not found, and a route added in the designer is found at once
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        get* (fn [uri] (:status (h {:request-method :get :uri uri})))
+        shell (slurp (io/resource "co/fwoar/moldable/app/shell.edn"))]
+    (is (= [200 200 200 404 404] (mapv get* ["/" "/ui" "/ui/browse" "/nowhere" "/concerts/2027"])) "the framework's own frame: its three routes")
+    (is (= 404 (get* "/api/nothing")))
+    ;; the project makes the frame its own, with one more route: saved as any document is
+    (let [mine (str/replace shell "[\"/ui\"          \"show-ui\" {:name \"\"}]"
+                            "[\"/ui\"          \"show-ui\" {:name \"\"}]\n                      [\"/concerts/{year}\" \"show-ui\" {:name \"main\"}]")
+          saved (json/read-str (:body (h {:request-method :post :uri "/api/ui-save" :body (json/write-str {"name" "shell" "source" mine})})))]
+      (is (not= shell mine))
+      (is (= "shell" (get saved "name")))
+      (is (= [200 404 200] (mapv get* ["/concerts/2027" "/nowhere" "/ui/browse"])) "from the next request, with no restart")
+      (is (str/includes? (:body (h {:request-method :get :uri "/concerts/2027"})) "/concerts/{year}") "and the page it serves has the same table for the browser"))))

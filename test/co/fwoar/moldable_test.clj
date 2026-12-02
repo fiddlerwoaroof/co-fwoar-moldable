@@ -228,6 +228,29 @@
     (is (= "two words" (slot "two words")))
     (is (thrown? clojure.lang.ExceptionInfo (slot "[1 2")) "what is written as EDN and is not readable is still refused")))
 
+(deftest the-route-table-is-read-on-the-server-too
+  ;; one table, read both ways and on both sides: an address to its command, a command to its address
+  (let [r     (fn [sym] @(requiring-resolve (symbol "co.fwoar.moldable.routes" (name sym))))
+        table ((r 'compile-routes) [["/" "show-home"]
+                                    ["/ui" "show-ui" {:name ""}]
+                                    ["/ui/{name*}" "show-ui"]
+                                    ["/about" "show-page" {:page "about-us" :history "replace"}]
+                                    ["/ann:{id}" "show-annotation"]
+                                    ["/{page*}" "show-page"]])]
+    (is (= {:command "show-home" :params {}} ((r 'match) table "/")))
+    (is (= {:command "show-ui" :params {"name" ""}} ((r 'match) table "/ui")))
+    (is (= {:command "show-ui" :params {"name" "a/b"}} ((r 'match) table "/ui/a/b")) "{name*} is the rest of the path")
+    (is (= {:command "show-page" :params {"page" "about-us"}} ((r 'match) table "/about")) "a row fixes an argument")
+    (is (= {:command "show-annotation" :params {"id" "x"}} ((r 'match) table "/ann:x")))
+    (is (= {:command "show-page" :params {"page" "source:a/b.txt"}} ((r 'match) table "/source:a/b.txt")))
+    (is (nil? ((r 'match) ((r 'compile-routes) [["/" "show-home"]]) "/nowhere")))
+    (is (= {:path "/ui/a/b%20c" :history nil} ((r 'path-for) table "show-ui" {"name" "a/b c"})))
+    (is (= {:path "/about" :history "replace"} ((r 'path-for) table "show-page" {"page" "about-us"})))
+    (is (= {:path "/source:x/y" :history nil} ((r 'path-for) table "show-page" {"page" "source:x/y"})) "a namespace's colon is left as it is")
+    (is (= [["/" "show-home"]]
+           ((r 'of-document) {:ui/layout [:region {:name "shell"} [:el {:hidden true} [:router {:as :route :routes [["/" "show-home"]]}]]]})))
+    (is (nil? ((r 'of-document) {:ui/layout [:stack [:text "no router"]]})))))
+
 (deftest providers-are-activated-by-the-environment
   ;; the framework's own providers are plugins on its classpath; which are loaded is
   ;; decided by an environment passed in (an entry point's), never read here

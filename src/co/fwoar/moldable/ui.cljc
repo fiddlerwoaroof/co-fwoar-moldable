@@ -925,14 +925,21 @@
   "The sources with the state in: each `[:state slot]` input replaced by the
   slot's value and each `[:object x]` (x a ref or `[:state slot]`) by its entity,
   and :waiting [name ...] on a source one of whose inputs is still empty — it
-  cannot run yet."
+  cannot run yet. An input written `[:optional input]` does not make its source
+  wait: while it is empty the query is given nil for it, and says what that
+  means itself — (or-join [?v ?chosen] [(nil? ?chosen)] [(= ?v ?chosen)]) is
+  \"that venue, or any while none is chosen\"."
   [db sources state]
-  (let [value (fn [i]
-                (cond (state-ref? i)  (object db (state (second i)))
+  (let [optional? (fn [i] (and (vector? i) (= 2 (count i)) (= :optional (first i))))
+        bare  (fn [i] (if (optional? i) (second i) i))
+        value (fn [i]
+                (cond (optional? i)   (recur (second i))
+                      (state-ref? i)  (object db (state (second i)))
                       (object-ref? i) (let [x (second i)]
                                         (object db (if (state-ref? x) (state (second x)) x)))
                       :else i))
-        slot  (fn [i] (cond (state-ref? i) (second i)
+        slot  (fn [i] (cond (optional? i) (recur (second i))
+                            (state-ref? i) (second i)
                             (and (object-ref? i) (state-ref? (second i))) (second (second i))
                             :else :object))]
     (into {}
@@ -951,11 +958,12 @@
                       waiting (vec (concat
                                     (when (and (contains? src :query) (nil? (:query src)))
                                       [(second (:query (get sources k)))])
-                                    (for [i ins :when (and (or (state-ref? i) (object-ref? i)) (nil? (value i)))]
+                                    (for [i ins :when (and (not (optional? i)) (or (state-ref? i) (object-ref? i)) (nil? (value i)))]
                                       (slot i))))]]
             [k (cond-> (assoc src :inputs (mapv value ins)
                               ;; the slots it reads and what each holds: a view says so in its heading
                               :slots (vec (for [i ins
+                                                :let [i (bare i)]
                                                 :when (or (state-ref? i) (and (object-ref? i) (state-ref? (second i))))
                                                 :let [s (slot i) v (state s)]
                                                 :when (some? v)]

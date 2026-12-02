@@ -14,6 +14,7 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as mg]
+            [co.fwoar.moldable.routes :as routes]
             [datascript.core :as d]
             [co.fwoar.moldable.ui :as ui])
   (:import (java.io File)))
@@ -363,6 +364,33 @@
        {:path [:drawn] :message (str "a query fails: " msg)})
      (for [tag (:ui/exemplifies doc) :when (not (known tag))]
        {:path [:ui/exemplifies] :message (str "no component " tag)}))))
+
+;; -------------------------------------------------------------- routing
+;;
+;; The server's half of the :router component: the route table is the frame's
+;; (the document `shell`), read as it is saved — so a route added or changed in
+;; the designer is the server's from the next request, with no restart.
+
+(def ^:private routed (atom nil)) ; [the frame's text, its compiled table]
+
+(defn routes
+  "The frame's route table, compiled (co.fwoar.moldable.routes), or nil where
+  there is no frame or it has no :router."
+  []
+  ;; (the application's own frame, else the one it falls back on: its :frame)
+  (when-let [text (or (source "shell") (when-let [f (:frame @config)] (f)))]
+    (if (= text (first @routed))
+      (second @routed)
+      (let [table (some-> (try (ui/parse text) (catch Exception _ nil)) routes/of-document routes/compile-routes)]
+        (reset! routed [text table])
+        table))))
+
+(defn route
+  "What an address's path is for, by the frame's route table -> {:command
+  :params {name text}}; nil where no route fits it, or there is no table."
+  [path]
+  (when-let [table (routes)]
+    (routes/match table (str path))))
 
 ;; ------------------------------------------------------------- digging
 

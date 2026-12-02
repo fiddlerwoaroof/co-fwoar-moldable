@@ -315,7 +315,7 @@
               "<label for=\"ud-src-query\">query <span class=\"ud-doc\">Datalog</span></label>"
               "<textarea id=\"ud-src-query\" rows=\"7\" spellcheck=\"false\" "
               "placeholder=\"[:find ?w ?year :where [?w :work/year ?year]]\">" (esc (or (get cur "query") "")) "</textarea>"
-              "<label for=\"ud-src-inputs\">inputs <span class=\"ud-doc\">for its :in — e.g. [[:state :author]]</span></label>"
+              "<label for=\"ud-src-inputs\">inputs <span class=\"ud-doc\">for its :in — e.g. [[:state :author]]; the source waits until each slot holds something, unless the input is [:optional [:state :venue]], which gives the query nil while the slot is empty</span></label>"
               "<input id=\"ud-src-inputs\" value=\"" (esc (or (get cur "inputs") "")) "\" spellcheck=\"false\" />"
               "<div class=\"ud-actions\">"
               "<button data-src-apply class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"

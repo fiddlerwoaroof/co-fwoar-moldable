@@ -76,6 +76,9 @@
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
                      :builtin (merge (builtin/documents) (builtin/guide))
+                     ;; the frame a project that has not made its own is shown in: its routes
+                     ;; are what the server answers addresses by (store/route)
+                     :frame (fn [] (resource-text "app/shell.edn"))
                      ;; and the views every object has, which the inspector's panes show
                      :builtin-components (builtin/components)
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
@@ -659,7 +662,10 @@
                                                            (if (sequential? a) a []))
                                                          nil)})
             (str/starts-with? uri "/api/") (respond-json 404 {"error" "unknown endpoint"})
-            :else {:status 200 :headers {"Content-Type" "text/html; charset=utf-8" "Cache-Control" "no-cache"}
+            ;; the page — for an address the frame's routes have a command for. One they
+            ;; have none for is not found (the page still comes, to say so and to leave by)
+            :else {:status (if (store/route uri) 200 404)
+                   :headers {"Content-Type" "text/html; charset=utf-8" "Cache-Control" "no-cache"}
                    :body (page root)})
 
           :post

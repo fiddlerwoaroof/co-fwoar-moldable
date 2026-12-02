@@ -1,0 +1,119 @@
+(ns co.fwoar.moldable.routes
+  "The route table, read: which address shows what, and where a command is shown.
+  Portable — the browser reads the table to run a command when the address
+  changes (co.fwoar.moldable.route), and **the server reads the same table** to
+  know what an address is for before any script runs, so a route changed in the
+  designer changes what the server answers too, with nothing else to edit.
+
+  The table is the :router component's :routes, in the application's frame
+  (ui/shell.edn): rows of [pattern command extra],
+
+    [\"/\"             \"show-home\"]
+    [\"/ui/{name*}\"   \"show-ui\"]
+    [\"/{page*}\"      \"show-page\"]
+
+  the first that fits an address taken. A pattern is text with {name} for what
+  is caught up to the next slash and {name*} for the rest of the path; `extra`
+  gives arguments the row fixes ({:page \"index\"}) and :history \"replace\".
+
+    (match (compile-routes routes) \"/ui/browse\")
+    ;=> {:command \"show-ui\" :params {\"name\" \"browse\"}}
+    (path-for (compile-routes routes) \"show-ui\" {\"name\" \"browse\"})
+    ;=> {:path \"/ui/browse\" :history nil}"
+  (:require [clojure.string :as str]))
+
+(defn- index-of [s x from]
+  #?(:clj (.indexOf ^String s ^String x (int from)) :cljs (.indexOf s x from)))
+
+;; ---------------------------------------------------------------- the table
+
+(defn compile-pattern
+  "A pattern -> its parts: text, and {:param name :rest? bool}."
+  [pattern]
+  (loop [s pattern out []]
+    (if (= s "")
+      out
+      (let [i (index-of s "{" 0)]
+        (if (neg? i)
+          (conj out s)
+          (let [j     (index-of s "}" i)
+                inner (subs s (inc i) j)
+                rest? (str/ends-with? inner "*")
+                out   (cond-> out (pos? i) (conj (subs s 0 i)))]
+            (recur (subs s (inc j))
+                   (conj out {:param (if rest? (subs inner 0 (dec (count inner))) inner) :rest? rest?}))))))))
+
+(defn compile-routes
+  "[[pattern command extra] ...] -> the table ready to read."
+  [routes]
+  (vec (for [[pattern command extra] routes]
+         {:parts   (compile-pattern pattern)
+          :command command
+          :fixed   (into {} (for [[k v] (dissoc extra :history)] [(name k) v]))
+          :history (:history extra)})))
+
+(defn- fits
+  "What a route's pattern catches of a path -> {name text}, or nil."
+  [parts path]
+  (loop [parts parts at 0 caught {}]
+    (if-let [part (first parts)]
+      (if (string? part)
+        (when (str/starts-with? (subs path at) part)
+          (recur (rest parts) (+ at (count part)) caught))
+        (let [end (if (:rest? part)
+                    (count path)
+                    (let [i (index-of path "/" at)] (if (neg? i) (count path) i)))]
+          (when (> end at)
+            (recur (rest parts) end (assoc caught (:param part) (subs path at end))))))
+      (when (= at (count path)) caught))))
+
+(defn match
+  "The route an address's path fits -> {:command :params {name text}}, or nil."
+  [table path]
+  (some (fn [{:keys [parts command fixed]}]
+          (when-let [caught (fits parts path)]
+            {:command command :params (merge fixed caught)}))
+        table))
+
+(defn- encode-component
+  "A piece of an address, percent-encoded as a browser's encodeURIComponent does."
+  [s]
+  #?(:cljs (js/encodeURIComponent s)
+     :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+               (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
+               (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))))
+
+(defn- encode
+  "A caught value as it is written in an address: each part between slashes
+  encoded, a namespace's colon left as it is."
+  [v rest?]
+  (let [enc (fn [s] (str/replace-first (encode-component s) "%3A" ":"))]
+    (if rest?
+      (str/join "/" (map-indexed (fn [i part] (if (zero? i) (enc part) (encode-component part)))
+                                 (str/split (str v) #"/")))
+      (enc (str v)))))
+
+(defn path-for
+  "The address a command and its arguments ({name value}) are shown at ->
+  {:path :history}, or nil when no route is for them: the first row for the
+  command whose fixed arguments are these and whose pattern they fill."
+  [table command args]
+  (some (fn [{:keys [parts fixed history] route-command :command}]
+          (when (and (= command route-command)
+                     (every? (fn [[k v]] (= v (get args k))) fixed)
+                     (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))
+            {:path (apply str (for [part parts]
+                                (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
+             :history history}))
+        table))
+
+;; ------------------------------------------------- the table of a document
+
+(defn of-document
+  "The route table a document's layout holds — the :routes of its :router — or
+  nil where it has none."
+  [doc]
+  (some (fn [node]
+          (when (and (vector? node) (= :router (first node)) (map? (second node)))
+            (:routes (second node))))
+        (tree-seq vector? seq (:ui/layout doc))))
