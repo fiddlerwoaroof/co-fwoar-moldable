@@ -1,0 +1,29 @@
+;; A concert, as a card: when and where, what is played, who plays and who wrote it.
+;; It presents the type `concert`, so the inspector shows it for any concert, anywhere.
+{:doc      "a concert: when and where, the program, the ensemble and the composers"
+ :presents :concert
+ :title    "Concert"
+ :order    1
+ :props    {:object {:type :object :required true :doc "the concert"}}
+ :sources
+ {:when      {:query [:find ?s . :in $ ?c :where [?c :concert/start ?s]] :inputs [[:prop :object]]}
+  :admission {:query [:find ?a . :in $ ?c :where [?c :concert/admission ?a]] :inputs [[:prop :object]]}
+  :where     {:query [:find ?v ?city :in $ ?c :where [?c :concert/venue ?v] [?c :concert/city ?city]] :inputs [[:prop :object]]}
+  :program   {:query [:find ?p :in $ ?c :where [?c :concert/program ?p]] :inputs [[:prop :object]]}
+  :ensembles {:query [:find ?e :in $ ?c :where [?c :concert/ensemble ?e]] :inputs [[:prop :object]]}
+  ;; (the composers and the eras are two lists the calendar gives a concert: it does not
+  ;; say which composer is of which era, so they are not joined in one query — that
+  ;; would pair every composer with every era)
+  :composers {:query [:find ?p :in $ ?c :where [?c :concert/composer ?p]] :inputs [[:prop :object]]}
+  :eras      {:query [:find ?era :in $ ?c :where [?c :concert/era ?era]] :inputs [[:prop :object]]}}
+ :layout
+ [:stack
+  [:row {:ratio [2 1]}
+   [:stat {:source :when :label "starts"}]
+   [:stat {:source :admission :label "admission"}]]
+  [:table {:source :where :title "Where" :columns ["venue" "city"]}]
+  [:list {:source :program :title "Program"}]
+  [:row
+   [:list {:source :ensembles :title "Played by"}]
+   [:list {:source :composers :title "Composers"}]
+   [:list {:source :eras :title "Eras"}]]]}

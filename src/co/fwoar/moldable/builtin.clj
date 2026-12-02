@@ -25,6 +25,14 @@
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 
+(defn guide
+  "Where to begin and what one might make, for an application that is nothing yet
+  but the framework: the document `guide` -> {\"guide\" EDN-text}. Not among
+  `documents`: an application with pages of its own has its own way of saying
+  such things."
+  []
+  (if-let [t (text "guide.edn")] {"guide" t} {}))
+
 (defn components "The views the framework comes with -> {tag-name EDN-text}." []
   (into (sorted-map) (for [n ["object-facts" "object-text"]
                            :let [t (text (str "components/" n ".edn"))] :when t]

@@ -125,7 +125,7 @@ try {
       click(row);
       const shown = await until(() => { const i = document.querySelector(".ui-panel .ui-inspecting"); return i && i.textContent.includes("Ada Lovelace"); });
       return [nav, type, location.pathname, new URLSearchParams(location.search).get("object"), !!shown]`),
-    [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false]],
+    [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false], ["Guide", false]],
      "=person", "/ui/browse", "person:1", true]);
   check("views are panels: side by side their bodies begin and end together; a heading says what the view is of, with a ✕ to let go; columns are headed in words",
     await page(`const r = (e) => { const x = e.getBoundingClientRect(); return Math.round(x.top) + ":" + Math.round(x.bottom); };

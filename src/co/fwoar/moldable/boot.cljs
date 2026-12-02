@@ -41,7 +41,8 @@
                                          "Sign in with a capability that allows <code>design</code>: mint a token "
                                          "(<code>clojure -M:run DIR cap mint</code>) and open this address with "
                                          "<code>#cap=&lt;token&gt;</code> after it. What the framework comes with — "
-                                         "Browse, Query, Schema — is in the bar above.</p>"))))))
+                                         "Browse, Query, Schema — is in the bar above, and the "
+                                         "<a href=\"/ui/guide\">Guide</a> says where to begin.</p>"))))))
                     (contains? names home) (client/show home)
                     :else (client/show "")))
                 false)))))

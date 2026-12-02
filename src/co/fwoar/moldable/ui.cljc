@@ -959,7 +959,10 @@
                                                 :when (or (state-ref? i) (and (object-ref? i) (state-ref? (second i))))
                                                 :let [s (slot i) v (state s)]
                                                 :when (some? v)]
-                                            [s v])))
+                                            ;; (an object is called by its title, not its ref)
+                                            [s v (let [e (object db v)]
+                                                   (when (and (integer? e) (not (value? v)))
+                                                     (:title (g/describe db e))))])))
                  (seq waiting) (assoc :waiting waiting))]))))
 
 ;; Capabilities. A component is handed what it may use and nothing else: there
@@ -1086,8 +1089,8 @@
            (str "<header class=\"ui-view-head\">"
                 (when title (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
                 (apply str
-                       (for [[slot v] slots
-                             :let [text (if (value? v) (subs (str v) (count value-mark)) (str v))]]
+                       (for [[slot v title] slots
+                             :let [text (or (not-empty title) (if (value? v) (subs (str v) (count value-mark)) (str v)))]]
                          (str "<span class=\"ui-chip\" data-slot=\"" (esc (name slot)) "\"><span class=\"ui-chip-label\">" (esc (name slot))
                               "</span><span class=\"ui-chip-value\" title=\"" (esc text) "\">" (esc text) "</span>"
                               "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name slot)])

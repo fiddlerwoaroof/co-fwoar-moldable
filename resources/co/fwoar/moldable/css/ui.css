@@ -1497,6 +1497,35 @@ dialog.ui-sheet::backdrop {
   max-height: none;
   min-height: 0;
 }
+/* what an inspector shows is laid out as it would be anywhere — the fill is the screen's,
+   not the object's view's: its rows, cells and views are as tall as what is in them, and
+   it is the inspector's body that scrolls */
+.ui-stack.ui-fill .ui-inspecting .ui-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  overflow: visible;
+  height: auto;
+}
+.ui-stack.ui-fill .ui-inspecting .ui-cell {
+  display: block;
+  overflow: visible;
+}
+.ui-stack.ui-fill .ui-inspecting .ui-cell > *,
+.ui-stack.ui-fill .ui-inspecting .ui-cell > .ui-node > *,
+.ui-stack.ui-fill .ui-inspecting .ui-cell .ui-stack > .ui-view {
+  flex: 0 0 auto;
+  max-height: none;
+}
+.ui-stack.ui-fill .ui-inspecting .ui-cell > .ui-node {
+  display: block;
+}
+.ui-stack.ui-fill .ui-inspecting .ui-stack > .ui-view[data-view] {
+  flex: 0 0 auto;
+}
+.ui-stack.ui-fill .ui-inspecting .ui-view[data-view="table"] > .dl-out,
+.ui-stack.ui-fill .ui-inspecting .ui-view[data-view="list"] > .dl-out {
+  max-height: var(--ui-view-max, 28rem);
+}
 /* (it has no query line under it: its body ends where its neighbours' do) */
 .ui-stack.ui-fill .ui-panel {
   padding-bottom: 1.45rem;

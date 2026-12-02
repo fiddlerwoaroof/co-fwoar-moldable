@@ -75,7 +75,7 @@
                               (str "/ui/query?q=" (java.net.URLEncoder/encode (str "=" src) "UTF-8")))})
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
-                     :builtin (builtin/documents)
+                     :builtin (merge (builtin/documents) (builtin/guide))
                      ;; and the views every object has, which the inspector's panes show
                      :builtin-components (builtin/components)
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))

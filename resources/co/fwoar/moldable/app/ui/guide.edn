@@ -1,0 +1,34 @@
+;; Where to begin, and what one might make: shown at /ui/guide by the framework's own
+;; application (a project's ui/guide.edn takes its place).
+{:ui/title "Guide"
+ :ui/doc   "Where to begin with a new project, and some ideas of what to make."
+ :ui/exemplifies [:markdown]
+ :ui/layout
+ [:stack
+  [:markdown {:text "
+A project is a directory: its screens are in `ui/`, its data in `data/` and `graph/`. Everything on this site is one of those screens, and each can be changed from within — the **✎ design** link beside a screen's title opens it in the designer.
+
+## Five steps to a first screen
+
+1. **Sign in**, if this server checks capabilities (it says so when it starts). Mint a token with `clojure -M:run cap mint` and open this address with `#cap=<token>` after it. Without one you can look at everything and change nothing.
+2. **Bring in some data.** [Import](/ui/import) takes a CSV or JSON file — or another kind, if a plugin reads it — and shows one row per column: tick what to keep, name the attribute, and say whether it is a value or *a link* to a thing of its own (a venue, an author). Several values in one cell? Tick *several*. The form is the schema: nothing has to be declared first.
+3. **Or describe what you will have.** [Schema](/ui/schema) declares a whole kind of object at once: write its attributes a line each (`venue -> venue`, `composer* -> composer`), or paste an example of one. [Facts](/ui/facts) then says things about a single object by hand.
+4. **Look around.** [Browse](/ui/browse) lists the kinds of thing there are; click one for its attributes and its objects, click an object to see it. [Query](/ui/query) answers a Datalog query — and a query that answers your question is most of a screen.
+5. **Make a screen.** [UIs](/ui) lists them; *Design a new UI* opens the designer. A screen is some **sources** (named queries), a **layout** of components that draw them (a table, a list, a number), and — when a click should do something — a **command**. Add a source on the right, click a component on the left, save. Call it `main` and it is what Home shows.
+
+## Ideas
+
+- **A dashboard.** Three numbers across the top (`:stat`), the table they summarise underneath.
+- **Pick one, see its details.** Two tables side by side: a click on a row of the first chooses what the second shows. A click is declared for a *type* of thing — every composer, wherever one appears — not wired to one table.
+- **A card for a kind of thing.** A view that `:presents` a type is shown by the inspector for every object of that type, on every screen. Open an object, press **+ view**.
+- **Follow the links.** The [inspector](/ui/inspect) opens whatever you click in a new column to the right: from a concert to its venue to everything else on there.
+- **Ask for it.** With a model's key in the environment the server was started in, the designer's box takes a request in words — \"a table of venues by number of concerts\" — and proposes the change for you to accept. The model is the one you choose beside the box.
+- **A reader for your own files.** A plugin in `plugins/` can teach Import a new kind of file; the framework's `examples/plugins/ical.clj` reads calendars.
+
+## When something looks wrong
+
+- *A table says \"choose a …\"*: its query waits for a click. Click a row of the table that feeds it.
+- *A view is empty*: open the `datalog` line under it and try the query in [Query](/ui/query).
+- *Save is greyed out*: this session may not design. Sign in (step 1).
+- *You want it back the way it was*: a screen is a file in `ui/`. Delete yours and the framework's own returns.
+"}]]}

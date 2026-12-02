@@ -22,5 +22,6 @@
                     ["Query" "/ui/query" "ui:query"]
                     ["Facts" "/ui/facts" "ui:facts"]
                     ["Schema" "/ui/schema" "ui:schema"]
-                    ["Import" "/ui/import" "ui:import"]]}]]
+                    ["Import" "/ui/import" "ui:import"]
+                    ["Guide" "/ui/guide" "ui:guide"]]}]]
   [:el {:tag "main" :id "article"}]]}

@@ -55,7 +55,7 @@
            " :ui/layout [:stack [:table {:source :facts :title \"Everything said of it\"}]]}\n"))
     (str "{:ui/title " (pr-str name) "\n"
          " :ui/sources {}\n"
-         " :ui/layout [:stack [:text \"A new UI. Add a data source, then place components.\"]]}\n")))
+         " :ui/layout [:stack [:text \"A new screen. Add a source on the right (a query that finds what to show) — or ask for what you want in the box above. Click a component on the left to place it, and Save. The Guide has ideas.\"]]}\n")))
 
 (declare draw! apply!)
 

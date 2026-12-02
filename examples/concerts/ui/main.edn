@@ -1,0 +1,45 @@
+;; The concerts of a calendar feed: who is played, where, and when.
+;; Click a composer or a venue to see its concerts; click a concert to see it.
+{:ui/title "Concerts"
+ :ui/doc   "The concerts of a calendar feed: by composer and by venue. Click a composer or a venue for its concerts, a concert to see it."
+ :ui/state {:composer nil :venue nil :concert nil}
+
+ :ui/sources
+ {:concerts    {:query [:find (count ?c) . :where [?c :concert/start]]}
+  :venue-count {:query [:find (count ?v) . :where [?v :object/type "venue"]]}
+  :composer-count {:query [:find (count ?p) . :where [?p :object/type "composer"]]}
+  ;; who is played most, and where the most concerts are
+  :composers   {:query [:find ?p (count ?c) :where [?c :concert/composer ?p]]}
+  :venues      {:query [:find ?v (count ?c) :where [?c :concert/venue ?v]]}
+  ;; the concerts of the composer chosen, and of the venue chosen, in the order they happen
+  :by-composer {:query [:find ?c ?v ?when :in $ ?p
+                        :where [?c :concert/composer ?p] [?c :concert/venue ?v] [?c :concert/start ?when]]
+                :inputs [[:state :composer]]}
+  :at-venue    {:query [:find ?c ?when :in $ ?v :where [?c :concert/venue ?v] [?c :concert/start ?when]]
+                :inputs [[:state :venue]]}}
+
+ :ui/commands
+ {:show-composer {:doc "Show this composer's concerts" :args [[:composer :composer]] :do [[:set :composer :composer]]}
+  :show-venue    {:doc "Show the concerts at this venue" :args [[:venue :venue]] :do [[:set :venue :venue]]}
+  :show-concert  {:doc "Show this concert" :args [[:concert :concert]] :do [[:set :concert :concert]]}}
+
+ ;; a click is declared by the type of what was clicked, not wired to a table
+ :ui/translators
+ [{:from :composer :gesture :select :command [:show-composer :object]}
+  {:from :venue :gesture :select :command [:show-venue :object]}
+  {:from :concert :gesture :select :command [:show-concert :object]}]
+
+ :ui/layout
+ [:stack
+  [:row
+   [:stat {:source :concerts :label "concerts"}]
+   [:stat {:source :venue-count :label "venues"}]
+   [:stat {:source :composer-count :label "composers"}]]
+  [:stack {:fill true}
+   [:row {:ratio [2 2 4] :grow 2}
+    [:table {:source :composers :title "Composers" :columns ["composer" "concerts"]}]
+    [:table {:source :venues :title "Venues" :columns ["venue" "concerts"]}]
+    [:table {:source :by-composer :title "Concerts" :columns ["concert" "venue" "when"]}]]
+   [:row {:ratio [1 1] :grow 2}
+    [:table {:source :at-venue :title "At the venue" :columns ["concert" "when"]}]
+    [:inspector {:slot :concert :title "The concert" :empty "click a concert to see it here"}]]]]}

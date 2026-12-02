@@ -1,0 +1,53 @@
+{"tables":
+ [{"file":"data/concerts.ics",
+   "entities":
+   [{"ns":"concert",
+     "id":"{UID}",
+     "slug":true,
+     "attrs":
+     {":concert/admission":"X-CONCERT-ADMISSION",
+      ":concert/city":{"ref":"city:{X-CONCERT-CITY}", "slug":true},
+      ":concert/composer":
+      {"ref":"composer:{X-CONCERT-COMPOSER}",
+       "slug":true,
+       "each":"X-CONCERT-COMPOSER"},
+      ":concert/end":{"column":"DTEND", "as":"datetime"},
+      ":concert/ensemble":
+      {"ref":"ensemble:{X-CONCERT-ENSEMBLE}",
+       "slug":true,
+       "each":"X-CONCERT-ENSEMBLE"},
+      ":concert/era":
+      {"ref":"era:{X-CONCERT-ERA}",
+       "slug":true,
+       "each":"X-CONCERT-ERA"},
+      ":concert/location":"LOCATION",
+      ":concert/program":"X-CONCERT-PROGRAM",
+      ":concert/start":{"column":"DTSTART", "as":"datetime"},
+      ":concert/url":"URL",
+      ":concert/venue":
+      {"ref":"venue:{X-CONCERT-VENUE}", "slug":true}},
+     "title":"{SUMMARY}"},
+    {"ns":"city",
+     "id":"{X-CONCERT-CITY}",
+     "slug":true,
+     "title":"{X-CONCERT-CITY}"},
+    {"ns":"composer",
+     "id":"{X-CONCERT-COMPOSER}",
+     "slug":true,
+     "title":"{X-CONCERT-COMPOSER}",
+     "each":"X-CONCERT-COMPOSER"},
+    {"ns":"era",
+     "id":"{X-CONCERT-ERA}",
+     "slug":true,
+     "title":"{X-CONCERT-ERA}",
+     "each":"X-CONCERT-ERA"},
+    {"ns":"venue",
+     "id":"{X-CONCERT-VENUE}",
+     "slug":true,
+     "title":"{X-CONCERT-VENUE}"},
+    {"ns":"ensemble",
+     "id":"{X-CONCERT-ENSEMBLE}",
+     "slug":true,
+     "title":"{X-CONCERT-ENSEMBLE}",
+     "each":"X-CONCERT-ENSEMBLE"}]}]}
+

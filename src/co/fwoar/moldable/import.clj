@@ -220,7 +220,10 @@
                    (if format
                      (.format DateTimeFormatter/ISO_LOCAL_DATE_TIME (LocalDateTime/parse t (DateTimeFormatter/ofPattern format)))
                      (try (.format DateTimeFormatter/ISO_OFFSET_DATE_TIME (OffsetDateTime/parse t))
-                          (catch Exception _ (.format DateTimeFormatter/ISO_LOCAL_DATE_TIME (LocalDateTime/parse t)))))))
+                          (catch Exception _
+                            (try (.format DateTimeFormatter/ISO_LOCAL_DATE_TIME (LocalDateTime/parse t))
+                                 ;; a day with no time (an all-day event among timed ones) is the day
+                                 (catch Exception _ (str (LocalDate/parse t)))))))))
     (catch Exception _ nil)))
 
 (defn- value
@@ -314,7 +317,8 @@
           (all? #"-?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?") "double"
           (all? #"(?i)true|false")                   "bool"
           (all? #"\d{4}-\d{2}-\d{2}")                "date"
-          (all? #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[-+]\d{2}:\d{2})?") "datetime"
+          ;; (days with no time among them — all-day events — are still dates and times)
+          (all? #"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[-+]\d{2}:\d{2})?)?") "datetime"
           :else                                      "string")))
 
 (defn suggest
