@@ -1705,6 +1705,9 @@ dialog.ui-sheet::backdrop {
   font-family: var(--mono);
   font-size: 0.8rem;
 }
+.ui-import-columns input[type="text"].ui-import-of {
+  width: 8rem;
+}
 .ui-import-form > .ui-button {
   justify-self: start;
 }

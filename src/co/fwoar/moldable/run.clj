@@ -7,6 +7,13 @@
   (from libs/moldable; DIR defaults to ., PORT to 8799.) On the loopback
   interface only.
 
+  **A project is given what it takes to run it**, the first time it is served:
+  a deps.edn naming the framework as it is being run (the commit of its
+  repository, or the checkout) with a :run alias — after which the project is
+  served from its own directory by `clojure -M:run`, and what its plugins need
+  (a library a reader uses) is added to that file — and a .gitignore keeping its
+  secret out of a repository. Neither is written over one that is there.
+
   **Access is by capability** (co.fwoar.moldable.cap): a visitor with no token
   may only read (--anonymous says otherwise: a list of operations, or none);
   designing, editing the graph and asking a model need a token that allows them.
@@ -24,6 +31,55 @@
             [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.models :as models]
             [org.httpkit.server :as http]))
+
+(def ^:private repository "https://github.com/fiddlerwoaroof/co-fwoar-moldable")
+
+(defn- coordinate
+  "How the framework being run is named as a dependency: by the commit of its
+  repository where it was fetched from there (a git library's directory is its
+  commit), else by the directory it is being run from; nil when neither can be
+  told (a jar)."
+  []
+  (when-let [url (io/resource "co/fwoar/moldable/run.clj")]
+    (when (= "file" (.getProtocol url))
+      (let [path (.getPath (io/file (.toURI url)))]
+        (if-let [[_ sha] (re-find #"/\.gitlibs/libs/co\.fwoar/moldable/([0-9a-f]{40})/" path)]
+          (str "{:git/url " (pr-str repository) "\n                           :git/sha " (pr-str sha) "}")
+          (when-let [[_ root] (re-matches #"(.*)/src/co/fwoar/moldable/run\.clj" path)]
+            (str "{:local/root " (pr-str root) "}")))))))
+
+(defn init-project!
+  "Give a project directory what it takes to run it, where it has not got it: a
+  deps.edn (the framework, a :run alias, a place for what plugins need) and a
+  .gitignore -> the names of the files written."
+  [^java.io.File root]
+  (let [deps   (io/file root "deps.edn")
+        ignore (io/file root ".gitignore")
+        coord  (coordinate)]
+    (vec
+     (concat
+      (when (and coord (not (.exists deps)))
+        (spit deps
+              (str ";; A project of the moldable UI framework (co.fwoar/moldable).\n"
+                   ";;\n"
+                   ";;   clojure -M:run                 serve it: http://127.0.0.1:8799/\n"
+                   ";;   clojure -M:run 8800            …on another port\n"
+                   ";;   clojure -M:run cap mint        a capability token, to sign in with:\n"
+                   ";;                                  http://127.0.0.1:8799/#cap=<token>\n"
+                   ";;   clojure -M:run --no-auth       …or serve it with capabilities off\n"
+                   ";;\n"
+                   ";; Its UIs are in ui/, its data in data/ and graph/, its plugins in plugins/.\n"
+                   "{:paths []\n"
+                   " :deps {co.fwoar/moldable " coord "\n"
+                   "        ;; what the plugins in plugins/ need is added here. The calendar reader\n"
+                   "        ;; (the framework's examples/plugins/ical.clj) needs:\n"
+                   "        ;; org.mnode.ical4j/ical4j {:mvn/version \"4.5.0\"}\n"
+                   "        }\n"
+                   " :aliases {:run {:main-opts [\"-m\" \"co.fwoar.moldable.run\" \".\"]}}}\n"))
+        ["deps.edn"])
+      (when-not (.exists ignore)
+        (spit ignore "# the root secret of this project's capability tokens: never committed\n.moldable-secret\n.cpcache/\n")
+        [".gitignore"])))))
 
 (defn start!
   "Serve the project in `dir` on `port` -> the function that stops it. opts:
@@ -64,8 +120,13 @@
           (binding [*out* *err*]
             (println (str "unknown operation(s) for --anonymous: " (str/join ", " bad) " (operations: " (str/join ", " app/ops) ")")))
           (System/exit 2))
-        (start! (or dir ".") port {:env env :auth? auth? :anonymous anonymous})
-        (println (str "moldable: " (.getCanonicalPath (io/file (or dir "."))) " at http://127.0.0.1:" port "/"))
+        (let [root  (.getCanonicalFile (io/file (or dir ".")))
+              _     (.mkdirs root)
+              wrote (init-project! root)]
+          (start! root port {:env env :auth? auth? :anonymous anonymous})
+          (println (str "moldable: " (.getPath root) " at http://127.0.0.1:" port "/"))
+          (when (seq wrote)
+            (println (str "wrote " (str/join " and " wrote) (when (some #{"deps.edn"} wrote) ": from now on, in that directory, clojure -M:run")))))
         (println (if auth?
                    (str "capabilities: without a token a visitor may "
                         (if (seq anonymous) (str/join ", " (filter anonymous app/ops)) "do nothing")

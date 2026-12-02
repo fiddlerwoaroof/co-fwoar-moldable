@@ -3,13 +3,15 @@
   directory is a project, and what the client asks of it is answered. (Its own
   test namespace, run by itself: the application sets the framework's host.)"
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.app :as app]
             [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.models :as models]
-            [co.fwoar.moldable.plugin :as plugin]))
+            [co.fwoar.moldable.plugin :as plugin]
+            [co.fwoar.moldable.run :as run]))
 
 (defn- temp-dir []
   (.toFile (java.nio.file.Files/createTempDirectory "moldable" (make-array java.nio.file.attribute.FileAttribute 0))))
@@ -284,3 +286,36 @@
       (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/api/ui" :headers {}}))))
       (is (= 200 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/" :headers {}}))))
       (is (= 200 (:status ((app/handler root {:auth? false}) {:request-method :post :uri "/api/ui-save" :body (json/write-str save)})))))))
+
+(deftest a-project-is-given-what-it-takes-to-run-it
+  (let [root (temp-dir)]
+    (is (= ["deps.edn" ".gitignore"] (run/init-project! root)))
+    (let [deps (edn/read-string (slurp (io/file root "deps.edn")))]
+      (is (= ["-m" "co.fwoar.moldable.run" "."] (get-in deps [:aliases :run :main-opts])) "clojure -M:run, from the project's directory")
+      (is (string? (get-in deps [:deps 'co.fwoar/moldable :local/root])) "the framework as it is being run: here, this checkout"))
+    (is (str/includes? (slurp (io/file root ".gitignore")) ".moldable-secret") "its secret is kept out of a repository")
+    (spit (io/file root "deps.edn") "{:mine true}")
+    (is (= [] (run/init-project! root)) "neither is written over one that is there")
+    (is (= "{:mine true}" (slurp (io/file root "deps.edn"))))))
+
+(deftest one-file-makes-things-that-point-at-each-other
+  ;; a column read as a link makes a thing of each name, and the row points at it —
+  ;; whichever of the two the file comes to first; a column of several makes several
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        post (fn [uri body] (json/read-str (:body (h {:request-method :post :uri uri :body (json/write-str body)}))))
+        q    (fn [query] (get (json/read-str (:body (h {:request-method :get :uri "/api/graph"
+                                                        :query-string (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8"))})))
+                              "result"))]
+    (h {:request-method :post :uri "/api/import-file" :query-string "name=shows.csv"
+        :body "id,name,venue,composers\n1,Late sonatas,Zipper Hall,Beethoven; Saariaho\n2,Quartets,Zipper Hall,Beethoven\n"})
+    (is (= {"file" "shows.csv" "type" "show" "count" 2}
+           (post "/api/import" {"file" "shows.csv"
+                                "form" {"type" "show" "id" "id" "title" "name"
+                                        "use:venue" true "attr:venue" ":show/venue" "as:venue" "ref" "of:venue" "venue"
+                                        "use:composers" true "attr:composers" ":show/composer" "as:composers" "ref" "of:composers" "composer"}})))
+    (is (= #{["Late sonatas" "Zipper Hall"] ["Quartets" "Zipper Hall"]}
+           (set (q "[:find ?n ?v :where [?s :show/venue ?x] [?s :object/title ?n] [?x :object/title ?v]]"))))
+    (is (= [[1]] (q "[:find (count ?v) :where [?v :object/type \"venue\"]]")) "one venue, though two rows name it")
+    (is (= [["ref" false]] (q "[:find ?k ?m :where [?a :attr/ident :show/venue] [?a :attr/kind ?k] [(get-else $ ?a :attr/many false) ?m]]"))
+        "the mapping declared the attribute: nothing was added to the schema by hand")))

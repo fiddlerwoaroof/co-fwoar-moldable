@@ -1,7 +1,8 @@
 ;; (the mapping of rows to entities of what was wiki.graph.records)
 (ns co.fwoar.moldable.import
-  "Importing data: the rows of a table — a CSV file, a JSON array of objects — as
-  entities of the graph, by a *mapping* that says how. No code per kind of data:
+  "Importing data: the rows of a table — a CSV file, a JSON array of objects, or
+  whatever a plugin's reader makes rows of (`reader!`: the events of a calendar
+  file) — as entities of the graph, by a *mapping* that says how. No code per kind of data:
   a new table is a new mapping.
 
       {\"tables\": [
@@ -23,11 +24,21 @@
   producer:stag-s-leap-wine-cellars from every row that names it. `{#}` is the
   row's number, for a table with nothing better to name a row by.
 
+  **Several values in one cell.** A cell may hold a list — the composers of a
+  concert: a property an iCalendar event repeats, or a comma-separated column.
+  `\"each\": \"Column\"` on an attribute's spec makes one value of each (with
+  `\"sep\": \",\"` the cell is split there too), so the attribute has many; on
+  an entity it makes one entity of each:
+
+      {\"ns\": \"composer\", \"each\": \"Composers\", \"id\": \"{Composers}\", \"slug\": true,
+       \"title\": \"{Composers}\"}
+      \":concert/composer\": {\"ref\": \"composer:{Composers}\", \"slug\": true, \"each\": \"Composers\"}
+
   A row may make several entities (a purchase and the wine bought). Tables are
   read in order and an entity met again is added to: a later table's value for an
   attribute replaces an earlier one's, so the most authoritative table goes last.
   A value that is blank, or cannot be read as what `as` says (long, double, bool,
-  date -> ISO), is left out.
+  date -> ISO, datetime -> ISO), is left out.
 
   What an entity is *written as* is the application's (`shape`): the attribute
   that names it, how a namespace and an id make a ref, what every entity of a
@@ -35,9 +46,10 @@
   came from. `suggest` proposes a mapping for a table nobody has mapped yet,
   for a person to correct."
   (:require [clojure.data.json :as json]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [co.fwoar.moldable.plugin :as plugin])
   (:import (java.text Normalizer Normalizer$Form)
-           (java.time LocalDate)
+           (java.time LocalDate LocalDateTime OffsetDateTime)
            (java.time.format DateTimeFormatter)))
 
 ;; ------------------------------------------------------------------ reading
@@ -86,10 +98,31 @@
                           [doc])
     :else             []))
 
+;; A cell that holds several values holds them joined by this (a character no
+;; text has): what a file repeats, or lists, is one cell of its row.
+(def many-sep "The separator of a cell's several values." "\u001f")
+
+(defn reader!
+  "Register a reader for a kind of file, named by its extension (\"ics\"): what a
+  plugin does to add a format (co.fwoar.moldable.plugin). `spec`: {:doc and :read
+  (fn [text]) -> {:columns [name ...] :rows [[[column text] ...] ...]}} — a row
+  its cells in order, a cell of several values holding them joined by `many-sep`."
+  [ext {:keys [read] :as spec}]
+  (when-not (and (string? ext) (re-matches #"[a-z0-9]+" ext)) (throw (ex-info "a reader is for an extension: letters and digits" {})))
+  (when-not (ifn? read) (throw (ex-info (str "the reader for ." ext " has no :read function") {})))
+  (plugin/register! :reader ext spec "reader"))
+
+(defn readers "The readers plugins have registered: extension -> spec." []
+  (into {} (map (juxt :id identity)) (plugin/registered :reader)))
+
+(defn kinds "The kinds of file there are to import: csv, json, and what plugins read." []
+  (into ["csv" "json"] (sort (keys (readers)))))
+
 (defn table
   "A file's text as a table -> {:columns [name ...] :rows [{column text} ...]}:
-  CSV (its first row the columns) or JSON (`kind` \"json\": an array of objects,
-  the columns their keys in the order first met). opts: :blank (values that
+  CSV (its first row the columns), JSON (`kind` \"json\": an array of objects,
+  the columns their keys in the order first met), or what a plugin's reader
+  makes of it (`kind` its extension: `reader!`). opts: :blank (values that
   mean nothing; default [\"\"]) and :replace ({column {value value}}, applied
   first). A blank value is left out of its row; every row has `#`, its number."
   ([text kind] (table text kind nil))
@@ -101,18 +134,29 @@
                               :let [v (get-in replace [col v] v)]
                               :when (and (some? v) (not (blank? (str/trim v))))]
                           [col v])))]
-     (if (= "json" kind)
+     (cond
+       (contains? (readers) kind)
+       (let [{:keys [columns rows]} ((:read ((readers) kind)) text)]
+         {:columns (vec columns)
+          :rows (vec (map-indexed (fn [i pairs] (clean (inc i) pairs)) rows))})
+       (= "json" kind)
        (let [objects (vec (json-objects (json/read-str text)))
              columns (vec (distinct (mapcat keys objects)))]
          {:columns columns
           :rows (vec (map-indexed (fn [i o] (clean (inc i) (for [c columns] [c (cell (get o c))]))) objects))})
+       :else
        (let [[header & rows] (parse-csv text)
              header (mapv #(str/replace % "﻿" "") header)]
          {:columns header
           :rows (vec (map-indexed (fn [i r] (clean (inc i) (map vector header r))) rows))})))))
 
-(defn kind-of "What a file is, by its name: \"json\" or \"csv\"." [file-name]
-  (if (str/ends-with? (str/lower-case (str file-name)) ".json") "json" "csv"))
+(defn kind-of
+  "What a file is, by its name: its extension where there is a reader for it
+  (\"json\", or one a plugin registered), else \"csv\"."
+  [file-name]
+  (let [ext (second (re-matches #"(?s).*\.([A-Za-z0-9]+)" (str file-name)))
+        ext (some-> ext str/lower-case)]
+    (if (or (= "json" ext) (contains? (readers) ext)) ext "csv")))
 
 ;; ------------------------------------------------------------------ mapping
 
@@ -126,13 +170,27 @@
       (str/replace #"[^a-z0-9]+" "-")
       (str/replace #"^-+|-+$" "")))
 
+(defn- one
+  "A cell as one value: where it holds several, they are read as a list in words."
+  [v]
+  (when v (str/replace v many-sep ", ")))
+
+(defn- parts
+  "The values a cell holds: those a file repeated or listed, each split at `sep` too."
+  [row col sep]
+  (when-let [v (get row col)]
+    (->> (str/split v (re-pattern (str many-sep (when (seq (str sep)) (str "|" (java.util.regex.Pattern/quote (str sep)))))))
+         (map str/trim)
+         (remove str/blank?)
+         distinct)))
+
 (defn- fill
   "A template with {Column} places filled from a row -> text, or nil when a
   column it names has nothing."
   [template row]
   (let [missing (volatile! false)
         out (str/replace template #"\{([^}]+)\}"
-                         (fn [[_ col]] (or (get row col) (do (vreset! missing true) ""))))]
+                         (fn [[_ col]] (or (one (get row col)) (do (vreset! missing true) ""))))]
     (when-not @missing (str/trim (str/replace out #"\s+" " ")))))
 
 (defn- fill-ref
@@ -155,7 +213,14 @@
       "double" (let [d (Double/parseDouble (str/trim v))]
                  (when-not (or (Double/isNaN d) (Double/isInfinite d)) d))
       "bool"   (case (str/lower-case (str/trim v)) ("true" "yes" "1") true ("false" "no" "0") false nil)
-      "date"   (str (LocalDate/parse (str/trim v) (DateTimeFormatter/ofPattern (or format "yyyy-MM-dd")))))
+      "date"   (str (LocalDate/parse (str/trim v) (DateTimeFormatter/ofPattern (or format "yyyy-MM-dd"))))
+      ;; a date and time, kept as ISO text: with an offset (or Z) if it has one, local if not
+      "datetime" (let [t (str/trim v)]
+                   ;; (always with its seconds, so that the text sorts as the times do)
+                   (if format
+                     (.format DateTimeFormatter/ISO_LOCAL_DATE_TIME (LocalDateTime/parse t (DateTimeFormatter/ofPattern format)))
+                     (try (.format DateTimeFormatter/ISO_OFFSET_DATE_TIME (OffsetDateTime/parse t))
+                          (catch Exception _ (.format DateTimeFormatter/ISO_LOCAL_DATE_TIME (LocalDateTime/parse t)))))))
     (catch Exception _ nil)))
 
 (defn- value
@@ -163,10 +228,15 @@
   column), a template, or a reference to another entity (a lookup by `ident`)."
   [spec row ident]
   (cond
-    (string? spec)        (get row spec)
+    (string? spec)        (one (get row spec))
+    ;; one value of each the cell holds: the attribute has many
+    (get spec "each")     (let [col (get spec "each")
+                                vs  (vec (keep #(value (dissoc spec "each" "sep") (assoc row col %) ident)
+                                               (parts row col (get spec "sep"))))]
+                            (when (seq vs) vs))
     (get spec "ref")      (when-let [ref (fill-ref (get spec "ref") row (get spec "slug"))] [ident ref])
     (get spec "template") (fill (get spec "template") row)
-    (get spec "column")   (when-let [v (get row (get spec "column"))] (convert spec v))))
+    (get spec "column")   (when-let [v (one (get row (get spec "column")))] (convert spec v))))
 
 (defn entities
   "The entities of tables that have been read -> [entity ...], JSON-shaped
@@ -197,7 +267,9 @@
                                   kvs))))]
     (doseq [{:keys [rows] src :from mapped :entities} tables
             row rows
-            {:strs [ns id attrs] title-template "title" slug? "slug"} mapped
+            {:strs [ns id attrs each sep] title-template "title" slug? "slug"} mapped
+            ;; an entity of each value a cell holds (a composer of each a concert names)
+            row (if each (map #(assoc row each %) (parts row each sep)) [row])
             :let [row-id (when-let [v (fill id row)] (if slug? (slug v) v))]
             :when (seq row-id)]
       (put! (ref ns row-id)
@@ -219,62 +291,106 @@
               [a spec] (get e "attrs")]
           [a (if (and (map? spec) (get spec "ref")) "ref" "value")])))
 
+(defn many
+  "The attributes a mapping gives several values to (those read with `each`) -> #{\":attr\"}."
+  [mapping]
+  (into (sorted-set)
+        (for [t (get mapping "tables")
+              e (get t "entities")
+              [a spec] (get e "attrs")
+              :when (and (map? spec) (get spec "each"))]
+          a)))
+
 ;; --------------------------------------------------------------- suggesting
 
 (defn- kind-of-values
-  "What a column's values all read as: \"long\", \"double\", \"bool\", \"date\" (ISO), else \"string\"."
+  "What a column's values all read as: \"long\", \"double\", \"bool\", \"date\" (ISO),
+  \"datetime\" (ISO), else \"string\"."
   [vals]
-  (let [all? (fn [re] (every? #(re-matches re (str/trim %)) vals))]
+  (let [vals (mapcat #(str/split % (re-pattern many-sep)) vals)
+        all? (fn [re] (every? #(re-matches re (str/trim %)) vals))]
     (cond (empty? vals)                              "string"
           (all? #"-?\d{1,18}")                       "long"
           (all? #"-?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?") "double"
           (all? #"(?i)true|false")                   "bool"
           (all? #"\d{4}-\d{2}-\d{2}")                "date"
+          (all? #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[-+]\d{2}:\d{2})?") "datetime"
           :else                                      "string")))
 
 (defn suggest
   "A mapping to start from, for a table (`table`'s) read from `file` -> {\"type\"
   \"id\" (the column that names a row; \"#\", its number, where none does) \"title\"
-  (a column, or \"\") \"columns\" [{\"column\" \"attr\" \"as\" \"use\"} ...]}: the type
-  from the file's name, the id a column whose values are all there and all
-  different (one called id first), the title a column called name, title or
-  label, each attribute :<type>/<column>, read as what its values all are."
+  (a column, or \"\") \"columns\" [{\"column\" \"attr\" \"as\" \"of\" \"many\" \"use\"} ...]}:
+  the type from the file's name, the id a column whose values are all there and
+  all different (one called id or uid first), the title a column called name,
+  title, label or summary, each attribute :<type>/<column>, read as what its
+  values all are. A column some row has several values in is `many`, and — a
+  list of names being a list of things — read as a reference (`as` \"ref\") to
+  objects of a type of its own (`of`, from the column's name). An extension
+  column (X-CONCERT-VENUE) is named without what all of them begin with (venue).
+  What says only how a calendar file was made (DTSTAMP, SEQUENCE, TRANSP) is
+  not kept unless asked for."
   [{:keys [columns rows]} file]
   (let [base   (-> (str file) (str/replace #"^.*/" "") (str/replace #"\.[A-Za-z0-9]+$" ""))
         type   (let [s (slug base)] (if (seq s) s "thing"))
         values (fn [c] (keep #(get % c) rows))
         key?   (fn [c] (let [vs (values c)] (and (seq vs) (= (count vs) (count rows)) (apply distinct? vs))))
         named  (fn [names] (first (filter #(contains? names (slug %)) columns)))
-        id     (or (when-let [c (named #{"id"})] (when (key? c) c))
+        id     (or (when-let [c (named #{"id" "uid"})] (when (key? c) c))
                    (first (filter #(and (str/ends-with? (slug %) "id") (key? %)) columns))
                    (first (filter key? columns))
                    "#")
-        title  (or (named #{"name" "title" "label"}) "")]
+        title  (or (named #{"name" "title" "label" "summary"}) "")
+        ;; what the extension columns (x-…) all begin with, after the x-: left out of their names
+        exts   (for [c columns :let [s (slug c)] :when (str/starts-with? s "x-")] (str/split (subs s 2) #"-"))
+        common (if (< (count exts) 2)
+                 0
+                 (count (take-while true? (apply map (fn [& segs] (apply = segs)) (map butlast exts)))))
+        short  (fn [c]
+                 (let [s (slug c)]
+                   (cond (str/starts-with? s "x-") (str/join "-" (drop common (str/split (subs s 2) #"-")))
+                         :else s)))
+        made?  #{"dtstamp" "sequence" "transp" "created" "last-modified"}]
     {"type"    type
      "id"      id
      "title"   title
      "columns" (vec (for [c columns
-                          :let [s (slug c)]]
+                          :let [s     (let [s (short c)] (if (seq s) s "value"))
+                                many? (boolean (some #(str/includes? % many-sep) (values c)))
+                                as    (kind-of-values (values c))]]
                       {"column" c
-                       "attr"   (str ":" type "/" (if (seq s) s "value"))
-                       "as"     (kind-of-values (values c))
-                       "use"    (not (#{id} c))}))}))
+                       "attr"   (str ":" type "/" s)
+                       "as"     (if (and many? (= "string" as)) "ref" as)
+                       "of"     (last (str/split s #"[-.]"))
+                       "many"   many?
+                       "use"    (not (or (#{id} c) (made? (slug c))))}))}))
 
 (defn mapping-of
   "What a person settled on (the shape `suggest` gives, corrected) as a mapping
-  of `file`: one kind of entity, its id the chosen column's value, slugged."
+  of `file`: one kind of entity, its id the chosen column's value, slugged — and,
+  for each column read as a reference (`as` \"ref\"), the kind of entity it
+  names (`of`), one made of each name met, called by it. A column marked `many`
+  gives its attribute a value of each the cell holds."
   [file {:strs [type id title columns]}]
-  {"tables"
-   [{"file" file
-     "entities"
-     [(cond-> {"ns"    (let [s (slug type)] (if (seq s) s "thing"))
-               "id"    (str "{" (if (seq (str id)) id "#") "}")
-               "slug"  true
-               "attrs" (into (sorted-map)
-                             (for [{:strs [column attr as use]} columns
-                                   :when (and use (seq (str attr)))
-                                   :let [attr (if (str/starts-with? attr ":") attr (str ":" attr))]]
-                               [attr (if (or (nil? as) (= "string" as))
-                                       column
-                                       {"column" column "as" as})]))}
-        (seq (str title)) (assoc "title" (str "{" title "}")))]}]})
+  (let [kept   (for [{:strs [attr use] :as c} columns
+                     :when (and use (seq (str attr)))]
+                 (assoc c "attr" (if (str/starts-with? attr ":") attr (str ":" attr))))
+        target (fn [{:strs [column of]}] (let [s (slug (if (seq (str of)) of column))] (if (seq s) s "thing")))
+        each   (fn [{:strs [column many]} spec] (cond-> spec many (assoc "each" column)))]
+    {"tables"
+     [{"file" file
+       "entities"
+       (into
+        [(cond-> {"ns"    (let [s (slug type)] (if (seq s) s "thing"))
+                  "id"    (str "{" (if (seq (str id)) id "#") "}")
+                  "slug"  true
+                  "attrs" (into (sorted-map)
+                                (for [{:strs [column attr as many] :as c} kept]
+                                  [attr (cond
+                                          (= "ref" as) (each c {"ref" (str (target c) ":{" column "}") "slug" true})
+                                          (and (not many) (or (nil? as) (= "string" as))) column
+                                          :else (each c (cond-> {"column" column} (and as (not= "string" as)) (assoc "as" as))))]))}
+           (seq (str title)) (assoc "title" (str "{" title "}")))]
+        ;; what the references name: an object of each, called by the name
+        (for [{:strs [column as] :as c} kept :when (= "ref" as)]
+          (each c {"ns" (target c) "id" (str "{" column "}") "slug" true "title" (str "{" column "}")})))}]}))

@@ -100,11 +100,13 @@
    :title  ":object/title"})
 
 (defn- data-file
-  "The file kept under data/ by that name, or nil: a plain name ending .csv or
-  .json, so a name from a request addresses nothing else."
+  "The file kept under data/ by that name, or nil: a plain name ending in a kind
+  there is a reader for (.csv, .json, what a plugin reads), so a name from a
+  request addresses nothing else."
   ^File [^File root name]
-  (when (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*\.(?i:csv|json)" (str name))
-    (io/file root "data" (str name))))
+  (when-let [[_ ext] (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*\.([A-Za-z0-9]+)" (str name))]
+    (when (some #{(str/lower-case ext)} (import/kinds))
+      (io/file root "data" (str name)))))
 
 (defn- mappings
   "The mappings under graph/imports/, in name order -> [mapping ...]."
@@ -114,7 +116,7 @@
 
 (defn- imported
   "What the mappings make of the files -> {:entities [...] :attributes {\":attr\"
-  kind} :types #{name}}."
+  kind} :many #{\":attr\"} :types #{name}}."
   [^File root]
   (let [ms (mappings root)]
     {:entities   (import/entities
@@ -126,6 +128,8 @@
                      :entities (get t "entities")})
                   shape)
      :attributes (apply merge (sorted-map) (map import/attributes ms))
+     ;; those a mapping gives several values to
+     :many       (into (sorted-set) (mapcat import/many ms))
      :types      (into (sorted-set) (for [m ms, t (get m "tables"), e (get t "entities")] (get e "ns")))}))
 
 (defn preview
@@ -139,13 +143,16 @@
          "count"   (count rows)
          "columns" columns
          ;; for each column, the first value a row has for it
-         "sample"  (into {} (for [c columns :let [v (some #(get % c) rows)] :when v]
+         "sample"  (into {} (for [c columns :let [v (some #(get % c) rows)] :when v
+                                  ;; (a cell of several values, shown as a list)
+                                  :let [v (str/replace v import/many-sep " · ")]]
                               [c (if (> (count v) 60) (str (subs v 0 60) "…") v)]))
          "suggest" (import/suggest t name)}))))
 
 (defn- settled
   "A form's fields ({\"type\" \"id\" \"title\" \"use:<column>\" \"attr:<column>\"
-  \"as:<column>\"}) as what `import/mapping-of` takes, the columns in the file's order."
+  \"as:<column>\" \"of:<column>\" \"many:<column>\"}) as what `import/mapping-of`
+  takes, the columns in the file's order."
   [columns form]
   {"type"    (get form "type")
    "id"      (get form "id")
@@ -154,6 +161,8 @@
                     {"column" c
                      "attr"   (get form (str "attr:" c))
                      "as"     (get form (str "as:" c))
+                     "of"     (get form (str "of:" c))
+                     "many"   (true? (get form (str "many:" c)))
                      "use"    (true? (get form (str "use:" c)))}))})
 
 (declare snapshot)
@@ -162,7 +171,7 @@
   "Write the mapping a person settled on for a file kept under data/, and say
   what the graph now has of it -> {\"file\" \"type\" \"count\"}."
   [^File root name form]
-  (let [f (or (data-file root name) (throw (ex-info "a file to import is a .csv or .json" {:status 400})))]
+  (let [f (or (data-file root name) (throw (ex-info (str "a file to import is one of: " (str/join ", " (map #(str "." %) (import/kinds)))) {:status 400})))]
     (when-not (.isFile f) (throw (ex-info (str "there is no data/" name) {:status 404})))
     (let [t       (import/table (slurp f :encoding "UTF-8") (import/kind-of name))
           mapping (import/mapping-of (str "data/" name) (settled (:columns t) form))
@@ -329,7 +338,7 @@
                            [(.getPath f) (.lastModified f) (.length f)]))]
     (if (= stamp (first @built))
       (second @built)
-      (let [{:keys [entities attributes types]} (imported root)
+      (let [{:keys [entities attributes many types]} (imported root)
             ;; the moldable UI itself, as objects: each a part of it, of the type its kind is
             parts  (meta/transaction (fn [ident kind title] [[":object/id" ident] [":object/type" kind] [":object/title" title]]))
             schema (into (merge (json/read-str (if (.isFile schema-file) (slurp schema-file) (resource-text "app/schema.json")))
@@ -337,13 +346,18 @@
                          ;; what the mappings assert is in the schema with them
                          (for [[a kind] attributes]
                            [a (cond-> {":graph/layer" "base" ":graph/doc" "imported"}
-                                (= "ref" kind) (assoc ":db/valueType" ":db.type/ref"))]))
+                                (= "ref" kind) (assoc ":db/valueType" ":db.type/ref")
+                                (contains? many a) (assoc ":db/cardinality" ":db.cardinality/many"))]))
             {:keys [db warnings]}
             (g/build-db {:schema   schema
                          :base     (cond-> (conj (mapv #(json/read-str (slurp %)) base)
                                                  (into (vec (for [k meta/kinds] {":type/name" k})) parts))
-                                     ;; the imported rows: their types, then the objects
-                                     (seq entities) (conj (into (vec (for [t types] {":type/name" t})) entities)))
+                                     ;; the imported rows: their types and every object by name
+                                     ;; first — one may point at another the same file makes,
+                                     ;; whichever comes first — then the objects in full
+                                     (seq entities) (conj (into (vec (for [t types] {":type/name" t}))
+                                                                (for [e entities] (select-keys e [":object/id"])))
+                                                          (vec entities)))
                          :authored (for [^File f authored]
                                      {:file (str "graph/authored/" (.getName f)) :data (json/read-str (slurp f))})})
             snap {:db db :schema schema :built (str (count stamp) " file(s)") :warnings warnings}]
@@ -606,7 +620,7 @@
             "/api/import-file"
             (let [name (get q "name")
                   f    (or (data-file root name)
-                           (throw (ex-info "a file to import is a .csv or .json, plainly named" {:status 400})))]
+                           (throw (ex-info (str "a file to import is plainly named and one of: " (str/join ", " (map #(str "." %) (import/kinds)))) {:status 400})))]
               (.mkdirs (.getParentFile f))
               (with-open [out (io/output-stream f)]
                 (if (string? body) (.write out (.getBytes ^String body "UTF-8")) (io/copy body out)))

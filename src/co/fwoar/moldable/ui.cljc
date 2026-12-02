@@ -1643,7 +1643,7 @@
 
 (register! :import
   {:kind :control
-   :doc "import data: takes a CSV or JSON file and, for the file its slot holds, shows the mapping of its columns to attributes, to correct and import"
+   :doc "import data: takes a file — CSV, JSON, or a kind a plugin reads — and, for the file its slot holds, shows the mapping of its columns to attributes — a value, or a link to a thing of a type of its own; one or several — to correct and import. The mapping is the schema: what it names is declared with it"
    :props {:slot {:type :slot :required true :doc "the slot that holds the file being mapped (its name, as it was kept)"}}
    :needs #{:import}
    :render (fn [{:keys [import]} {:keys [slot]} _]
@@ -1658,8 +1658,8 @@
                (if unsupported?
                  "<p class=\"g-empty\">data is not imported this way here</p>"
                (str "<div class=\"ui-import ui-part\">"
-                    "<label class=\"ui-import-file\"><span>" (if found "Another file…" "Choose a CSV or JSON file…") "</span>"
-                    "<input type=\"file\" accept=\".csv,.json,text/csv,application/json\" data-file-command=\""
+                    "<label class=\"ui-import-file\"><span>" (if found "Another file…" "Choose a file: CSV, JSON, or a kind a plugin reads…") "</span>"
+                    "<input type=\"file\" data-file-command=\""
                     (attr-json ["set-slot" slot-name]) "\"></label>"
                     (cond
                       found
@@ -1675,16 +1675,20 @@
                            (option "" "(nothing)" (get suggest "title"))
                            (apply str (for [c columns] (option c c (get suggest "title"))))
                            "</select></label>"
-                           "<table class=\"ui-import-columns\"><thead><tr><th>keep</th><th>column</th><th>for example</th><th>attribute</th><th>read as</th></tr></thead><tbody>"
+                           "<table class=\"ui-import-columns\"><thead><tr><th>keep</th><th>column</th><th>for example</th><th>attribute</th><th>read as</th><th>a link to a</th><th>several</th></tr></thead><tbody>"
                            (apply str
-                                  (for [{:strs [column attr as use]} (get suggest "columns")]
+                                  (for [{:strs [column attr as use of many]} (get suggest "columns")]
                                     (str "<tr><td><input type=\"checkbox\" data-field=\"use:" (esc column) "\"" (when use " checked") "></td>"
                                          "<td>" (esc column) "</td>"
                                          "<td class=\"mono\">" (esc (get sample column "")) "</td>"
                                          "<td><input type=\"text\" data-field=\"attr:" (esc column) "\" value=\"" (esc attr) "\" spellcheck=\"false\" autocomplete=\"off\"></td>"
                                          "<td><select data-field=\"as:" (esc column) "\">"
-                                         (apply str (for [k ["string" "long" "double" "bool" "date"]] (option k k as)))
-                                         "</select></td></tr>")))
+                                         (apply str (for [k ["string" "long" "double" "bool" "date" "datetime"]] (option k k as)))
+                                         ;; not a value but a thing: an object of the type beside it, named by the cell
+                                         (option "ref" "a link" as)
+                                         "</select></td>"
+                                         "<td><input type=\"text\" class=\"ui-import-of\" data-field=\"of:" (esc column) "\" value=\"" (esc (or of "")) "\" spellcheck=\"false\" autocomplete=\"off\" title=\"the type of thing a link names (used when it is read as a link)\"></td>"
+                                         "<td><input type=\"checkbox\" data-field=\"many:" (esc column) "\"" (when many " checked") " title=\"the cell holds several values\"></td></tr>")))
                            "</tbody></table>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["import-data" file]) "\">Import</button>"
                            "</div>")

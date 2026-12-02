@@ -6,6 +6,6 @@
  :ui/exemplifies [:import]
  :ui/state {:file nil :imported nil}
  :ui/layout [:stack
-             [:text "A CSV or JSON file is kept as it is, and its rows become objects of the graph by a mapping you correct here. To bring the data up to date, put a newer file in its place: the graph is rebuilt from it."]
+             [:text "A file — CSV, JSON, or a kind a plugin reads — is kept as it is, and its rows become objects of the graph by a mapping you correct here. The mapping is the schema: each attribute it names is declared with it, a value or a link to a thing of a type of its own, one or several. To bring the data up to date, put a newer file in its place: the graph is rebuilt from it."]
              [:import {:slot :file}]
              [:value {:slot :imported :label "imported" :empty "nothing yet"}]]}

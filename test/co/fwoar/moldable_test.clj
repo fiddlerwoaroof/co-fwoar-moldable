@@ -150,6 +150,67 @@
                             {"column" "Maker" "attr" "wine/maker" "as" "string" "use" true}
                             {"column" "Year" "attr" ":wine/year" "as" "long" "use" true}]})))))))
 
+(deftest a-plugin-reads-another-kind-of-file-and-a-cell-may-hold-several-values
+  ;; a format is a reader a plugin registers; what a file repeats or lists is one cell of
+  ;; several values, which a mapping makes several values, or several things, of
+  (let [imp   (fn [sym] @(requiring-resolve (symbol "co.fwoar.moldable.import" (name sym))))
+        sep   (imp 'many-sep)
+        shape {:ident ":object/id" :always (fn [ns] [[":object/type" ns]]) :title ":object/title"}]
+    (try
+      (is (= ["csv" "json"] ((imp 'kinds))))
+      (is (= "csv" ((imp 'kind-of) "concerts.cal")) "an extension nothing reads is read as CSV")
+      (binding [plugin/*plugin* "cal"]
+        ((imp 'reader!) "cal" {:doc "a test calendar"
+                               :read (fn [text]
+                                       {:columns ["UID" "SUMMARY" "DTSTART" "X-SHOW-COMPOSER" "X-SHOW-VENUE" "DTSTAMP"]
+                                        :rows (for [line (str/split-lines text)
+                                                    :let [[uid summary start composers venue] (str/split line #"\|")]]
+                                                [["UID" uid] ["SUMMARY" summary] ["DTSTART" start]
+                                                 ["X-SHOW-COMPOSER" (str/replace composers ";" sep)] ["X-SHOW-VENUE" venue]
+                                                 ["DTSTAMP" "2026-11-05T16:04:24Z"]])})}))
+      (is (= ["cal" "csv" "json"] (sort ((imp 'kinds)))))
+      (is (= "cal" ((imp 'kind-of) "Concerts.CAL")))
+      (let [t ((imp 'table) "a1|Late sonatas|2027-02-17T19:00:00|Beethoven;Saariaho|Zipper Hall\nb2|Quartets|2027-03-01T20:00:00|Beethoven|Zipper Hall" "cal")
+            s ((imp 'suggest) t "data/shows.cal")]
+        (is (= 2 (count (:rows t))))
+        (is (= ["shows" "UID" "SUMMARY"] (mapv s ["type" "id" "title"])) "a calendar's uid names a row, its summary is what it is called")
+        (is (= [[":shows/uid" "string" false false] [":shows/summary" "string" false true] [":shows/dtstart" "datetime" false true]
+                [":shows/composer" "ref" true true] [":shows/venue" "string" false true] [":shows/dtstamp" "datetime" false false]]
+               (mapv (juxt #(get % "attr") #(get % "as") #(get % "many") #(get % "use")) (get s "columns")))
+            "extension columns lose what they all begin with; a list of names is several links; what says how the file was made is not kept")
+        (is (= "composer" (get-in s ["columns" 3 "of"])))
+        (let [m ((imp 'mapping-of) "data/shows.cal"
+                 {"type" "show" "id" "UID" "title" "SUMMARY"
+                  "columns" [{"column" "DTSTART" "attr" ":show/start" "as" "datetime" "use" true}
+                             {"column" "X-SHOW-COMPOSER" "attr" ":show/composer" "as" "ref" "of" "composer" "many" true "use" true}
+                             {"column" "X-SHOW-VENUE" "attr" ":show/venue" "as" "ref" "of" "venue" "use" true}
+                             {"column" "DTSTAMP" "attr" ":show/stamp" "as" "datetime" "use" false}]})
+              es ((imp 'entities) [{:rows (:rows t) :entities (get-in m ["tables" 0 "entities"])}] shape)
+              by (into {} (map (juxt #(get % ":object/id") identity)) es)]
+          (is (= {":show/composer" "ref" ":show/start" "value" ":show/venue" "ref"} ((imp 'attributes) m)) "the mapping is the schema")
+          (is (= #{":show/composer"} ((imp 'many) m)) "and says which attributes have several values")
+          (is (= ["show" "composer" "venue"] (mapv #(get % "ns") (get-in m ["tables" 0 "entities"]))) "a link's target is a kind of thing of its own")
+          (is (= #{"show:a1" "show:b2" "composer:beethoven" "composer:saariaho" "venue:zipper-hall"} (set (keys by))) "one thing of each name, however often it is met")
+          (is (= [[":object/id" "composer:beethoven"] [":object/id" "composer:saariaho"]] (get-in by ["show:a1" ":show/composer"])))
+          (is (= [[":object/id" "composer:beethoven"]] (get-in by ["show:b2" ":show/composer"])))
+          (is (= [":object/id" "venue:zipper-hall"] (get-in by ["show:a1" ":show/venue"])))
+          (is (= "2027-02-17T19:00:00" (get-in by ["show:a1" ":show/start"])) "a date and time is ISO text, seconds and all")
+          (is (= "Saariaho" (get-in by ["composer:saariaho" ":object/title"])))))
+      (testing "a comma-separated column is several values with a separator said; a cell of several read as one is a list in words"
+        (let [t  ((imp 'table) "id,tags,when\n1,\"red, dry\",2027-02-17T19:00\n" "csv")
+              es ((imp 'entities) [{:rows (:rows t)
+                                    :entities [{"ns" "wine" "id" "{id}"
+                                                "attrs" {":wine/tag" {"column" "tags" "each" "tags" "sep" ","}
+                                                         ":wine/tags" "tags"
+                                                         ":wine/at" {"column" "when" "as" "datetime"}
+                                                         ":wine/bad" {"column" "tags" "as" "datetime"}}}]}]
+                                  shape)]
+          (is (= ["red" "dry"] (get (first es) ":wine/tag")))
+          (is (= "red, dry" (get (first es) ":wine/tags")))
+          (is (= "2027-02-17T19:00:00" (get (first es) ":wine/at")))
+          (is (not (contains? (first es) ":wine/bad")))))
+      (finally (plugin/forget! "cal")))))
+
 (deftest providers-are-activated-by-the-environment
   ;; the framework's own providers are plugins on its classpath; which are loaded is
   ;; decided by an environment passed in (an entry point's), never read here
