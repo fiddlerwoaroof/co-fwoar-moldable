@@ -116,6 +116,24 @@ try {
     [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false]],
      "=person", "/ui/inspect?path=person%3A1", "Ada Lovelace"]);
 
+  check("the inspector is the one of many columns: an object's views in a pane, a fact asserted in it, and an object clicked there opened in the next pane",
+    await page(`const pane = () => [...document.querySelectorAll(".ui-columns .ui-pane")];
+      const tabs = [...pane()[0].querySelectorAll('[role="tab"]')].map((t) => t.textContent);
+      const form = pane()[0].querySelector(".ui-facts .ui-form");
+      form.querySelector('[data-field="attr"]').value = ":object/links";
+      form.querySelector('[data-field="value"]').value = "person:2";
+      click(form.querySelector("[data-form-command]"));
+      const link = await until(() => [...pane()[0].querySelectorAll('.ui-view a[data-pobj="person:2"]')][0]);
+      click(link);
+      await until(() => pane().length === 2);
+      const second = await until(() => [...pane()[1].querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/name"));
+      const back = await until(() => [...pane()[1].querySelectorAll('.ui-view a[data-pobj="person:1"]')][0]);
+      const path = new URLSearchParams(location.search).get("path");
+      click(pane()[1].querySelector(".ui-pane-close"));
+      await until(() => pane().length === 1);
+      return [tabs, pane().length, path, second && second.children[1].textContent, !!back, new URLSearchParams(location.search).get("path")]`),
+    [["Facts"], 1, "person:1|person:2", "Grace Hopper", true, "person:1"]);
+
   await goto("/ui/query");
   check("a query is written and run in the page, and is in the address",
     await page(`const box = await until(() => document.querySelector(".ui-query textarea"));

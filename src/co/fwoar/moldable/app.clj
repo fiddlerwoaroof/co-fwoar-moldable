@@ -75,6 +75,9 @@
                                "import" (resource-text "app/ui/import.edn")
                                "schema" (resource-text "app/ui/schema.edn")
                                "facts"  (resource-text "app/ui/facts.edn")}
+                     ;; and the views every object has, which the inspector's panes show
+                     :builtin-components {"object-facts" (resource-text "app/ui/components/object-facts.edn")
+                                          "object-text"  (resource-text "app/ui/components/object-text.edn")}
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
 
 ;; ------------------------------------------------------------------ the graph

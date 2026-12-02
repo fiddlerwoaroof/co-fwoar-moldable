@@ -1,0 +1,9 @@
+;; An object's text, where it has one: drawn as Markdown. It says when it applies with a
+;; query, since having text is not a matter of type.
+{:doc      "an object's text, drawn as Markdown"
+ :presents :entity
+ :when     [:find ?t . :in $ ?e :where [?e :object/text ?t]]
+ :title    "Text"
+ :order    10
+ :props    {:object {:type :object :required true :doc "the object"}}
+ :layout   [:markdown {:object [:prop :object]}]}

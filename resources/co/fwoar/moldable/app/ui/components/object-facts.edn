@@ -1,0 +1,21 @@
+;; The view every object has: what the graph says of it — to add to and take from — what it
+;; points at and what points at it. Which attributes hold an object is asked of the graph
+;; (the schema's attributes are entities), so a new attribute shows up without this changing.
+{:doc      "every fact about an object, to assert and retract; what it points at, what points at it"
+ :presents :entity
+ :title    "Facts"
+ :order    90
+ :props    {:object {:type :object :required true :doc "the object"}}
+ :sources  {:out {:query  [:find ?rel ?x
+                           :in $ ?e
+                           :where [?e ?rel ?x] [?s :attr/ident ?rel] [?s :attr/kind "ref"]]
+                  :inputs [[:prop :object]]}
+            :in  {:query  [:find ?x ?rel
+                           :in $ ?e
+                           :where [?x ?rel ?e] [?s :attr/ident ?rel] [?s :attr/kind "ref"]]
+                  :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:facts {:object [:prop :object]}]
+            [:row
+             [:table {:source :out :title "Points at"}]
+             [:table {:source :in :title "Pointed at by"}]]]}

@@ -21,13 +21,15 @@
   config
   (atom {:dir (fn [] (io/file "ui"))
          :builtin {}
+         :builtin-components {}
          :declare-hint "declare it among the graph's types"}))
 
 (defn configure!
   "Say where the UIs are kept: `:dir` (fn []) -> the directory (asked each time,
   so it may follow a binding); `:builtin`, documents the application comes with
   ({name EDN-text}: shown and listed where the directory has none of that
-  name, and saved there once edited); and `:declare-hint`, how to declare a type a
+  name, and saved there once edited); `:builtin-components`, composite
+  components it comes with likewise ({tag-name EDN-text}); and `:declare-hint`, how to declare a type a
   document names that the graph does not have."
   [m]
   (swap! config merge m)
@@ -62,15 +64,23 @@
                    :when (and n (.isFile f) (re-matches name-re n))]
                [n f]))))
 
-(defn library
-  "The composite components in ui/components/ -> {:components {tag definition}
-  :problems [...]}; a file that cannot be read or is malformed is a problem, and
-  is left out."
+(defn- component-texts
+  "The composite components as written -> {tag-name EDN-text}: the directory's,
+  and the application's own where the directory has none by that name."
   []
-  (reduce (fn [acc [n ^File f]]
+  (into (sorted-map)
+        (concat (:builtin-components @config)
+                (for [[n ^File f] (edn-files "components")] [n (slurp f)]))))
+
+(defn library
+  "The composite components — those in ui/components/, and the application's own
+  -> {:components {tag definition} :problems [...]}; one that cannot be read or
+  is malformed is a problem, and is left out."
+  []
+  (reduce (fn [acc [n text]]
             (let [tag  (keyword n)
                   path [:ui/components tag]
-                  d    (try (ui/parse (slurp f)) (catch Exception e e))
+                  d    (try (ui/parse text) (catch Exception e e))
                   bad  (if (instance? Exception d)
                          [{:path path :message (ex-message d)}]
                          (seq (ui/check-composite path tag d)))]
@@ -78,13 +88,13 @@
                 (update acc :problems into bad)
                 (assoc-in acc [:components tag] d))))
           {:components {} :problems []}
-          (edn-files "components")))
+          (component-texts)))
 
 (defn library-sources
   "The composite components as written -> {tag-name EDN-text}: what a renderer
   outside the server (the browser's, the browser's renderer) builds its library from."
   []
-  (into (sorted-map) (for [[n ^File f] (edn-files "components")] [n (slurp f)])))
+  (component-texts))
 
 (defn names "The UI documents' names: the directory's, and the application's own." []
   (vec (sort (distinct (concat (map first (edn-files)) (keys (:builtin @config)))))))
@@ -94,9 +104,8 @@
   [name]
   (cond
     (view-tag name)
-    (let [f (dir "components" (str (view-tag name) ".edn"))]
-      (when (.isFile f)
-        (print-doc (ui/view->doc (keyword (view-tag name)) (ui/parse (slurp f))))))
+    (when-let [text (get (component-texts) (view-tag name))]
+      (print-doc (ui/view->doc (keyword (view-tag name)) (ui/parse text))))
 
     (re-matches name-re (str name))
     (let [f (dir (str name ".edn"))]

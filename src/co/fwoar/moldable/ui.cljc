@@ -1563,11 +1563,13 @@
 
 (register! :facts
   {:kind :control
-   :doc "what the graph says of the object its slot holds, to assert more and retract"
-   :props {:slot {:type :slot :required true :doc "the slot that holds the object: its ref (one clicked) or its id as typed"}}
+   :doc "what the graph says of an object — the one its slot holds, or the one it is given — to assert more and retract"
+   :props {:slot   {:type :slot :doc "the slot that holds the object: its ref (one clicked) or its id as typed"}
+           :object {:type :object :doc "the object itself (in a view of an object): a ref, or [:state slot]"}}
    :needs #{:facts}
-   :render (fn [{:keys [facts]} {:keys [slot]} _]
-             (let [held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+   :render (fn [{:keys [facts]} {:keys [slot object]} _]
+             (let [held (or (when (string? object) object)
+                            (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
                    {:strs [ref exists attributes] rows "facts" :as found} (when (seq held) (facts held))]
                (str "<div class=\"ui-facts ui-part\">"
                     (cond
