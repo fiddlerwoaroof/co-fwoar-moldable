@@ -131,16 +131,25 @@
 
 (defn load-bundled!
   "Load the application's own plugins from the classpath: for each name the
-  resource plugins/<name>.clj (or .cljc) -> results, as `load-dir!`."
-  [names]
+  resource plugins/<name>.clj (or .cljc) -> results, as `load-dir!`. `idle` is
+  {name why}: plugins there are that are not to be loaded now (a provider whose
+  key the environment lacks) — what one registered before is dropped, and it is
+  reported with :inactive why."
+  ([names] (load-bundled! names nil))
+  ([names idle]
   (let [results
         (vec (for [name names
                    :let [path (str "plugins/" name)]]
-               (if (or (io/resource (str path ".clj")) (io/resource (str path ".cljc")))
+               (cond
+                 (contains? idle name)
+                 (do (forget! name)
+                     {:name name :file (str "classpath:" path) :bundled? true :inactive (get idle name)})
+                 (or (io/resource (str path ".clj")) (io/resource (str path ".cljc")))
                  (assoc (loading name (str "classpath:" path) #(load (str "/" path))) :bundled? true)
+                 :else
                  {:name name :file (str "classpath:" path) :bundled? true :error "not on the classpath"})))]
     (swap! registry assoc-in [:loaded :bundled] results)
-    results))
+    results)))
 
 (defn loaded "What the last load of a directory (or :bundled) reported, or nil." [dir]
   (get-in @registry [:loaded (if (instance? File dir) (.getPath ^File dir) dir)]))

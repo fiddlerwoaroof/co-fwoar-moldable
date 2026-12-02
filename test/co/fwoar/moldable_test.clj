@@ -150,6 +150,24 @@
                             {"column" "Maker" "attr" "wine/maker" "as" "string" "use" true}
                             {"column" "Year" "attr" ":wine/year" "as" "long" "use" true}]})))))))
 
+(deftest providers-are-activated-by-the-environment
+  ;; the framework's own providers are plugins on its classpath; which are loaded is
+  ;; decided by an environment passed in (an entry point's), never read here
+  (let [ids (fn [] (set (map :id (models/providers))))]
+    (is (= [["anthropic" "ANTHROPIC_API_KEY is not set"] ["local" nil] ["openrouter" "OPENROUTER_API_KEY is not set"]]
+           (mapv (juxt :name :inactive) (models/activate! {}))))
+    (is (= #{"local"} (ids)) "with no key, the default alone")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"the openrouter provider is not active: OPENROUTER_API_KEY is not set"
+                          (models/chat-stream {:api-base "https://openrouter.ai/api" :model "m" :messages []} (fn [_])))
+        "a model of a provider that is not active is refused, not sent to the default")
+    (models/activate! {"OPENROUTER_API_KEY" "k" "ANTHROPIC_API_KEY" ""})
+    (is (= #{"local" "openrouter"} (ids)) "an empty variable is no key")
+    (is (= "openrouter" (:id (models/provider-for {:api-base "https://openrouter.ai/api"}))))
+    (models/activate! {"ANTHROPIC_API_KEY" "k"})
+    (is (= #{"local" "anthropic"} (ids)) "what was active without its key is dropped")
+    (is (= "anthropic" (:id (models/provider-for {:api-base "https://api.anthropic.com"}))))
+    (models/activate! {})))
+
 (deftest plugins-are-loaded-from-files
   (let [dir  (.toFile (java.nio.file.Files/createTempDirectory "moldable-plugins" (make-array java.nio.file.attribute.FileAttribute 0)))
         file (fn [n text] (spit (clojure.java.io/file dir n) text))]

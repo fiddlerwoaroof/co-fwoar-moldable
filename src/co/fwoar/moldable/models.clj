@@ -16,7 +16,14 @@
   role and content, assistant turns carrying tool_calls, one role \"tool\" message
   per result) :temperature :max-tokens :tools :extra-body :tool-choice; it calls
   `on-delta` with [kind payload] for kind in \"reasoning\" \"content\" \"toolcall\"
-  \"usage\". A provider translates both ways."
+  \"usage\". A provider translates both ways.
+
+  Three providers come with the framework, as plugins on its classpath
+  (resources/plugins/): `local` (any OpenAI-style chat server; the default),
+  `anthropic` (Anthropic's API, by the official Java SDK) and `openrouter`.
+  `activate!` loads them for an environment — a map, which an entry point read
+  and passed in; nothing here reads the process's own: `local` always, the
+  other two when the variable that holds their key is there."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.plugin :as plugin]))
 
@@ -30,6 +37,40 @@
   (plugin/register! :provider id spec "provider"))
 
 (defn providers "Every provider, in registration order." [] (plugin/registered :provider))
+
+(def bundled
+  "The providers that come with the framework, in the order they are loaded:
+  :name (the plugin, resources/plugins/<name>.clj), :env (the variable whose
+  presence activates it; none: always) and :claims (does it speak for this
+  api-base? — asked of one that is not active, to say so plainly instead of
+  sending its model's calls to the default)."
+  [{:name "anthropic" :env "ANTHROPIC_API_KEY"
+    :claims (fn [b] (boolean (or (str/starts-with? b "anthropic+") (re-find #"^https://api\.anthropic\.com(/|$)" b))))}
+   {:name "local"}
+   {:name "openrouter" :env "OPENROUTER_API_KEY"
+    :claims (fn [b] (str/includes? b "openrouter"))}])
+
+(defn activate!
+  "Load the framework's providers for an environment (a map of variable name ->
+  value, as an entry point read it): `local` always, `anthropic` and
+  `openrouter` when the variable holding their key is set. One whose variable
+  is missing is not loaded — and what it registered before is dropped.
+  -> [{:name :file :bundled? true, and :inactive why | :error why} ...]."
+  [env]
+  (plugin/load-bundled!
+   (map :name bundled)
+   (into {} (for [{:keys [name] :as p} bundled
+                  :let [env-var (:env p)]
+                  :when (and env-var (str/blank? (str (get env env-var))))]
+              [name (str env-var " is not set")]))))
+
+(defn- idle-for
+  "The bundled provider that would speak for this api-base but is not active, or nil."
+  [api-base]
+  (let [idle (into {} (keep (fn [{:keys [name inactive]}] (when inactive [name inactive]))) (plugin/loaded :bundled))]
+    (first (for [{:keys [name claims]} bundled
+                 :when (and claims (contains? idle name) (claims (str api-base)))]
+             {:name name :why (idle name)}))))
 
 (defn provider-for
   "The provider that speaks for a model: the one its options name (:provider),
@@ -48,6 +89,8 @@
 (defn chat-stream
   "Stream a chat completion from whichever provider speaks for the model."
   [opts on-delta]
+  (when-let [{:keys [name why]} (when-not (seq (str (:provider opts))) (idle-for (:api-base opts)))]
+    (fail "the " name " provider is not active: " why " in the environment the program was started with"))
   (if-let [p (provider-for opts)]
     ((:chat-stream p) opts on-delta)
     (fail "no model provider speaks for " (or (not-empty (str (:api-base opts))) "a model with no api_base")
