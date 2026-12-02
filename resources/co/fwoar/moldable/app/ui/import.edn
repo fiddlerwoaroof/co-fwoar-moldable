@@ -1,0 +1,11 @@
+;; Importing data: a CSV or JSON file is kept as it is under data/, and a mapping says how
+;; its rows become objects of the graph. Shown at /ui/import in an application that has not
+;; made an `import` of its own.
+{:ui/title "Import data"
+ :ui/doc   "Choose a CSV or JSON file, say what its rows are and which columns to keep, and import it."
+ :ui/exemplifies [:import]
+ :ui/state {:file nil :imported nil}
+ :ui/layout [:stack
+             [:text "A CSV or JSON file is kept as it is, and its rows become objects of the graph by a mapping you correct here. To bring the data up to date, put a newer file in its place: the graph is rebuilt from it."]
+             [:import {:slot :file}]
+             [:value {:slot :imported :label "imported" :empty "nothing yet"}]]}

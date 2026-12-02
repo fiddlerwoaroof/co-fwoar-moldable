@@ -20,11 +20,14 @@
 (defonce ^{:doc "Where the documents are, and how its messages name the application's own files (see `configure!`)."}
   config
   (atom {:dir (fn [] (io/file "ui"))
+         :builtin {}
          :declare-hint "declare it among the graph's types"}))
 
 (defn configure!
   "Say where the UIs are kept: `:dir` (fn []) -> the directory (asked each time,
-  so it may follow a binding), and `:declare-hint`, how to declare a type a
+  so it may follow a binding); `:builtin`, documents the application comes with
+  ({name EDN-text}: shown and listed where the directory has none of that
+  name, and saved there once edited); and `:declare-hint`, how to declare a type a
   document names that the graph does not have."
   [m]
   (swap! config merge m)
@@ -83,7 +86,8 @@
   []
   (into (sorted-map) (for [[n ^File f] (edn-files "components")] [n (slurp f)])))
 
-(defn names "The UI documents' names." [] (mapv first (edn-files)))
+(defn names "The UI documents' names: the directory's, and the application's own." []
+  (vec (sort (distinct (concat (map first (edn-files)) (keys (:builtin @config)))))))
 
 (defn source
   "A UI document's EDN text, or nil if there is none by that name."
@@ -96,7 +100,7 @@
 
     (re-matches name-re (str name))
     (let [f (dir (str name ".edn"))]
-      (when (.isFile f) (slurp f)))))
+      (if (.isFile f) (slurp f) (get (:builtin @config) (str name))))))
 
 (defn- read-doc
   "The UI document called `name` -> the document, or an Exception if its text is
@@ -182,12 +186,15 @@
   (vec (for [n (names)
              :let [doc (read-doc n)
                    doc (if (map? doc) doc {})]]
-         {"name" n
+         (cond->
+          {"name" n
           "title" (if (string? (:ui/title doc)) (:ui/title doc) n)
           "doc" (if (string? (:ui/doc doc)) (:ui/doc doc) "")
           "exemplifies" (if (sequential? (:ui/exemplifies doc))
                           (mapv #(subs (str %) 1) (filter keyword? (:ui/exemplifies doc)))
-                          [])})))
+                          [])}
+           ;; one the application comes with, which the directory has no file for
+           (not (.isFile (dir (str n ".edn")))) (assoc "builtin" true)))))
 
 (defn vocabulary
   "Every component a document here may use (co.fwoar.moldable.ui/vocabulary with the library)."

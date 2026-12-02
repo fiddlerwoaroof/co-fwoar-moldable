@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The framework running by itself, in a real browser: an empty project served by
+# co.fwoar.moldable.run, and headless Chrome driven by test/browser.mjs — the designer on
+# a fresh project, and data imported through the page.
+#
+#   test/run-browser.sh
+#
+# Needs Chrome ($CHROME, else the macOS application), node 22+, the clojure CLI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PORT="${MOLDABLE_E2E_PORT:-18793}"
+project="$(mktemp -d)"
+log="$(mktemp)"
+cleanup() { [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true; rm -rf "$project" "$log"; }
+trap cleanup EXIT
+clojure -M:run "$project" "$PORT" >"$log" 2>&1 &
+pid=$!
+for _ in $(seq 1 300); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/ui" && break; sleep 0.2; done
+curl -s -o /dev/null "http://127.0.0.1:$PORT/api/ui" || { echo "the server did not start:"; tail -20 "$log"; exit 1; }
+node test/browser.mjs "http://127.0.0.1:$PORT"

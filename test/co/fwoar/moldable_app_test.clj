@@ -26,7 +26,8 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [] (get (body (get* "/api/ui")) "uis")))
+        (is (= [["import" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+            "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"ops" ["design"]} (body (get* "/api/session"))))
         (is (= 404 (:status (get* "/api/ui/main")))))
@@ -37,7 +38,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= ["main"] (map #(get % "name") (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["import" true] ["main" nil]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))))
@@ -50,6 +51,45 @@
                                                                          (json/write-str ["[:find ?i :where [?e :object/type \"person\"] [?e :object/id ?i]]"])
                                                                          "UTF-8"))))
                               "result"))))
+      (testing "data is imported: the file kept as it is, a mapping suggested, corrected and written, the graph built from both"
+        (let [csv "id,name,born,alive\n1,Ada Lovelace,1815,false\n2,Grace Hopper,1906,false\n3,Barbara Liskov,1939,true\n"
+              up  (fn [uri qs text] (h {:request-method :post :uri uri :query-string qs :body text}))
+              pre (body (up "/api/import-file" "name=people.csv" csv))]
+          (is (= csv (slurp (io/file root "data" "people.csv"))) "kept verbatim")
+          (is (= ["id" "name" "born" "alive"] (get pre "columns")))
+          (is (= 3 (get pre "count")))
+          (is (= {"type" "people" "id" "id" "title" "name"} (select-keys (get pre "suggest") ["type" "id" "title"])))
+          (is (= ["long" "string" "long" "bool"] (mapv #(get % "as") (get-in pre ["suggest" "columns"]))))
+          (is (= 400 (:status (up "/api/import-file" "name=../x.csv" "a\n"))) "only a plain .csv or .json name")
+          (testing "the import UI comes with the application, and shows the mapping for the file its slot holds"
+            (is (some #{"import"} (map #(get % "name") (get (body (get* "/api/ui")) "uis"))))
+            (let [html (get (body (get* "/api/ui/import" (str "state=" (java.net.URLEncoder/encode "{\"file\":\"=people.csv\"}" "UTF-8")))) "html")]
+              (is (str/includes? html "data-file-command"))
+              (is (str/includes? html "data-field=\"attr:born\" value=\":people/born\""))
+              (is (str/includes? html "people.csv · 3 rows"))
+              (is (str/includes? html "data-form-command=\"[&quot;import-data&quot;,&quot;people.csv&quot;]\""))))
+          (let [out (body (post "/api/import" {"file" "people.csv"
+                                               "form" {"type" "scientist" "id" "id" "title" "name"
+                                                       "use:id" false "use:name" true "use:born" true "use:alive" false
+                                                       "attr:name" ":person/name" "attr:born" ":person/born" "attr:alive" ":person/alive"
+                                                       "as:name" "string" "as:born" "long" "as:alive" "bool"}}))]
+            (is (= {"file" "people.csv" "type" "scientist" "count" 3} out))
+            (is (.isFile (io/file root "graph" "imports" "people.json")))
+            (let [q (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))]
+              (is (= [["scientist:2" "Grace Hopper" 1906]]
+                     (q "[:find ?i ?t ?b :where [?e :person/born ?b] [(= ?b 1906)] [?e :object/id ?i] [?e :object/title ?t]]")))
+              (is (= [] (q "[:find ?e :where [?e :person/alive _]]")) "a column not kept is not imported")
+              (testing "a newer file in its place brings the data up to date"
+                (Thread/sleep 1100) ; the file's time is what says it changed
+                (spit (io/file root "data" "people.csv") (str csv "4,Katherine Johnson,1918,false\n"))
+                (is (= [[4]] (q "[:find (count ?e) :where [?e :object/type \"scientist\"]]"))))))))
+      (testing "a JSON file is a table too"
+        (let [pre (body (h {:request-method :post :uri "/api/import-file" :query-string "name=books.json"
+                            :body (json/write-str {"books" [{"isbn" "1" "title" "SICP" "year" 1985}
+                                                            {"isbn" "2" "title" "PAIP" "year" 1992 "tags" ["lisp" "ai"]}]})}))]
+          (is (= ["isbn" "title" "year" "tags"] (get pre "columns")))
+          (is (= 2 (get pre "count")))
+          (is (= "[\"lisp\",\"ai\"]" (get-in pre ["sample" "tags"])) "a nested value is its JSON")))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")

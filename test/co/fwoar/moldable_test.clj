@@ -91,7 +91,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :markdown :page} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :markdown :page :import} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -109,6 +109,46 @@
             (is (str/includes? html "One"))
             (is (str/includes? html "two"))))))
     (is (nil? (find-ns 'wiki.ui)))))
+
+(deftest rows-become-entities-by-a-mapping
+  (let [imp (fn [sym] @(requiring-resolve (symbol "co.fwoar.moldable.import" (name sym))))
+        csv "Name,Maker,Year,Note\n\"Cask, 23\",Stag's Leap,1985,\"said \"\"fine\"\"\"\nUnknown,Ridge,n/a,\n"
+        t   ((imp 'table) csv "csv" {:blank ["" "Unknown"]})]
+    (testing "a CSV is read as a table: quoted fields, blank values left out, each row numbered"
+      (is (= ["Name" "Maker" "Year" "Note"] (:columns t)))
+      (is (= [{"#" "1" "Name" "Cask, 23" "Maker" "Stag's Leap" "Year" "1985" "Note" "said \"fine\""}
+              {"#" "2" "Maker" "Ridge" "Year" "n/a"}]
+             (:rows t))))
+    (testing "a mapping makes entities, written as the application says; a row may make several, and one met again is added to"
+      (let [out ((imp 'entities)
+                 [{:rows (:rows t) :from "wines.csv"
+                   :entities [{"ns" "wine" "id" "{#}" "title" "{Name}"
+                               "attrs" {":wine/year" {"column" "Year" "as" "long"}
+                                        ":wine/maker" {"ref" "maker:{Maker}" "slug" true}}}
+                              {"ns" "maker" "id" "{Maker}" "slug" true "title" "{Maker}" "attrs" {}}]}]
+                 {:ident ":thing/id" :always (fn [ns] [[":thing/kind" ns]]) :title ":thing/name"
+                  :from (fn [froms] [":thing/from" (vec froms)])})]
+        (is (= [{":thing/id" "wine:1" ":thing/kind" "wine" ":thing/name" "Cask, 23"
+                 ":wine/maker" [":thing/id" "maker:stag-s-leap"] ":wine/year" 1985 ":thing/from" ["wines.csv"]}
+                {":thing/id" "maker:stag-s-leap" ":thing/kind" "maker" ":thing/name" "Stag's Leap" ":thing/from" ["wines.csv"]}
+                {":thing/id" "wine:2" ":thing/kind" "wine" ":wine/maker" [":thing/id" "maker:ridge"] ":thing/from" ["wines.csv"]}
+                {":thing/id" "maker:ridge" ":thing/kind" "maker" ":thing/name" "Ridge" ":thing/from" ["wines.csv"]}]
+               out)
+            "a value that cannot be read as what the mapping says (n/a as a number) is left out")))
+    (testing "a mapping is suggested for a table nobody has mapped, and what a person settles on is a mapping"
+      (let [s ((imp 'suggest) t "data/Wine List.csv")]
+        (is (= "wine-list" (get s "type")))
+        (is (= "Maker" (get s "id")) "a column whose values are all there and all different")
+        (is (= "Name" (get s "title")))
+        (is (= [":wine-list/name" ":wine-list/maker" ":wine-list/year" ":wine-list/note"] (mapv #(get % "attr") (get s "columns"))))
+        (is (= {"tables" [{"file" "data/w.csv"
+                           "entities" [{"ns" "wine" "id" "{#}" "slug" true "title" "{Name}"
+                                        "attrs" {":wine/year" {"column" "Year" "as" "long"} ":wine/maker" "Maker"}}]}]}
+               ((imp 'mapping-of) "data/w.csv"
+                {"type" "Wine" "id" "" "title" "Name"
+                 "columns" [{"column" "Name" "attr" ":wine/name" "as" "string" "use" false}
+                            {"column" "Maker" "attr" "wine/maker" "as" "string" "use" true}
+                            {"column" "Year" "attr" ":wine/year" "as" "long" "use" true}]})))))))
 
 (deftest plugins-are-loaded-from-files
   (let [dir  (.toFile (java.nio.file.Files/createTempDirectory "moldable-plugins" (make-array java.nio.file.attribute.FileAttribute 0)))

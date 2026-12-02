@@ -243,7 +243,8 @@
                    (swap! rt assoc :state (get ui "state"))
                    (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))
                          ;; a region is matched whole: what is in it goes with it
-                         parts ".ui-region, .ui-view, .ui-value, .ui-markdown, .ui-sheet"
+                         ;; (.ui-part: any component whose drawing follows the state marks itself so)
+                         parts ".ui-region, .ui-view, .ui-value, .ui-markdown, .ui-sheet, .ui-part"
                          outer (fn [el] (remove #(some-> (.-parentElement %) (dom/closest ".ui-region")) ($$ el parts)))
                          olds  (outer root)
                          news  (outer fresh)]
@@ -307,6 +308,15 @@
                                   (.scrollIntoView box #js {:block "nearest" :behavior "smooth"})
                                   false)))
                      (done false)))
+      ;; a file's rows imported as they were mapped (the :import component): the
+      ;; store does it, and what it says is put in the slot `imported`
+      "import-data" (let [say (fn [text] (swap! rt assoc-in [:state "imported"] (str "=" text)) true)]
+                      (-> (dom/post-json (dom/api "import")
+                                         {:file (value-text a)
+                                          :form (js->clj (js/JSON.parse (let [t (value-text b)] (if (seq t) t "{}"))))})
+                          (.then (fn [{:strs [count type file]}]
+                                   (say (str count " object" (when (not= 1 count) "s") " of type " type " from " file))))
+                          (.catch (fn [e] (say (str "not imported: " (.-message e)))))))
       ;; the sheet that is asking for a command's values: its gadgets'
       "sheet-accept" (do (settle-sheet! true) (done false))
       "sheet-cancel" (do (settle-sheet! false) (done false))
@@ -706,6 +716,21 @@
                                 true)))
                      nil
 
+                     ;; a gadget that sends a form: its command, with what the fields of
+                     ;; the box it is in hold ({field value}, as JSON) last
+                     (when-let [send (dom/closest target "[data-form-command]")]
+                       (and (.contains root send)
+                            (do (.preventDefault ev)
+                                (when-not (:accepting @rt)
+                                  (let [fields (into {} (for [el ($$ (dom/closest send ".ui-form") "[data-field]")]
+                                                          [(dom/data el "field")
+                                                           (if (= "checkbox" (.-type el)) (.-checked el) (.-value el))]))]
+                                    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "form-command")))
+                                                        (str "=" (js/JSON.stringify (clj->js fields))))
+                                                  {} send)))
+                                true)))
+                     nil
+
                      (and gadget (.contains root gadget))
                      (do (.preventDefault ev)
                          (when-not (:accepting @rt)
@@ -728,6 +753,18 @@
       ;; a gadget whose value changes: its command, with the new value last
       (dom/on! root "change"
                (fn [ev]
+                 ;; a gadget that takes a file: the file is given to the store to keep
+                 ;; (POST <api>/import-file), and its command is issued with the name it
+                 ;; was kept under last
+                 (when-let [picker (dom/closest (.-target ev) "input[type=file][data-file-command]")]
+                   (when-let [file (aget (.-files picker) 0)]
+                     (-> (dom/fetch-json (str (dom/api "import-file?name=") (enc (.-name file)))
+                                         {:method "POST" :body file})
+                         (.then (fn [{:strs [file]}]
+                                  (run-command! (conj (js->clj (js/JSON.parse (dom/data picker "file-command")))
+                                                      (str "=" file))
+                                                {} picker)))
+                         (.catch (fn [e] (pointer-doc! (str "not kept: " (.-message e))))))))
                  (when-let [control (dom/closest (.-target ev) "[data-value-command]")]
                    (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
                                        ;; text typed into a field is a plain value, marked as one

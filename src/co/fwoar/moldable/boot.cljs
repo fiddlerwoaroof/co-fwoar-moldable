@@ -19,8 +19,9 @@
  (fn [_ _]
    (-> (dom/fetch-json (dom/api "ui"))
        (.then (fn [{:strs [uis]}]
-                ;; the frame is not a page of the application
-                (let [names (disj (set (map #(get % "name") uis)) "shell")]
+                ;; the project's own: the frame is not a page of the application, nor
+                ;; are the UIs the framework comes with (importing data)
+                (let [names (disj (set (map #(get % "name") (remove #(get % "builtin") uis))) "shell")]
                   (cond
                     ;; nothing made yet: the designer, on the first document
                     (empty? names)

@@ -8,6 +8,9 @@
     <project>/graph/schema.json     its attributes (else the framework's few)
     <project>/graph/base/*.json     transactions taken as they are, in name order
     <project>/graph/authored/*.json transactions that are validated, in name order
+    <project>/data/<file>           data to import, kept as it was given: a CSV or JSON file.
+                                    Putting a newer file in its place brings the graph up to date
+    <project>/graph/imports/*.json  how each file's rows become objects (co.fwoar.moldable.import)
     <project>/plugins/<name>.clj|.cljs|.cljc   its plugins: server, browser, both
                                     (co.fwoar.moldable.plugin)
 
@@ -25,6 +28,7 @@
             [clojure.string :as str]
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]
@@ -59,6 +63,8 @@
              :href         (fn [ref] (str "/ui/inspect?path=" (java.net.URLEncoder/encode (str ref) "UTF-8")))
              :link-attr    :object/links})
   (store/configure! {:dir (fn [] (io/file root "ui"))
+                     ;; the UIs the application comes with: importing data
+                     :builtin {"import" (resource-text "app/ui/import.edn")}
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
 
 ;; ------------------------------------------------------------------ the graph
@@ -66,6 +72,94 @@
 (defn- json-files [^File dir]
   (sort-by #(.getName ^File %)
            (for [^File f (or (seq (.listFiles dir)) []) :when (and (.isFile f) (str/ends-with? (.getName f) ".json"))] f)))
+
+;; ------------------------------------------------------------------ importing
+;;
+;; A file to import is kept as it was given, under data/; a mapping under
+;; graph/imports/ says how its rows become objects. The graph is built from
+;; both, so a newer file put in the old one's place is all it takes to bring the
+;; data up to date.
+
+(def ^:private shape
+  "An imported row here: an object named by its id, of the type its mapping says."
+  {:ident  ":object/id"
+   :always (fn [ns] [[":object/type" ns]])
+   :title  ":object/title"})
+
+(defn- data-file
+  "The file kept under data/ by that name, or nil: a plain name ending .csv or
+  .json, so a name from a request addresses nothing else."
+  ^File [^File root name]
+  (when (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*\.(?i:csv|json)" (str name))
+    (io/file root "data" (str name))))
+
+(defn- mappings
+  "The mappings under graph/imports/, in name order -> [mapping ...]."
+  [^File root]
+  (vec (keep #(try (json/read-str (slurp % :encoding "UTF-8")) (catch Exception _ nil))
+             (json-files (io/file root "graph" "imports")))))
+
+(defn- imported
+  "What the mappings make of the files -> {:entities [...] :attributes {\":attr\"
+  kind} :types #{name}}."
+  [^File root]
+  (let [ms (mappings root)]
+    {:entities   (import/entities
+                  (for [m ms, t (get m "tables")
+                        :let [f (data-file root (str/replace (str (get t "file")) #"^data/" ""))]
+                        :when (and f (.isFile f))]
+                    {:rows     (:rows (import/table (slurp f :encoding "UTF-8") (import/kind-of (.getName f))
+                                                    {:blank (get t "blank") :replace (get t "replace")}))
+                     :entities (get t "entities")})
+                  shape)
+     :attributes (apply merge (sorted-map) (map import/attributes ms))
+     :types      (into (sorted-set) (for [m ms, t (get m "tables"), e (get t "entities")] (get e "ns")))}))
+
+(defn preview
+  "What there is to map of a file kept for importing (the :import capability's
+  answer), or nil where there is no such file."
+  [^File root name]
+  (when-let [f (data-file root name)]
+    (when (.isFile f)
+      (let [{:keys [columns rows] :as t} (import/table (slurp f :encoding "UTF-8") (import/kind-of name))]
+        {"file"    (str name)
+         "count"   (count rows)
+         "columns" columns
+         ;; for each column, the first value a row has for it
+         "sample"  (into {} (for [c columns :let [v (some #(get % c) rows)] :when v]
+                              [c (if (> (count v) 60) (str (subs v 0 60) "…") v)]))
+         "suggest" (import/suggest t name)}))))
+
+(defn- settled
+  "A form's fields ({\"type\" \"id\" \"title\" \"use:<column>\" \"attr:<column>\"
+  \"as:<column>\"}) as what `import/mapping-of` takes, the columns in the file's order."
+  [columns form]
+  {"type"    (get form "type")
+   "id"      (get form "id")
+   "title"   (get form "title")
+   "columns" (vec (for [c columns]
+                    {"column" c
+                     "attr"   (get form (str "attr:" c))
+                     "as"     (get form (str "as:" c))
+                     "use"    (true? (get form (str "use:" c)))}))})
+
+(declare snapshot)
+
+(defn import!
+  "Write the mapping a person settled on for a file kept under data/, and say
+  what the graph now has of it -> {\"file\" \"type\" \"count\"}."
+  [^File root name form]
+  (let [f (or (data-file root name) (throw (ex-info "a file to import is a .csv or .json" {:status 400})))]
+    (when-not (.isFile f) (throw (ex-info (str "there is no data/" name) {:status 404})))
+    (let [t       (import/table (slurp f :encoding "UTF-8") (import/kind-of name))
+          mapping (import/mapping-of (str "data/" name) (settled (:columns t) form))
+          type    (get-in mapping ["tables" 0 "entities" 0 "ns"])
+          out     (io/file root "graph" "imports" (str (import/slug (str/replace (str name) #"\.[A-Za-z0-9]+$" "")) ".json"))]
+      (.mkdirs (.getParentFile out))
+      (spit out (str (with-out-str (json/pprint mapping :escape-slash false :escape-unicode false)) "\n") :encoding "UTF-8")
+      {"file"  (str name)
+       "type"  type
+       "count" (or (d/q '[:find (count ?e) . :in $ ?t :where [?e :object/type ?t]] (:db (snapshot root)) type) 0)})))
 
 (defonce ^:private built (atom nil)) ; [stamp snapshot]
 
@@ -76,14 +170,24 @@
   (let [schema-file (io/file root "graph" "schema.json")
         base        (json-files (io/file root "graph" "base"))
         authored    (json-files (io/file root "graph" "authored"))
-        stamp       (vec (for [^File f (concat [schema-file] base authored)]
+        imports     (json-files (io/file root "graph" "imports"))
+        data        (sort-by #(.getName ^File %)
+                             (for [^File f (or (seq (.listFiles (io/file root "data"))) []) :when (.isFile f)] f))
+        stamp       (vec (for [^File f (concat [schema-file] base authored imports data)]
                            [(.getPath f) (.lastModified f) (.length f)]))]
     (if (= stamp (first @built))
       (second @built)
-      (let [schema (json/read-str (if (.isFile schema-file) (slurp schema-file) (resource-text "app/schema.json")))
+      (let [{:keys [entities attributes types]} (imported root)
+            schema (into (json/read-str (if (.isFile schema-file) (slurp schema-file) (resource-text "app/schema.json")))
+                         ;; what the mappings assert is in the schema with them
+                         (for [[a kind] attributes]
+                           [a (cond-> {":graph/layer" "base" ":graph/doc" "imported"}
+                                (= "ref" kind) (assoc ":db/valueType" ":db.type/ref"))]))
             {:keys [db warnings]}
             (g/build-db {:schema   schema
-                         :base     (mapv #(json/read-str (slurp %)) base)
+                         :base     (cond-> (mapv #(json/read-str (slurp %)) base)
+                                     ;; the imported rows: their types, then the objects
+                                     (seq entities) (conj (into (vec (for [t types] {":type/name" t})) entities)))
                          :authored (for [^File f authored]
                                      {:file (str "graph/authored/" (.getName f)) :data (json/read-str (slurp f))})})
             snap {:db db :schema schema :built (str (count stamp) " file(s)") :warnings warnings}]
@@ -152,7 +256,9 @@
       (let [q    (query-map query-string)
             snap (delay (snapshot root))]
        ;; an object's text (what :markdown draws of it) is its :object/text
-       (binding [store/*given* {:text (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))}]
+       (binding [store/*given* {:text   (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))
+                                ;; what the :import component maps: a file kept under data/
+                                :import (fn [file] (preview root file))}]
        (let [_ nil
             req  (delay (json-map (if (string? body) body (some-> body (slurp :encoding "UTF-8")))))]
         (case request-method
@@ -204,6 +310,19 @@
                                            nil))
             "/api/ui-save"
             (respond-json 200 (store/save! (str (get @req "name" "")) (str (get @req "source" ""))))
+            ;; a file to import, kept as it was given (data/<name>): what was there by
+            ;; that name is replaced, which is how the data is brought up to date
+            "/api/import-file"
+            (let [name (get q "name")
+                  f    (or (data-file root name)
+                           (throw (ex-info "a file to import is a .csv or .json, plainly named" {:status 400})))]
+              (.mkdirs (.getParentFile f))
+              (with-open [out (io/output-stream f)]
+                (if (string? body) (.write out (.getBytes ^String body "UTF-8")) (io/copy body out)))
+              (respond-json 200 (preview root name)))
+            ;; the mapping settled on in the :import component: written, and the graph built with it
+            "/api/import"
+            (respond-json 200 (import! root (str (get @req "file" "")) (let [f (get @req "form")] (if (map? f) f {}))))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                            (filter string? (get @req "objects")) nil)]

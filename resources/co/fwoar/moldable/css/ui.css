@@ -1115,3 +1115,61 @@ dialog.ui-sheet::backdrop {
 .ui-grid .ui-grid-add {
   font-size: 0.75rem;
 }
+
+/* importing data (the :import component): the gadget that takes a file, and the mapping */
+.ui-import-file {
+  display: inline-block;
+  padding: 0.5rem 0.9rem;
+  border: 1px dashed var(--rule);
+  background: var(--paper-card, #fbf7ee);
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.ui-import-file input {
+  display: block;
+  margin-top: 0.4rem;
+  font-size: 0.75rem;
+}
+.ui-import-form {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 1rem;
+  max-width: 60rem;
+}
+.ui-import-form .ui-input {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 20rem);
+  align-items: center;
+  gap: 0.6rem;
+}
+.ui-import-what {
+  margin: 0;
+  color: var(--ink-soft);
+}
+.ui-import-columns {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.ui-import-columns th {
+  text-align: left;
+  font-family: var(--sans);
+  font-weight: 500;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.ui-import-columns th,
+.ui-import-columns td {
+  padding: 0.25rem 0.8rem 0.25rem 0;
+  border-bottom: 1px solid var(--rule-soft);
+}
+.ui-import-columns input[type="text"] {
+  width: 16rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+.ui-import-form > .ui-button {
+  justify-self: start;
+}

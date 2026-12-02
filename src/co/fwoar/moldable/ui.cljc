@@ -249,6 +249,7 @@
    :tab      "show a view"
    :sort     "sort by a column"
    :explain  "explain the query"
+   :import-data "import a file's rows as it is mapped"
    :sheet-accept "accept the sheet that is asking"
    :sheet-cancel "cancel the sheet that is asking"
    :navigate "open the page"
@@ -288,6 +289,9 @@
     :show-tab     {:doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     :explain-view {:doc "Explain this view's query" :args [] :do [[:explain]]}
+    ;; importing data (the :import component's gadgets): the file as it was mapped
+    :import-data  {:doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
+                   :do [[:import-data :file :mapping]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
@@ -1467,6 +1471,62 @@
                          (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>"))
                        ;; its text is not at hand: whoever is drawing fetches it and draws again
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))})
+
+;; Importing data. The file is the application's to keep and read (the :import
+;; capability: co.fwoar.moldable.import on the server); the component draws the
+;; gadget that takes a file and, for the file its slot holds, the mapping to
+;; correct. What is typed in it is read when its button is pressed (a form: the
+;; fields of the box the button is in, as the last argument of its command).
+
+(capability! :import
+  "(fn [file]) -> what there is to map of a file kept for importing: {\"file\" \"count\" (its rows) \"columns\" [name ...] \"sample\" {column text} \"suggest\" {\"type\" \"id\" \"title\" \"columns\" [{\"column\" \"attr\" \"as\" \"use\"} ...]}}, or nil where there is no such file (or nothing here reads files)."
+  (fn [env] (fn [file] (when-let [f (:import (:given env))] (f file)))))
+
+(register! :import
+  {:kind :control
+   :doc "import data: takes a CSV or JSON file and, for the file its slot holds, shows the mapping of its columns to attributes, to correct and import"
+   :props {:slot {:type :slot :required true :doc "the slot that holds the file being mapped (its name, as it was kept)"}}
+   :needs #{:import}
+   :render (fn [{:keys [import]} {:keys [slot]} _]
+             (let [slot-name (name (:name slot))
+                   held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+                   {:strs [file count columns sample suggest] :as found} (when (seq held) (import held))
+                   option (fn [value label chosen]
+                            (str "<option value=\"" (esc value) "\"" (when (= value chosen) " selected") ">" (esc label) "</option>"))]
+               ;; (ui-part: drawn again when the slot changes — a file chosen)
+               (str "<div class=\"ui-import ui-part\">"
+                    "<label class=\"ui-import-file\"><span>" (if found "Another file…" "Choose a CSV or JSON file…") "</span>"
+                    "<input type=\"file\" accept=\".csv,.json,text/csv,application/json\" data-file-command=\""
+                    (attr-json ["set-slot" slot-name]) "\"></label>"
+                    (cond
+                      found
+                      (str "<div class=\"ui-form ui-import-form\">"
+                           "<p class=\"ui-import-what mono\">" (esc file) " · " count " row" (when (not= 1 count) "s") "</p>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">each row is a</span>"
+                           "<input type=\"text\" data-field=\"type\" value=\"" (esc (get suggest "type")) "\" spellcheck=\"false\" autocomplete=\"off\"></label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">named by</span><select data-field=\"id\">"
+                           (apply str (for [c columns] (option c c (get suggest "id"))))
+                           (option "#" "(its row number)" (get suggest "id"))
+                           "</select></label>"
+                           "<label class=\"ui-input\"><span class=\"ui-label\">called by</span><select data-field=\"title\">"
+                           (option "" "(nothing)" (get suggest "title"))
+                           (apply str (for [c columns] (option c c (get suggest "title"))))
+                           "</select></label>"
+                           "<table class=\"ui-import-columns\"><thead><tr><th>keep</th><th>column</th><th>for example</th><th>attribute</th><th>read as</th></tr></thead><tbody>"
+                           (apply str
+                                  (for [{:strs [column attr as use]} (get suggest "columns")]
+                                    (str "<tr><td><input type=\"checkbox\" data-field=\"use:" (esc column) "\"" (when use " checked") "></td>"
+                                         "<td>" (esc column) "</td>"
+                                         "<td class=\"mono\">" (esc (get sample column "")) "</td>"
+                                         "<td><input type=\"text\" data-field=\"attr:" (esc column) "\" value=\"" (esc attr) "\" spellcheck=\"false\" autocomplete=\"off\"></td>"
+                                         "<td><select data-field=\"as:" (esc column) "\">"
+                                         (apply str (for [k ["string" "long" "double" "bool" "date"]] (option k k as)))
+                                         "</select></td></tr>")))
+                           "</tbody></table>"
+                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["import-data" file]) "\">Import</button>"
+                           "</div>")
+                      (seq held) (str "<p class=\"g-empty\">" (esc held) " is not here to import</p>"))
+                    "</div>")))})
 
 (register! :links
   {:kind :control
