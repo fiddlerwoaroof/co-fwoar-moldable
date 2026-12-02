@@ -30,6 +30,7 @@
             [clojure.string :as str]
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.builtin :as builtin]
+            [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.meta :as meta]
@@ -397,16 +398,104 @@
 
 (defn- json-map [text] (let [v (try (json/read-str (str text)) (catch Exception _ nil))] (if (map? v) v {})))
 
+;; ------------------------------------------------------------- capabilities
+;;
+;; Access is granted by a capability and by nothing else (co.fwoar.moldable.cap):
+;; each request needs one operation, and a request with no token may do only
+;; what the application lets anyone do.
+
+(def ops
+  "What a token may allow here: read (see the UIs, the graph, the models there
+  are), ask (put a question to a model — it spends money; see the `model`
+  caveat), edit (import data, change the schema, assert and retract facts) and
+  design (save a UI)."
+  ["read" "ask" "edit" "design"])
+
+(defn keeper
+  "The project's keeper: its secret in <root>/.moldable-secret (or
+  $MOLDABLE_SECRET, from the environment an entry point passes), revocations in
+  <root>/.moldable-revoked."
+  [^File root env]
+  (cap/file-keeper root {:ops ops :given (get env "MOLDABLE_SECRET")}))
+
+(defn- operation
+  "The operation a request needs, with its context -> [op ctx], or nil for what
+  anyone may have: the page and its script (there must be something to sign in
+  from) and the session itself."
+  [method uri req]
+  (case method
+    :get (when (and (or (str/starts-with? uri "/api/") (str/starts-with? uri "/plugins/"))
+                    (not= uri "/api/session"))
+           ["read" nil])
+    :post (case uri
+            "/api/session" nil
+            ("/api/ui-draft" "/api/ui-applicable") ["read" nil]
+            "/api/ui-save" ["design" nil]
+            ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
+            ["edit" nil])
+    nil))
+
+(defn- presented-token
+  "The token a request carries: a Bearer authorization, else the session cookie
+  — which, when it no longer holds a valid token, counts as no cookie: the
+  browser is signed out, not locked out."
+  [keeper request]
+  (or (some->> (get-in request [:headers "authorization"]) (re-matches #"(?i)bearer\s+(\S+)") second)
+      (when-let [c (some->> (get-in request [:headers "cookie"]) (re-find #"(?:^|;\s*)moldable_cap=([^;\s]+)") second)]
+        (when (some->> (cap/decode keeper c) (cap/authentic? keeper)) c))))
+
+(defn- authorize!
+  "Allow the request to perform `op`, or throw (401, 403)."
+  [{:keys [keeper anonymous]} request op ctx]
+  (let [refuse (fn [status & msg] (throw (ex-info (apply str msg) {:status status})))]
+    (if-let [token (presented-token keeper request)]
+      (let [t (cap/decode keeper token)]
+        (cond
+          (not (and t (cap/authentic? keeper t))) (refuse 401 "invalid or revoked capability token")
+          (not (cap/permits? t (assoc ctx :op op)))
+          (refuse 403 "this token does not allow '" op "'" (when (seq (:model ctx)) (str " with model " (:model ctx))))))
+      (when-not (contains? anonymous op)
+        (refuse 403 "this needs the '" op "' capability — sign in with a token (clojure -M:run DIR cap mint)")))))
+
+(defn- session-cookie [request token max-age]
+  (str "moldable_cap=" token "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" max-age
+       (when (= "https" (get-in request [:headers "x-forwarded-proto"])) "; Secure")))
+
+(defn- session-info
+  "What the page is told of its session: whether capabilities are checked,
+  whether it is signed in, and what it may do — `ask` only where there is a
+  model to ask."
+  [{:keys [auth? keeper anonymous]} request]
+  (let [t      (when auth? (some->> (presented-token keeper request) (cap/decode keeper)))
+        valid? (boolean (and t (cap/authentic? keeper t)))
+        may    (cond (not auth?) ops
+                     valid?      (cap/allowed-ops keeper (:caveats t))
+                     :else       (filterv anonymous ops))]
+    {"auth" (boolean auth?)
+     "signed_in" valid?
+     "ops" (vec (cond->> may
+                  (empty? (get (models/catalog) "models")) (remove #{"ask"})))}))
+
 (defn handler
   "The application in `root` -> (fn [request]) -> response. What the framework's
   client asks for is answered here: a UI drawn (GET /api/ui/<name>), the
   designer's working copy (POST /api/ui-draft), saving (POST /api/ui-save), the
-  graph's functions (GET /api/graph); any other address is the page."
-  [^File root]
+  graph's functions (GET /api/graph); any other address is the page.
+
+  Each request needs an operation (`ops`), granted by a capability token
+  (co.fwoar.moldable.cap; `keeper`) sent as a Bearer authorization or held in
+  the session cookie that POST /api/session trades a token for. opts:
+  :auth? (default true; false: every request may do everything), :anonymous
+  (what a request with no token may do; default #{\"read\"}) and :env (the
+  environment, a map: an entry point's)."
+  ([root] (handler root nil))
+  ([^File root {:keys [auth? anonymous env] :or {auth? true anonymous #{"read"}}}]
+  (let [access {:auth? auth? :anonymous (set anonymous) :keeper (keeper root env)}]
   (standalone! root)
+  (when auth? ((:secret (:keeper access)))) ; made now, not on the first request
   ;; the project's plugins: the server's are loaded now, the browser's sent to the page
   (plugin/load-dir! (io/file root "plugins"))
-  (fn [{:keys [request-method uri query-string body]}]
+  (fn [{:keys [request-method uri query-string body] :as request}]
     (try
       (let [q    (query-map query-string)
             snap (delay (snapshot root))]
@@ -423,7 +512,13 @@
                                 :schema (fn [] (schema-view root @snap))
                                 :facts  (fn [ref] (facts-view @snap ref))}]
        (let [_ nil
-            req  (delay (json-map (if (string? body) body (some-> body (slurp :encoding "UTF-8")))))]
+            ;; (a file to import is not JSON: its body is read by the route that keeps it)
+            req  (delay (if (= uri "/api/import-file")
+                          {}
+                          (json-map (if (string? body) body (some-> body (slurp :encoding "UTF-8"))))))]
+        (when auth?
+          (when-let [[op ctx] (operation request-method uri (if (= :post request-method) @req {}))]
+            (authorize! access request op ctx)))
         (case request-method
           :get
           (cond
@@ -431,8 +526,7 @@
             (= uri "/moldable.css") (asset "moldable.css" "text/css; charset=utf-8")
             ;; whoever can reach the application designs it — and may ask a model, where
             ;; there is one to choose (a provider the environment activated)
-            (= uri "/api/session")  (respond-json 200 {"ops" (cond-> ["design"]
-                                                               (seq (get (models/catalog) "models")) (conj "ask"))})
+            (= uri "/api/session")  (respond-json 200 (session-info access request))
             ;; the models there are to choose from (those of the providers the environment activated)
             (= uri "/api/models")   (respond-json 200 (models/catalog))
             ;; the project's plugins that run in the page: their bundles, each a script
@@ -469,6 +563,14 @@
 
           :post
           (case uri
+            ;; sign in: a token traded for the session cookie
+            "/api/session"
+            (let [token (str (get @req "token" ""))
+                  t     (cap/decode (:keeper access) token)]
+              (if (and t (cap/authentic? (:keeper access) t))
+                (assoc-in (respond-json 200 {"signed_in" true "ops" (cap/allowed-ops (:keeper access) (:caveats t))})
+                          [:headers "Set-Cookie"] (session-cookie request token 31536000))
+                (respond-json 401 {"error" "invalid or revoked capability token"})))
             "/api/ui-draft"
             (respond-json 200 (store/draft @snap (str (get @req "source" ""))
                                            (filter sequential? (get @req "commands"))
@@ -528,6 +630,12 @@
               (respond-json 404 {"error" "no such UI"}))
             (respond-json 404 {"error" "unknown endpoint"}))
 
+          ;; sign out
+          :delete
+          (if (= uri "/api/session")
+            (assoc-in (respond-json 200 {"signed_in" false}) [:headers "Set-Cookie"] (session-cookie request "" 0))
+            {:status 405 :headers {"Content-Type" "text/plain"} :body "method not allowed"})
+
           {:status 405 :headers {"Content-Type" "text/plain"} :body "method not allowed"}))))
       (catch Exception e
-        (respond-json (or (:status (ex-data e)) 400) {"error" (or (ex-message e) (str e))})))))
+        (respond-json (or (:status (ex-data e)) 400) {"error" (or (ex-message e) (str e))})))))))

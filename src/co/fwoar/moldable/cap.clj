@@ -1,0 +1,257 @@
+(ns co.fwoar.moldable.cap
+  "Capabilities, as macaroons: bearer tokens that say what
+  their holder may do, and that the holder can narrow without asking anyone.
+
+  A token is an identifier, a list of caveats, and a signature. The signature is
+  an HMAC chain: sig0 = HMAC(root-secret, id); sig(n) = HMAC(sig(n-1), caveat n).
+  So only the holder of the root secret can mint a token, anyone holding a token
+  can append a caveat (and recompute the signature from the one it carries), and
+  nobody can remove one. Every caveat must hold for a request to be allowed, so
+  caveats only ever restrict.
+
+  Caveats (first-party; an unknown caveat fails closed):
+
+    allow <op>[,<op>...]    the operation is one of these
+    ns <name>[,<name>...]   the namespace of the object acted on is one of these
+                            (`*` stands for all of them: what reads the whole
+                            graph needs it, or no ns caveat at all)
+    model <id>[,<id>...]    where a model is asked, its id is one of these
+    ref <ref>[,<ref>...]    the request is for one of these objects (a comma
+                            inside a ref is written %2C): a token carrying it
+                            opens those and nothing that serves everything
+    mode <word>             always holds; for the application to read
+    before <instant>        the time is before this (ISO-8601, e.g. 2026-12-31T00:00:00Z)
+    note <text>             always holds; a label for humans
+
+  What the operations are is the application's (a *keeper*'s :ops): the
+  framework's own application has read, ask, edit and design
+  (co.fwoar.moldable.app).
+
+  A **keeper** says whose tokens these are — a map:
+
+    {:prefix  \"mc1_\"        what a token's text begins with
+     :ops     [\"read\" …]     the operations there are
+     :secret  (fn []) -> the root secret's bytes
+     :revoked (fn []) -> the set of revoked token identifiers}
+
+  `file-keeper` keeps both in a directory: the secret in a hidden file made on
+  first use (or given, from the environment an entry point read), revocations in
+  another. A token is revoked by listing its identifier there; replacing the
+  secret revokes them all.
+
+  Tokens are bearer secrets: send them in an Authorization header or the session
+  cookie, never in a URL (URLs end up in logs and histories). The one exception is
+  a sign-in link's fragment (/#cap=<token>), which a browser sends to no server:
+  the page trades it for a session cookie and removes it from the address."
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str])
+  (:import (java.io File)
+           (java.nio.charset StandardCharsets)
+           (java.nio.file Files)
+           (java.nio.file.attribute PosixFilePermissions)
+           (java.security MessageDigest SecureRandom)
+           (java.time Duration Instant)
+           (java.util Base64)
+           (javax.crypto Mac)
+           (javax.crypto.spec SecretKeySpec)))
+
+(defn- fail [& msg] (throw (ex-info (apply str msg) {:moldable/error true :wiki/error true})))
+
+(defn hex [^bytes bs] (apply str (map #(format "%02x" %) bs)))
+
+(defn unhex ^bytes [^String s]
+  (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 s))))
+
+(defn- hmac ^bytes [^bytes k ^String message]
+  (let [mac (Mac/getInstance "HmacSHA256")]
+    (.init mac (SecretKeySpec. k "HmacSHA256"))
+    (.doFinal mac (.getBytes message StandardCharsets/UTF_8))))
+
+(defn- random-hex [n]
+  (let [bs (byte-array n)]
+    (.nextBytes (SecureRandom.) bs)
+    (hex bs)))
+
+;; --------------------------------------------------------------------- keepers
+
+(defn file-secret
+  "The root secret's bytes: `given` (hex — an entry point's, from the
+  environment) when there is one, else what the file holds, the file made
+  (readable by its owner only) if it does not exist."
+  ^bytes [^File f given]
+  (if (seq (str given))
+    (unhex (str/trim (str given)))
+    (do (when-not (.exists f)
+          (spit f (str (random-hex 32) "\n"))
+          (try (Files/setPosixFilePermissions (.toPath f) (PosixFilePermissions/fromString "rw-------"))
+               (catch UnsupportedOperationException _ nil)))
+        (unhex (str/trim (slurp f))))))
+
+(defn file-revoked
+  "The set of revoked token identifiers a file lists, one a line (# begins a comment)."
+  [^File f]
+  (if (.exists f)
+    (set (remove #(or (= "" %) (str/starts-with? % "#")) (map str/trim (str/split-lines (slurp f)))))
+    #{}))
+
+(defn file-keeper
+  "A keeper whose secret and revocations are files in `dir`: {:prefix :ops
+  :secret-file (default .moldable-secret) :revoked-file (default
+  .moldable-revoked) :given (the secret, hex, in their place)}."
+  [dir {:keys [prefix ops secret-file revoked-file given]}]
+  (let [sf (io/file dir (or secret-file ".moldable-secret"))
+        rf (io/file dir (or revoked-file ".moldable-revoked"))]
+    {:prefix  (or prefix "mc1_")
+     :ops     (vec ops)
+     :secret  (fn [] (file-secret sf given))
+     :revoked (fn [] (file-revoked rf))
+     :revoke! (fn [id] (spit rf (str id "\n") :append true))}))
+
+;; --------------------------------------------------------------------- tokens
+
+(defn encode
+  "A token's text, from its parts."
+  [{:keys [prefix]} {:keys [id caveats sig]}]
+  (str prefix (.encodeToString (.withoutPadding (Base64/getUrlEncoder))
+                               (.getBytes (json/write-str {"i" id "c" caveats "s" sig}) StandardCharsets/UTF_8))))
+
+(defn decode
+  "Token text -> {:id :caveats :sig}, or nil if it is not one of this keeper's tokens."
+  [{:keys [prefix]} token]
+  (try
+    (when (and (string? token) (str/starts-with? token prefix))
+      (let [m (json/read-str (String. (.decode (Base64/getUrlDecoder) (subs token (count prefix))) StandardCharsets/UTF_8))]
+        (when (and (string? (get m "i")) (string? (get m "s")) (every? string? (get m "c")))
+          {:id (get m "i") :caveats (vec (get m "c")) :sig (get m "s")})))
+    (catch Exception _ nil)))
+
+(defn- check-caveat-text [c]
+  (when (or (str/blank? c) (re-find #"[\r\n]" c))
+    (fail "a caveat is one non-empty line")))
+
+(defn mint
+  "A new token carrying `caveats`, signed with the keeper's root secret."
+  [{:keys [secret] :as keeper} caveats]
+  (run! check-caveat-text caveats)
+  (let [id (random-hex 12)
+        ^bytes root (secret)]
+    (encode keeper {:id id :caveats (vec caveats)
+                    :sig (hex (reduce hmac (hmac root id) caveats))})))
+
+(defn attenuate
+  "The token narrowed by further caveats. Needs no secret: the new signature is
+  derived from the one the token carries."
+  [keeper token caveats]
+  (let [t (or (decode keeper token) (fail "not a capability token"))]
+    (run! check-caveat-text caveats)
+    (encode keeper (-> t
+                (update :caveats into caveats)
+                (assoc :sig (hex (reduce hmac (unhex (:sig t)) caveats)))))))
+
+(defn ref-item
+  "A ref as it is written in a `ref` caveat: its commas (the list separator) and
+  percent signs escaped."
+  [r]
+  (-> (str r) (str/replace "%" "%25") (str/replace "," "%2C")))
+
+(defn- list-of [s] (set (remove #(= "" %) (map str/trim (str/split s #",")))))
+
+(defn- holds?
+  "Does one caveat hold for a request context {:op :ns :model :ref :now}? A
+  caveat about something the request does not involve (an ns caveat on a read)
+  holds — except `ref`, which holds only for a request that names a page it
+  lists: a page-limited token must not open the routes that serve everything."
+  [caveat {:keys [op ns model ref now]}]
+  (let [[kind arg] (str/split caveat #"\s+" 2)
+        arg (or arg "")]
+    (case kind
+      "allow"  (contains? (list-of arg) op)
+      "ns"     (or (nil? ns) (contains? (list-of arg) ns))
+      "model"  (or (nil? model) (contains? (list-of arg) model))
+      "ref"    (boolean (and ref (contains? (list-of arg) (ref-item ref))))
+      "before" (try (.isBefore ^Instant (or now (Instant/now)) (Instant/parse (str/trim arg)))
+                    (catch Exception _ false))
+      ("note" "mode") true
+      false)))
+
+(defn authentic?
+  "Was this token minted with the keeper's root secret, with nothing altered or
+  removed, and not revoked?"
+  [{:keys [secret revoked]} {:keys [id caveats sig]}]
+  (let [^bytes root (secret)]
+    (and (not (contains? (revoked) id))
+         (MessageDigest/isEqual (reduce hmac (hmac root id) caveats)
+                                (try (unhex sig) (catch Exception _ (byte-array 0)))))))
+
+(defn permits?
+  "Do a decoded token's caveats all hold for this request context?"
+  [t ctx]
+  (every? #(holds? % ctx) (:caveats t)))
+
+(defn allowed-ops
+  "The keeper's operations that a list of caveats leaves open (ignoring ns, model and time)."
+  [{:keys [ops]} caveats]
+  (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")) caveats)]
+    (filterv (fn [op] (every? #(holds? % {:op op}) general)) ops)))
+
+;; ------------------------------------------------------------------------ CLI
+
+(defn expiry
+  "\"30d\", \"12h\", \"45m\" -> an Instant that far from now; else an ISO instant."
+  [s]
+  (if-let [[_ n unit] (re-matches #"(\d+)([dhm])" s)]
+    (.plus (Instant/now) (case unit
+                           "d" (Duration/ofDays (parse-long n))
+                           "h" (Duration/ofHours (parse-long n))
+                           "m" (Duration/ofMinutes (parse-long n))))
+    (try (Instant/parse s) (catch Exception _ (fail "bad time '" s "' (use 30d, 12h, 45m, or an ISO instant)")))))
+
+(defn- caveats-from-args
+  "[--allow OPS] [--ns NAMES] [--model IDS] [--ref REFS] [--expires WHEN] [--note TEXT] -> caveats."
+  [ops args]
+  (loop [xs args, out []]
+    (if-let [a (first xs)]
+      (let [v (second xs)]
+        (when (nil? v) (fail a " needs a value"))
+        (recur (drop 2 xs)
+               (conj out (case a
+                           "--allow" (do (when-let [bad (seq (remove (set ops) (list-of v)))]
+                                           (fail "unknown operation(s): " (str/join ", " bad)
+                                                 " (operations: " (str/join ", " ops) ")"))
+                                         (str "allow " v))
+                           "--ns" (str "ns " v)
+                           "--model" (str "model " v)
+                           "--ref" (str "ref " v)
+                           "--expires" (str "before " (expiry v))
+                           "--note" (str "note " v)
+                           (fail "unknown option " a)))))
+      out)))
+
+(defn command
+  "The cap command, for a keeper (`program` is how it is called, in the usage line;
+  `place` is whose secret it is, in a message):
+    mint      [--allow OPS] [--ns NAMES] [--model IDS] [--ref REFS] [--expires WHEN] [--note TEXT]
+    attenuate TOKEN [the same options]     narrow a token (needs no secret)
+    inspect   TOKEN                        show what a token allows
+    revoke    TOKEN                        list its identifier as revoked
+  A token with no `allow` caveat allows every operation. -> exit code."
+  [{:keys [ops revoked revoke!] :as keeper} {:keys [program place]} [sub & args]]
+  (case sub
+    "mint" (do (println (mint keeper (caveats-from-args ops args))) 0)
+    "attenuate" (do (println (attenuate keeper (first args) (caveats-from-args ops (rest args)))) 0)
+    "inspect" (let [t (or (decode keeper (first args)) (fail "not a capability token"))]
+                (println (str "id:       " (:id t)))
+                (println (str "valid:    " (cond (contains? (revoked) (:id t)) "no — revoked"
+                                                 (authentic? keeper t) "yes"
+                                                 :else (str "no — the signature does not match " (or place "this project") "'s secret"))))
+                (println (str "allows:   " (str/join ", " (allowed-ops keeper (:caveats t)))))
+                (doseq [c (:caveats t)] (println (str "caveat:   " c)))
+                0)
+    "revoke" (let [t (or (decode keeper (first args)) (fail "not a capability token"))]
+               (revoke! (:id t))
+               (println (str "revoked " (:id t)))
+               0)
+    (do (binding [*out* *err*]
+          (println "usage:" (or program "cap") "mint|attenuate|inspect|revoke ...  (operations: " (str/join ", " ops) ")"))
+        2)))

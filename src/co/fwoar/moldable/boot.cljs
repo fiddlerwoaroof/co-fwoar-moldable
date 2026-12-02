@@ -26,13 +26,40 @@
                 ;; are the UIs the framework comes with (importing data)
                 (let [names (disj (set (map #(get % "name") (remove #(get % "builtin") uis))) "shell")]
                   (cond
-                    ;; nothing made yet: the designer, on the first document
+                    ;; nothing made yet: the designer, on the first document — for whoever
+                    ;; may design; anyone else is told how to become that
                     (empty? names)
-                    (do (.replaceState js/history nil "" (str (dom/ui-href home) "?design=1&first=designer"))
-                        (route/dispatch!))
+                    (-> (dom/fetch-json (dom/api "session"))
+                        (.catch (fn [_] nil))
+                        (.then (fn [session]
+                                 (if (or (nil? session) (some #{"design"} (get session "ops")))
+                                   (do (.replaceState js/history nil "" (str (dom/ui-href home) "?design=1&first=designer"))
+                                       (route/dispatch!))
+                                   (dom/set-content!
+                                    (str "<h1>Nothing here yet</h1>"
+                                         "<p class=\"g-intro\">This application has no UI of its own, and this session may not design one. "
+                                         "Sign in with a capability that allows <code>design</code>: mint a token "
+                                         "(<code>clojure -M:run DIR cap mint</code>) and open this address with "
+                                         "<code>#cap=&lt;token&gt;</code> after it. What the framework comes with — "
+                                         "Browse, Query, Schema — is in the bar above.</p>"))))))
                     (contains? names home) (client/show home)
                     :else (client/show "")))
                 false)))))
 
-(defonce ^{:doc "The address is shown, once the page is in place and the project's plugins have run."} started
-  (do (.then (plugins/load!) (fn [_] (route/dispatch!))) true))
+(defn- adopt-capability!
+  "Sign in with a capability token handed over in the address's fragment
+  (/#cap=<token>) -> a promise. A fragment is sent to no server and written to
+  no log: the token is traded for an HttpOnly session cookie, and is taken out
+  of the address and the history before anything else happens."
+  []
+  (if-let [[_ token] (re-matches #"#cap=(.+)" (.-hash js/location))]
+    (do (.replaceState js/history nil "" (str (.-pathname js/location) (.-search js/location)))
+        (-> (dom/post-json (dom/api "session") {:token (js/decodeURIComponent token)})
+            (.catch (fn [_] nil))))
+    (js/Promise.resolve nil)))
+
+(defonce ^{:doc "The address is shown, once a capability handed over has been adopted, the page is in place and the project's plugins have run."} started
+  (do (-> (adopt-capability!)
+          (.then (fn [_] (plugins/load!)))
+          (.then (fn [_] (route/dispatch!))))
+      true))

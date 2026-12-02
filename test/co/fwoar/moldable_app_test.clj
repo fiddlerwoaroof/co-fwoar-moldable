@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.app :as app]
+            [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]))
 
@@ -15,7 +16,7 @@
 
 (deftest an-empty-directory-is-an-application
   (let [root (temp-dir)
-        h    (app/handler root)
+        h    (app/handler root {:auth? false})
         get* (fn [uri & [qs]] (h {:request-method :get :uri uri :query-string qs}))
         post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
         body (fn [r] (json/read-str (:body r)))]
@@ -31,7 +32,7 @@
         (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
-        (is (= {"ops" ["design"]} (body (get* "/api/session"))))
+        (is (= {"auth" false "signed_in" false "ops" ["read" "edit" "design"]} (body (get* "/api/session"))))
         (is (= 404 (:status (get* "/api/ui/main")))))
       (testing "a working copy is drawn, saved, and then shown"
         (let [source "{:ui/title \"Main\" :ui/layout [:stack {} [:heading {} \"Hello\"]]}"
@@ -184,7 +185,7 @@
   ;; with a provider active there are models to choose from — Haiku to begin with — and
   ;; the designer may ask; a request that names no model is refused, never given a default
   (let [root (temp-dir)
-        h    (app/handler root)
+        h    (app/handler root {:auth? false})
         get* (fn [uri] (json/read-str (:body (h {:request-method :get :uri uri}))))
         post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
         body (fn [r] (json/read-str (:body r)))
@@ -192,7 +193,7 @@
         source "{:ui/title \"Main\" :ui/layout [:stack {} [:heading {} \"Hello\"]]}"]
     (try
       (is (= {"default" "" "models" []} (get* "/api/models")) "no provider, no model")
-      (is (= {"ops" ["design"]} (get* "/api/session")))
+      (is (= ["read" "edit" "design"] (get (get* "/api/session") "ops")) "no model, nothing to ask")
       ;; a stand-in for the Anthropic provider: what it is sent is kept, nothing leaves the process
       (binding [plugin/*plugin* "anthropic"]
         (models/provider! "anthropic"
@@ -203,7 +204,7 @@
                                                                  "[[\"set-title\", \"Asked\"]]")]))}))
       (is (= ["claude-haiku-5-5" ["claude-haiku-5-5" "claude-sonnet-5-5" "claude-opus-5-5"]]
              (let [m (get* "/api/models")] [(get m "default") (mapv #(get % "id") (get m "models"))])))
-      (is (= {"ops" ["design" "ask"]} (get* "/api/session")))
+      (is (= ["read" "ask" "edit" "design"] (get (get* "/api/session") "ops")))
       (let [r (post "/api/ui-prompt" {"source" source "prompt" "call it Asked"})]
         (is (= 400 (:status r)))
         (is (re-find #"no model was chosen" (get (body r) "error")))
@@ -220,3 +221,66 @@
              (body (post "/api/ui-explain" {"query" "[:find ?e :where [?e :object/id]]" "model" "claude-haiku-5-5"}))))
       (is (= "claude-haiku-5-5" (:model (last @sent))))
       (finally (plugin/forget! "anthropic")))))
+
+(deftest access-is-by-capability
+  ;; each request needs an operation; with no token a visitor may only read, and a token
+  ;; allows what its caveats leave open — narrowed by its holder, never widened
+  (let [root   (temp-dir)
+        h      (app/handler root)
+        keeper (app/keeper root {})
+        call   (fn [method uri body & [token cookie]]
+                 (h (cond-> {:request-method method :uri uri :headers {}}
+                      body   (assoc :body (json/write-str body))
+                      token  (assoc-in [:headers "authorization"] (str "Bearer " token))
+                      cookie (assoc-in [:headers "cookie"] cookie))))
+        body   (fn [r] (json/read-str (:body r)))
+        source "{:ui/title \"Main\" :ui/layout [:stack {} [:heading {} \"Hello\"]]}"
+        save   {"name" "main" "source" source}
+        full   (cap/mint keeper [])
+        reader (cap/attenuate keeper full ["allow read"])
+        maker  (cap/attenuate keeper full ["allow read,design"])]
+    (testing "the secret is the project's, hidden, and never served"
+      (is (.isFile (io/file root ".moldable-secret")))
+      (is (not (str/includes? (:body (call :get "/.moldable-secret" nil)) (str/trim (slurp (io/file root ".moldable-secret")))))))
+    (testing "with no token: reading, and nothing else"
+      (is (= {"auth" true "signed_in" false "ops" ["read"]} (body (call :get "/api/session" nil))))
+      (is (= 200 (:status (call :get "/" nil))) "the page itself is anyone's: there must be something to sign in from")
+      (is (= 200 (:status (call :get "/api/ui" nil))))
+      (is (= 200 (:status (call :post "/api/ui-draft" {"source" source "commands" [] "state" {}}))))
+      (is (= 403 (:status (call :post "/api/ui-save" save))))
+      (is (re-find #"needs the 'design' capability" (get (body (call :post "/api/ui-save" save)) "error")))
+      (is (= 403 (:status (call :post "/api/schema" {"set" {"ident" "book/pages" "kind" "value"}}))))
+      (is (= 403 (:status (call :post "/api/facts" {"assert" {"ref" "a" "attr" ":object/title" "value" "A"}}))))
+      (is (= 403 (:status (call :post "/api/import" {"file" "x.csv"}))))
+      (is (= 403 (:status (call :post "/api/ui-prompt" {"source" source "prompt" "x" "model" "claude-haiku-5-5"}))))
+      (is (not (.exists (io/file root "ui" "main.edn")))))
+    (testing "a token allows what its caveats leave open"
+      (is (= 403 (:status (call :post "/api/ui-save" save reader))))
+      (is (= 200 (:status (call :post "/api/ui-save" save maker))))
+      (is (.isFile (io/file root "ui" "main.edn")))
+      (is (= 403 (:status (call :post "/api/schema" {"set" {"ident" "book/pages" "kind" "value"}} maker))) "design is not edit")
+      (is (= 200 (:status (call :post "/api/schema" {"set" {"ident" "book/pages" "kind" "value"}} full))))
+      (is (= 401 (:status (call :post "/api/ui-save" save (str maker "x")))) "a token altered is no token")
+      (is (= 401 (:status (call :post "/api/ui-save" save (cap/mint (assoc keeper :secret (fn [] (.getBytes "another secret"))) [])))))
+      (let [haiku-only (cap/attenuate keeper full ["allow read,ask" "model claude-haiku-5-5"])
+            r (call :post "/api/ui-prompt" {"source" source "prompt" "x" "model" "claude-opus-5-5"} haiku-only)]
+        (is (= 403 (:status r)) "a token may say which models it may ask")
+        (is (re-find #"does not allow 'ask' with model claude-opus-5-5" (get (body r) "error")))))
+    (testing "signing in trades a token for a cookie the page never sees; signing out drops it"
+      (let [r      (call :post "/api/session" {"token" maker})
+            cookie (get-in r [:headers "Set-Cookie"])]
+        (is (= {"signed_in" true "ops" ["read" "design"]} (body r)))
+        (is (re-find #"^moldable_cap=\S+; Path=/; HttpOnly; SameSite=Strict" cookie))
+        (let [held (first (str/split cookie #";"))]
+          (is (= {"auth" true "signed_in" true "ops" ["read" "design"]} (body (call :get "/api/session" nil nil held))))
+          (is (= 200 (:status (call :post "/api/ui-save" save nil held)))))
+        (is (= 401 (:status (call :post "/api/session" {"token" "nonsense"}))))
+        (is (re-find #"moldable_cap=; .*Max-Age=0" (get-in (call :delete "/api/session" nil) [:headers "Set-Cookie"])))))
+    (testing "a revoked token is refused, and its cookie is no session"
+      ((:revoke! keeper) (:id (cap/decode keeper maker)))
+      (is (= 401 (:status (call :post "/api/ui-save" save maker))))
+      (is (= ["read"] (get (body (call :get "/api/session" nil nil (str "moldable_cap=" maker))) "ops"))))
+    (testing "what anyone may do is the application's to say; checking can be turned off"
+      (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/api/ui" :headers {}}))))
+      (is (= 200 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/" :headers {}}))))
+      (is (= 200 (:status ((app/handler root {:auth? false}) {:request-method :post :uri "/api/ui-save" :body (json/write-str save)})))))))
