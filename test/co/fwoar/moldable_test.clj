@@ -211,6 +211,23 @@
           (is (not (contains? (first es) ":wine/bad")))))
       (finally (plugin/forget! "cal")))))
 
+(deftest a-slot-takes-an-object-typed-plainly
+  ;; in the designer's State pane a person types an object's id as it is; EDN is read where it is written as EDN
+  (let [doc  {:ui/title "T" :ui/layout [:stack]}
+        slot (fn [text] (get-in (ui/edit doc nil ["set-slot" "s" text]) [:ui/state :s]))]
+    (is (= "composer:mozart" (slot "composer:mozart")) "an id is the id, not a symbol nothing matches")
+    (is (= "composer:mozart" (slot " composer:mozart ")))
+    (is (= "composer:mozart" (slot "\"composer:mozart\"")) "in quotes it is the same string")
+    (is (= "thomas-aquinas" (slot "thomas-aquinas")))
+    (is (= 1815 (slot "1815")))
+    (is (= true (slot "true")))
+    (is (nil? (slot "nil")))
+    (is (nil? (slot "")))
+    (is (= :k (slot ":k")))
+    (is (= [1 2] (slot "[1 2]")))
+    (is (= "two words" (slot "two words")))
+    (is (thrown? clojure.lang.ExceptionInfo (slot "[1 2")) "what is written as EDN and is not readable is still refused")))
+
 (deftest providers-are-activated-by-the-environment
   ;; the framework's own providers are plugins on its classpath; which are loaded is
   ;; decided by an environment passed in (an entry point's), never read here

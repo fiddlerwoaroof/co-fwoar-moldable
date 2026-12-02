@@ -335,18 +335,24 @@
       (dom/html!
        el
        (str "<h4>Slots</h4>"
+            "<p class=\"ud-doc\">A slot remembers a choice — which composer was clicked. What is written here is "
+            "what the screen <em>starts</em> with: leave it empty for nothing chosen, or type an object's id "
+            "(as its address has it) to start with that one chosen.</p>"
             (str/join (for [s slot-names]
                         (str "<div class=\"ud-slot\"><code>" (esc s) "</code>"
-                             "<input data-slot-value=\"" (esc s) "\" value=\"" (esc (get slots s)) "\" placeholder=\"initial value (EDN)\" />"
+                             "<input data-slot-value=\"" (esc s) "\" value=\"" (esc (get slots s)) "\" placeholder=\"starts empty — or an object's id, or a value\" />"
                              "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>")))
-            "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"new slot\" /><button data-slot-add>add</button></div>"
-            "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs; a command "
-            "sets one with <code>[:set :slot :arg]</code>.</p>"
+            "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add>add</button></div>"
+            "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
+            "until the slot holds something); a command sets one with <code>[:set :slot :arg]</code>.</p>"
             (str/join
-             (for [[k hint] [["commands" "name → {:doc :key :args [[name type]] :do [[effect …]]}"]
-                             ["translators" "[{:from type :gesture :select :command [name :object] :when query}]"]
-                             ["types" "{type {:isa supertype}}"]]]
-               (str "<h4>" k "</h4><p class=\"ud-doc\"><code>" (esc hint) "</code></p>"
+             (for [[k what hint] [["commands" "What a click can do. Each has a name, the arguments it takes — a name and the type of thing it must be — and what it does with them: usually, put one in a slot."
+                                   "name → {:doc :key :args [[name type]] :do [[effect …]]}"]
+                                  ["translators" "Which command a click runs, said for a type of thing: a click on any composer, wherever one is shown, runs the command named, with :object standing for the one clicked."
+                                   "[{:from type :gesture :select :command [name :object] :when query}]"]
+                                  ["types" "Rarely needed: the types of plain values (a year, a word) this screen makes clickable. Objects have their types already."
+                                   "{type {:isa supertype}}"]]]
+               (str "<h4>" k "</h4><p class=\"ud-doc\">" (esc what) "</p><p class=\"ud-doc\"><code>" (esc hint) "</code></p>"
                     "<textarea data-key=\"" k "\" rows=\"" (if (= k "types") 2 6) "\" spellcheck=\"false\">"
                     (esc (or (get keys k) "")) "</textarea>")))))
 

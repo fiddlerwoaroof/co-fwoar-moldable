@@ -2170,6 +2170,19 @@
 
 (defn- kw [x] (if (keyword? x) x (keyword (str/replace (str x) #"^:" ""))))
 
+(defn- slot-text
+  "What was typed for a slot's value -> the value. It is read as EDN where it is
+  written as EDN (a string in quotes, a number, a keyword, a vector, nil, true);
+  anything else is what a person types to say an object — its id, plainly:
+  composer:mozart, not \"composer:mozart\" — and is that text."
+  [text]
+  (let [t (str/trim (str text))]
+    (cond
+      (re-find #"^[\"\[\{\(:#\\]" t)                     (read-edn t)
+      (contains? #{"nil" "true" "false"} t)                (read-edn t)
+      (re-matches #"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?" t) (read-edn t)
+      :else                                                t)))
+
 (defn- coerce
   "A prop's value as a designer sends it (JSON) -> the value the document holds:
   text for a :string, a number, a keyword for a :source or :slot, and EDN text
@@ -2214,7 +2227,7 @@
    "set-text"      {:args ["path" "strings"] :doc "set the strings of a :text or :heading"}
    "set-source"    {:args ["name" "query" "inputs"] :doc "add or change a data source: a Datalog query and the inputs for its :in"}
    "remove-source" {:args ["name"] :doc "remove a data source"}
-   "set-slot"      {:args ["name" "initial value"] :doc "add or change a slot of the state"}
+   "set-slot"      {:args ["name" "initial value"] :doc "add or change a slot of the state; the value is EDN, or an object's id written plainly"}
    "remove-slot"   {:args ["name"] :doc "remove a slot of the state"}
    "set-key"       {:args ["key" "value"] :doc "replace one top-level key of the document (:ui/commands, :ui/translators, …) with EDN"}
    "replace"       {:args ["document"] :doc "replace the whole document with EDN text"}})
@@ -2325,7 +2338,7 @@
       "set-slot"
       (let [[n v] args]
         (when (str/blank? (str n)) (fail "a slot needs a name"))
-        (assoc-in doc [:ui/state (kw n)] (when-not (str/blank? (str v)) (read-edn v))))
+        (assoc-in doc [:ui/state (kw n)] (when-not (str/blank? (str v)) (slot-text v))))
 
       "remove-slot" (update doc :ui/state dissoc (kw (first args)))
 
