@@ -37,6 +37,9 @@
   (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {}
          :draw nil :source nil}))
 
+(defonce ^{:doc "Escape was just used for something inside a sheet (a menu, a pending
+  choice): the sheet it was pressed in stays."} escape-used (atom false))
+
 (defonce ^{:doc "The view last chosen for each type of object, so walking from
   person to person stays on \"Works\"."} tabs (atom {}))
 
@@ -114,7 +117,7 @@
   ([root shown?]
    (doseq [[_ f] @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
    ;; a :dialog whose slot holds something is shown as a sheet
-   (sheet/attach! (or (dom/closest root ".ui-root") root))
+   (sheet/attach! (or (dom/closest root ".ui-root") root) (fn [] @escape-used))
    (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))
            :let [view (dom/data fig "view")]
            :when (and (= "graph" view)
@@ -172,12 +175,28 @@
 
 ;; ------------------------------------------------------------------- redrawing
 
+;; ------------------------------------------------------------------- gestures
+;;
+;; What a gesture answers with — the line saying what a click would do, the menu,
+;; an entity described — is put **where the gesture was made**. A sheet (a modal
+;; <dialog>) is over the UI and everything outside it is inert, so while one is
+;; open those are the sheet's: its own line (its place kept, so nothing moves
+;; when it is written), a menu inside it and over it, the description in it.
+;; And Escape undoes one thing, the innermost: a menu, then a pending choice
+;; (accepting), then the sheet.
+
+(defn- open-sheet
+  "The sheet a gesture is made in while one is open: the last opened."
+  []
+  (last ($$ js/document "dialog.ui-sheet[open]")))
+
 (defn- pointer-doc!
   "Say, in the line under the UI, what a click on what is pointed at would do.
   While a sheet is open the line under the UI is behind it: the sheet has a line
-  of its own (made when first needed), and the one behind is left empty."
+  of its own (drawn with it; made here where it is not), and the one behind is
+  left empty."
   [text]
-  (if-let [sheet ($ "dialog.ui-sheet[open]")]
+  (if-let [sheet (open-sheet)]
     (let [line (or ($ sheet ":scope > .ui-pointer-doc")
                    (let [el (.createElement js/document "div")]
                      (set! (.-className el) "ui-pointer-doc mono")
@@ -270,7 +289,15 @@
       "navigate" (do (when-let [o (object a)] (dom/navigate! (dom/ns-href o))) (done false))
       "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
       "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
-      "describe" (let [box ($ "#ui-entity")]
+      "describe" (let [box (if-let [sheet (open-sheet)]
+                             ;; in a sheet: described in it, above what it shows
+                             (or ($ sheet ":scope > .g-entity")
+                                 (let [el (.createElement js/document "div")]
+                                   (set! (.-className el) "g-entity ui-sheet-entity")
+                                   (set! (.-hidden el) true)
+                                   (.insertBefore sheet el ($ sheet ":scope > .ui-sheet-body"))
+                                   el))
+                             ($ "#ui-entity"))]
                    (if (and box (map? a) (some? (:eid a)))
                      (-> (dom/describe-entity! box (:eid a))
                          (.catch (fn [e]
@@ -506,12 +533,24 @@
                    (when-let [b (dom/closest (.-target ev) "button")]
                      (close-menu!)
                      (fire! (nth items (js/Number (dom/data b "i"))) p))))
-        (.appendChild (.-body js/document) menu)
-        ;; kept inside the window: on a narrow screen the point touched is often near its edge
-        (let [left-most (+ (.-scrollX js/window) 8)
-              right-most (- (+ (.-scrollX js/window) (.-innerWidth js/window)) (.-offsetWidth menu) 8)]
-          (set! (.. menu -style -left) (str (max left-most (min x right-most)) "px"))
-          (set! (.. menu -style -top) (str y "px")))
+        (if-let [sheet (open-sheet)]
+          ;; in a sheet: the menu is the sheet's (what is outside a modal sheet is
+          ;; inert) and over it (a popover: in the top layer, not cut off by the
+          ;; sheet's box), at the point touched in the window
+          (do (.appendChild sheet menu)
+              (.setAttribute menu "popover" "manual")
+              (when (.-showPopover menu) (.showPopover menu))
+              (let [x (- x (.-scrollX js/window))
+                    y (- y (.-scrollY js/window))
+                    right-most (- (.-innerWidth js/window) (.-offsetWidth menu) 8)]
+                (set! (.. menu -style -left) (str (max 8 (min x right-most)) "px"))
+                (set! (.. menu -style -top) (str y "px"))))
+          (do (.appendChild (.-body js/document) menu)
+              ;; kept inside the window: on a narrow screen the point touched is often near its edge
+              (let [left-most (+ (.-scrollX js/window) 8)
+                    right-most (- (+ (.-scrollX js/window) (.-innerWidth js/window)) (.-offsetWidth menu) 8)]
+                (set! (.. menu -style -left) (str (max left-most (min x right-most)) "px"))
+                (set! (.. menu -style -top) (str y "px")))))
         true))))
 
 ;; ------------------------------------------------------------- the long press
@@ -669,9 +708,16 @@
              (fn [ev]
                (when (and (showing? (:name @rt)) (:table @rt))
                  (cond
+                   ;; Escape undoes one thing, the innermost: a menu, else a pending
+                   ;; choice. (A sheet then stays: its own Escape comes after this.)
                    (= "Escape" (.-key ev))
-                   (do (close-menu!)
-                       (when-let [{:keys [reject]} (:accepting @rt)] (reject (js/Error. "aborted"))))
+                   (let [menu?     (some? ($ ".ui-menu"))
+                         accepting (:accepting @rt)]
+                     (when (or menu? accepting)
+                       (reset! escape-used true)
+                       (js/setTimeout (fn [] (reset! escape-used false)) 0))
+                     (cond menu?     (close-menu!)
+                           accepting ((:reject accepting) (js/Error. "aborted"))))
 
                    ;; keystroke accelerators: a command's :key, when not typing somewhere
                    (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (:accepting @rt)

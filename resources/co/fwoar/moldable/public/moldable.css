@@ -1456,11 +1456,31 @@ dialog.ui-sheet {
 dialog.ui-sheet[data-sheet] {
   width: min(44rem, 94vw);
 }
-/* what a click would do, said in the sheet while it is open (the line under the UI is behind it) */
+/* what a click would do, said in the sheet while it is open (the line under the UI is
+   behind it). The line is drawn with the sheet and keeps its height when empty, so the
+   sheet does not move when it is written; a long hint is cut, not wrapped. */
 dialog.ui-sheet > .ui-pointer-doc {
   position: static;
-  padding: 0.3rem 1.1rem;
+  box-sizing: border-box;
+  height: 2.2rem;
+  padding: 0.5rem 1.1rem 0;
   background: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* an entity described in a sheet: above what the sheet shows */
+dialog.ui-sheet > .ui-sheet-entity {
+  margin: 0;
+  padding: 0.8rem 1.1rem 0;
+}
+/* the menu raised in a sheet: over it (a popover), where the pointer was in the window */
+.ui-menu[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  overflow: visible;
+  color: inherit;
 }
 dialog.ui-sheet::backdrop {
   background: rgba(34, 28, 18, 0.35);

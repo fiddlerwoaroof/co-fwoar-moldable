@@ -1432,6 +1432,9 @@
                     "<header class=\"ui-sheet-head\"><span class=\"ui-sheet-title\">" (esc (str title)) "</span>"
                     "<button class=\"ui-sheet-close\" aria-label=\"close\"" (command-attr ["clear-slot" (name (:name slot))]) ">✕</button></header>"
                     "<div class=\"ui-sheet-body\">" (apply str (map draw children)) "</div>"
+                    ;; where what a click would do is said while the sheet is open: its place
+                    ;; is kept, so nothing moves when it is written
+                    "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"
                     "</dialog>")))})
 
 (register! :field

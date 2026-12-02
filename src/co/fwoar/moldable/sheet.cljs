@@ -68,12 +68,16 @@
 
 (defn attach!
   "A document's :dialog sheets: one whose slot holds something is shown; closing
-  it (Esc) runs its ✕, which empties the slot."
-  [root]
-  (doseq [sheet ($$ root "dialog.ui-sheet[data-sheet]")]
-    (when (and (dom/data sheet "open") (not (.-open sheet)))
-      (.showModal sheet)
-      (dom/on! sheet "cancel"
-               (fn [ev]
-                 (.preventDefault ev)
-                 (some-> ($ sheet ".ui-sheet-close") .click))))))
+  it (Esc) runs its ✕, which empties the slot — unless that Escape was used for
+  something inside the sheet (`used?`: a menu, a pending choice), which is all
+  it then undoes."
+  ([root] (attach! root (constantly false)))
+  ([root used?]
+   (doseq [sheet ($$ root "dialog.ui-sheet[data-sheet]")]
+     (when (and (dom/data sheet "open") (not (.-open sheet)))
+       (.showModal sheet)
+       (dom/on! sheet "cancel"
+                (fn [ev]
+                  (.preventDefault ev)
+                  (when-not (used?)
+                    (some-> ($ sheet ".ui-sheet-close") .click))))))))
