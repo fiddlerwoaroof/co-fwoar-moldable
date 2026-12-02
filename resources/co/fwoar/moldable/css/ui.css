@@ -1213,3 +1213,25 @@ dialog.ui-sheet::backdrop {
 .ui-edit-form > .ui-button {
   justify-self: start;
 }
+
+/* a query written and run (the :query component) */
+.ui-query .ui-form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 60rem;
+}
+.ui-query-text {
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--rule);
+  background: var(--paper-card, #fbf7ee);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+.ui-query .ui-form > .ui-button {
+  justify-self: start;
+}
+.ui-query-out {
+  margin-top: 1rem;
+}

@@ -1,0 +1,25 @@
+;; One object: what the graph says of it (to add to and take from), what it points to and
+;; what points to it, and its text. Where a click on an object leads; shown at /ui/inspect
+;; in an application that has not made an `inspect` of its own.
+{:ui/title "Object"
+ :ui/doc   "One object: its facts, to assert and retract; the objects it points to and those that point to it; its text."
+ :ui/exemplifies [:facts :markdown]
+ :ui/state {:path nil}
+ :ui/sources
+ {;; only attributes that hold an object: a number is not taken for one
+  :out {:query  [:find ?a ?o
+                 :in $ ?e
+                 :where [?e ?a ?o] [?attr :attr/ident ?a] [?attr :attr/kind "ref"]]
+        :inputs [[:state :path]]}
+  :in  {:query  [:find ?s ?a
+                 :in $ ?e
+                 :where [?s ?a ?e] [?attr :attr/ident ?a] [?attr :attr/kind "ref"]]
+        :inputs [[:state :path]]}}
+ :ui/layout
+ [:stack
+  [:input {:slot :path :label "object" :placeholder "its id, e.g. person:ada"}]
+  [:facts {:slot :path}]
+  [:row
+   [:table {:source :out :title "Points to"}]
+   [:table {:source :in :title "Pointed to by"}]]
+  [:markdown {:object [:state :path]}]]}

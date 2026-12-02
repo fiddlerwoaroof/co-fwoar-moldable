@@ -14,6 +14,9 @@
 
 (def home "The document an application opens on." "main")
 
+;; an object's address here: the screen that shows one (ui/inspect), as the server gives it
+(dom/host! {:href (fn [ref] (str (dom/ui-href "inspect") "?path=" (js/encodeURIComponent ref)))})
+
 (client/effect!
  "show-home"
  (fn [_ _]

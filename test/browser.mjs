@@ -101,6 +101,29 @@ try {
       const gone = await until(() => !row());
       return [before.includes(":person/born"), added, !!gone]`),
     [true, "Countess", true]);
+
+  await goto("/ui/browse");
+  check("the screens are linked — the one being shown is marked — and the graph is browsed: a type clicked shows its objects, an object clicked opens it",
+    await page(`const nav = [...document.querySelectorAll(".moldable-nav a")].map((a) => [a.textContent, a.classList.contains("active")]);
+      const kind = await until(() => [...document.querySelectorAll('.ui-root [data-pt="kind"]')].find((x) => x.textContent === "person"));
+      click(kind);
+      const row = await until(() => [...document.querySelectorAll(".ui-root a[data-pobj]")].find((a) => a.dataset.pobj === "person:1"));
+      const type = new URLSearchParams(location.search).get("type");
+      click(row);
+      await until(() => location.pathname === "/ui/inspect");
+      const fact = await until(() => [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/name"));
+      return [nav, type, location.pathname + location.search, fact && fact.children[1].textContent]`),
+    [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false]],
+     "=person", "/ui/inspect?path=person%3A1", "Ada Lovelace"]);
+
+  await goto("/ui/query");
+  check("a query is written and run in the page, and is in the address",
+    await page(`const box = await until(() => document.querySelector(".ui-query textarea"));
+      box.value = '[:find ?n :where [?e :person/born ?b] [(< ?b 1900)] [?e :person/name ?n]]';
+      click(document.querySelector(".ui-query [data-submit-command]"));
+      const out = await until(() => { const o = document.querySelector(".ui-query-out"); return o && o.textContent.includes("Ada Lovelace") && o.textContent; });
+      return [!!out, out && !out.includes("Grace Hopper"), (new URLSearchParams(location.search).get("q") || "").includes("person/born")]`),
+    [true, true, true]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

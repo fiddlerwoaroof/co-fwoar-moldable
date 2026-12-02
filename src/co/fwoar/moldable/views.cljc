@@ -518,10 +518,14 @@
     (if (and (= ins ["$" "?page"]) page-ref) [page-ref] [])))
 
 (defn explorer-href
-  "The /graph explorer's address for a query (graph.js graphHref)."
+  "Where a query is explored — written out, to change and run again: the
+  application's (the host's :explorer-href, (fn [src inputs view])), else an
+  explorer at /graph."
   [src inputs view]
-  (str "/graph?q=" (enc src) (apply str (for [x inputs] (str "&in=" (enc x))))
-       (when (not= view "table") (str "&view=" view))))
+  (if-let [f (:explorer-href @g/host)]
+    (f src inputs view)
+    (str "/graph?q=" (enc src) (apply str (for [x inputs] (str "&in=" (enc x))))
+         (when (not= view "table") (str "&view=" view)))))
 
 (defn block
   "A whole ```datalog block, rendered: the figure graph.js would have built and

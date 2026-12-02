@@ -1,11 +1,26 @@
 ;; The frame of an application that has not made its own: the routes — which address shows
-;; what — and the one place a UI is put. A project's ui/shell.edn takes its place.
+;; what — the links between its screens, and the one place a UI is put. A project's
+;; ui/shell.edn takes its place.
 {:ui/title "App"
- :ui/doc   "The application's frame: its routes, and the place a UI is shown in."
+ :ui/doc   "The application's frame: its routes, the links between its screens, and the place a UI is shown in."
+ :ui/sources
+ {;; what is being shown, live: the router's
+  :current {:from :route :relation :current}}
  :ui/layout
  [:region {:name "shell"}
   [:el {:hidden true}
-   [:router {:routes [["/"            "show-home"]
+   [:router {:as :route
+             :routes [["/"            "show-home"]
                       ["/ui"          "show-ui" {:name ""}]
                       ["/ui/{name*}"  "show-ui"]]}]]
+  ;; the screens the framework comes with, and the application's own
+  [:el {:tag "nav" :class "moldable-nav"}
+   [:links {:follows :current
+            :items [["Home" "/" "ui:main"]
+                    ["UIs" "/ui" "ui:"]
+                    ["Browse" "/ui/browse" "ui:browse"]
+                    ["Query" "/ui/query" "ui:query"]
+                    ["Facts" "/ui/facts" "ui:facts"]
+                    ["Schema" "/ui/schema" "ui:schema"]
+                    ["Import" "/ui/import" "ui:import"]]}]]
   [:el {:tag "main" :id "article"}]]}

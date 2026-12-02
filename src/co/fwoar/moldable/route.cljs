@@ -133,12 +133,14 @@
   "Say what is being shown: the page (its ref) and the part of the viewer it
   belongs to (\"index\", \"graph\", \"ui\" …), either of which may be nil. It is
   the router's live data: a row for each, keyed by the page's ref and by
-  \"route:<part>\", which whatever follows the router marks its own row by."
+  \"route:<part>\" — and, where a UI is shown, by \"ui:<its name>\" (the list of
+  UIs is \"ui:\") — which whatever follows the router marks its own row by."
   [part ref]
   (let [cur (dom/current)]
     (live/publish! (live-name)
                    (cond-> []
                      (seq ref)  (conj [ref (get cur "kind") (get cur "path")])
+                     (= "ui" (get cur "kind")) (conj [(str "ui:" (get cur "name")) "ui" nil])
                      (seq part) (conj [(str "route:" part) (get cur "kind") (get cur "path")])))))
 
 ;; ------------------------------------------------------ address -> command

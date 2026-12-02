@@ -17,6 +17,7 @@
              :href        (fn [ref]) -> an object's address
              :colors      (fn []) -> {:ns of a described object -> the colour of its node in a graph}
              :link-attr   the attribute by which one object links to another, drawn among a graph's nodes
+             :explorer-href (fn [src inputs view]) -> where a query is explored (default /graph?q=…)
              :ident       the attribute an object is named by in a transaction's lookup refs ([\":node/ref\" \"x\"])})
 
   Without a host an entity is its id: no refs, no titles, the type `entity`.

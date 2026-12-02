@@ -26,7 +26,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["facts" true] ["import" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"ops" ["design"]} (body (get* "/api/session"))))
@@ -38,7 +38,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["facts" true] ["import" true] ["main" nil] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["browse" true] ["facts" true] ["import" true] ["inspect" true] ["main" nil] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))))
@@ -123,6 +123,25 @@
               "each change is one more transaction, in order")
           (post "/api/schema" {"remove" ":book/pages"})
           (is (not (contains? (json/read-str (slurp (io/file root "graph" "schema.json"))) ":book/pages")))))
+      (testing "the screens are linked, and the graph can be browsed: its types, an object, a query"
+        (let [draw (fn [name state] (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))))
+              frame (:body (get* "/"))]
+          (is (str/includes? frame "<nav class=\"moldable-nav\">"))
+          (is (str/includes? frame "<a href=\"/ui/browse\" data-follows=\"route/current\" data-key=\"ui:browse\">Browse</a>"))
+          (doseq [n ["browse" "inspect" "query" "facts" "schema" "import"]]
+            (is (= [] (get (draw n {}) "problems")) (str n " is a sound document")))
+          (let [html (get (draw "browse" {"type" "=scientist"}) "html")]
+            (is (str/includes? html "data-pt=\"kind\"") "a type is something to click")
+            (is (str/includes? html "href=\"/ui/inspect?path=scientist%3A2\"") "an object leads to its screen")
+            (is (str/includes? html "Grace Hopper")))
+          (is (str/includes? (get (draw "browse" {}) "html") "href=\"/ui/query?q=%3D%5B%3Afind")
+              "a view's query opens on the query screen")
+          (let [html (get (draw "inspect" {"path" "book:sicp"}) "html")]
+            (is (str/includes? html "<td class=\"mono\">:object/title</td><td>SICP</td>")))
+          (let [html (get (draw "query" {"q" "=[:find ?t :where [?e :object/title ?t] [?e :object/type \"scientist\"]]"}) "html")]
+            (is (str/includes? html "Barbara Liskov"))
+            (is (str/includes? html "data-submit-command")))
+          (is (str/includes? (get (draw "query" {"q" "=[:find ?t :where"}) "html") "query error"))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")

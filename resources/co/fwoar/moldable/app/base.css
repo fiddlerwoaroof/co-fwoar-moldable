@@ -30,10 +30,35 @@ body.moldable-app {
   line-height: 1.5;
 }
 body.moldable-app #shell { min-height: 100%; }
-body.moldable-app #article { min-height: 100vh; padding: 1.2rem 1.6rem; container-type: inline-size; }
+body.moldable-app #article { min-height: calc(100vh - 2.6rem); padding: 1.2rem 1.6rem; container-type: inline-size; }
 body.moldable-app a.wl { color: var(--oxblood); }
 body.moldable-app .mono { font-family: var(--mono); font-size: 0.82em; }
 body.moldable-app h1 { font-family: var(--display); font-weight: 500; margin: 0 0 0.8rem; }
 /* the designer has the whole page */
 body.moldable-app #article:has(> .ud) { padding: 0; }
-body.moldable-app #article > .ud { min-height: 100vh; padding: 0 1rem 1rem; }
+body.moldable-app #article > .ud { min-height: calc(100vh - 2.6rem); padding: 0 1rem 1rem; }
+/* the links between the screens: a line across the top, the one being shown marked */
+body.moldable-app .moldable-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.2rem;
+  align-items: center;
+  min-height: 2.6rem;
+  padding: 0 1.6rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-card);
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+}
+body.moldable-app .moldable-nav a {
+  color: var(--ink-soft);
+  text-decoration: none;
+  padding: 0.6rem 0;
+  border-bottom: 2px solid transparent;
+}
+body.moldable-app .moldable-nav a:hover { color: var(--ink); }
+body.moldable-app .moldable-nav a.active { color: var(--oxblood); border-bottom-color: var(--oxblood); }
+@media (pointer: coarse) {
+  body.moldable-app .moldable-nav a { padding: 0.9rem 0.2rem; }
+}

@@ -1483,6 +1483,40 @@
                        ;; its text is not at hand: whoever is drawing fetches it and draws again
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))})
 
+;; A query written and run. A component starts no query of its own: this one is
+;; handed the ability to run the text it is given (:query), under the limits any
+;; query has, and draws what comes back.
+
+(capability! :query
+  "(fn [text view]) -> a query a person wrote, run over the graph and drawn in a view (\"table\" \"graph\" \"timeline\" \"tree\"): {:html :status :rows}."
+  (fn [env]
+    (fn [text view]
+      ;; a query that cannot be read or run is said so, where its answer would be
+      (try (views/render (:snapshot env) (str text) [] (or view "table") {})
+           (catch #?(:clj Exception :cljs :default) e
+             {:html (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>")})))))
+
+(register! :query
+  {:kind :control
+   :doc "a query written and run: a box for a Datalog query, and what the graph answers"
+   :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
+           :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}}
+   :needs #{:query}
+   :render (fn [{:keys [query]} {:keys [slot view]} _]
+             (let [slot-name (name (:name slot))
+                   held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+                   text (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
+                   {:keys [html status]} (when (seq (str held)) (query held view))]
+               (str "<div class=\"ui-query ui-part\">"
+                    "<div class=\"ui-form\">"
+                    "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">" (esc text) "</textarea>"
+                    "<button class=\"ui-button\" data-submit-command=\"" (attr-json ["set-slot" slot-name]) "\">Run</button>"
+                    "</div>"
+                    (when html
+                      (str (when (seq (str status)) (str "<p class=\"ui-import-what mono\">" (esc status) "</p>"))
+                           "<div class=\"ui-query-out\">" html "</div>"))
+                    "</div>")))})
+
 ;; The graph edited: its attributes, and what it says of one object. What there
 ;; is to show is the application's to give (:schema, :facts) and a change is a
 ;; command (schema-set, schema-remove, fact-assert, fact-retract) whose effect

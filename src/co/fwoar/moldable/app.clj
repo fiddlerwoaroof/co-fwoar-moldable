@@ -62,10 +62,17 @@
              :describe     describe
              :primary-type (fn [db eid] (or (:object/type (d/entity db eid)) "entity"))
              :href         (fn [ref] (str "/ui/inspect?path=" (java.net.URLEncoder/encode (str ref) "UTF-8")))
-             :link-attr    :object/links})
+             :link-attr    :object/links
+             ;; a view's query is explored on the query screen (ui/query), where it is
+             ;; written out to change and run (what it was given as input is not carried)
+             :explorer-href (fn [src _inputs _view]
+                              (str "/ui/query?q=" (java.net.URLEncoder/encode (str "=" src) "UTF-8")))})
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
-                     :builtin {"import" (resource-text "app/ui/import.edn")
+                     :builtin {"browse"  (resource-text "app/ui/browse.edn")
+                               "inspect" (resource-text "app/ui/inspect.edn")
+                               "query"   (resource-text "app/ui/query.edn")
+                               "import" (resource-text "app/ui/import.edn")
                                "schema" (resource-text "app/ui/schema.edn")
                                "facts"  (resource-text "app/ui/facts.edn")}
                      :declare-hint "assert it as a type ({\":type/name\" …}) in a transaction under graph/"}))
