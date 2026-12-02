@@ -14,8 +14,11 @@
                                f(args, at) -> whether the state changed (or a
                                promise of that); args is an array, a presentation
                                an object {object, type, eid, el}
-    onDraw(f)                  f(root) on each drawn UI or part of one
-    onAttach(f)                f(root) when the listener is put on a UI's root
+    onDraw(f, key)             f(root) on each drawn UI or part of one; `key`
+                               (optional) names the hook: registered again under
+                               it — code reloaded while it is worked on — it is
+                               replaced, not added
+    onAttach(f, key)           f(root) when the listener is put on a UI's root
     runCommand(command)        run a command [name, arg ...] -> a promise
     publish(source, rows)      a live source's rows (arrays)
     state()                    the slots of the UI that is showing
@@ -40,8 +43,8 @@
    "effect"     (fn [name f]
                   (client/effect! name (fn [args at] (f (clj->js (vec (take-while some? args))) at)))
                   nil)
-   "onDraw"     (fn [f] (client/on-draw! f) nil)
-   "onAttach"   (fn [f] (client/on-attach! f) nil)
+   "onDraw"     (fn [f key] (client/on-draw! key f) nil)
+   "onAttach"   (fn [f key] (client/on-attach! key f) nil)
    "runCommand" (fn [command] (client/run-command! (js->clj command) {} nil))
    "publish"    (fn [source rows] (live/publish! source (js->clj rows)) nil)
    "state"      (fn [] (clj->js (:state @client/rt)))

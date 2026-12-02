@@ -22,8 +22,17 @@
   [name f]
   (call "effect" name (fn [args at] (f (js->clj args :keywordize-keys true) at))))
 
-(defn on-draw! "Have `f` (fn [root]) run on each drawn UI or part of one." [f] (call "onDraw" f))
-(defn on-attach! "Have `f` (fn [root]) run when the listener is put on a UI's root." [f] (call "onAttach" f))
+(defn on-draw!
+  "Have `f` (fn [root]) run on each drawn UI or part of one. `key` names the hook:
+  give one, and reloading the plugin while it is worked on replaces the hook
+  where it would otherwise add a second."
+  ([f] (call "onDraw" f nil))
+  ([key f] (call "onDraw" f (str key))))
+
+(defn on-attach!
+  "Have `f` (fn [root]) run when the listener is put on a UI's root; `key` as for `on-draw!`."
+  ([f] (call "onAttach" f nil))
+  ([key f] (call "onAttach" f (str key))))
 (defn run-command! "Run a command [name arg ...] -> a promise." [command] (call "runCommand" (clj->js command)))
 (defn publish! "A live source's rows." [source rows] (call "publish" source (clj->js rows)))
 (defn state "The slots of the UI that is showing." [] (js->clj (call "state")))

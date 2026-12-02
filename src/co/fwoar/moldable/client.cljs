@@ -57,13 +57,29 @@
 (defn value-text "An effect's argument that is a value, as its text (without the mark of one)." [x]
   (let [v (str (plain x))] (if (str/starts-with? v "=") (subs v 1) v)))
 
-(defonce ^{:doc "What else is done to a UI once it is drawn: [(fn [root])]."} drawn (atom []))
-(defn on-draw! "Have `f` (fn [root]) run on each drawn UI or part of one (to enhance what was drawn)." [f]
-  (swap! drawn conj f) nil)
+;; What an application (or a plugin) adds to a drawing, and to a root's listeners.
+;; A hook may be given a key: registering under the same key again replaces it —
+;; which is what code reloaded into an open page (a watching compiler) does, so
+;; a keyed hook is not run twice after a reload. Without a key each call adds one.
 
-(defonce ^{:doc "What else listens on a UI's root: [(fn [root])]."} attached (atom []))
-(defn on-attach! "Have `f` (fn [root]) run when the listener is put on a UI's root (to add its own)." [f]
-  (swap! attached conj f) nil)
+(defn- add-hook [hooks k f]
+  (if (and (some? k) (some #(= k (first %)) hooks))
+    (mapv (fn [[k' f']] (if (= k k') [k f] [k' f'])) hooks)
+    (conj hooks [k f])))
+
+(defonce ^{:doc "What else is done to a UI once it is drawn: [[key (fn [root])] ...]."} drawn (atom []))
+(defn on-draw!
+  "Have `f` (fn [root]) run on each drawn UI or part of one (to enhance what was
+  drawn); `key` names the hook, so that registering it again replaces it."
+  ([f] (on-draw! nil f))
+  ([key f] (swap! drawn add-hook key f) nil))
+
+(defonce ^{:doc "What else listens on a UI's root: [[key (fn [root])] ...]."} attached (atom []))
+(defn on-attach!
+  "Have `f` (fn [root]) run when the listener is put on a UI's root (to add its
+  own); `key` as for `on-draw!`."
+  ([f] (on-attach! nil f))
+  ([key f] (swap! attached add-hook key f) nil))
 
 (defn- env [] (select-keys @rt [:table :context :tested]))
 
@@ -96,7 +112,7 @@
   box, so one in a hidden tab waits until its tab is shown (`shown?`)."
   ([root] (hydrate! root false))
   ([root shown?]
-   (doseq [f @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
+   (doseq [[_ f] @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
    ;; a :dialog whose slot holds something is shown as a sheet
    (sheet/attach! (or (dom/closest root ".ui-root") root))
    (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))
@@ -620,7 +636,7 @@
                    (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
                      (.preventDefault ev)))))
       (long-press! root presentation-at)
-      (doseq [f @attached] (f root)))))
+      (doseq [[_ f] @attached] (f root)))))
 
 (defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
   accelerators), installed once."} global-listeners
@@ -768,6 +784,17 @@
               (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"
                    "<p><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
                    (esc name) " →</a></p>"))))))))
+
+;; ---------------------------------------------------------------- reloading
+;;
+;; Where a watching compiler reloads changed code into the open page (shadow-cljs,
+;; while the script is being worked on), what is shown was drawn by the old code:
+;; the address is shown again — except in the designer, whose working copy would
+;; be lost. (Nothing calls this in a built script.)
+
+(defn ^:dev/after-load reloaded []
+  (when-not (get (dom/current) "design")
+    (dom/route!)))
 
 ;; the router issues its command, for what the address names, through the one command loop
 (reset! route/run-command (fn [command] (run-command! command {} nil)))
