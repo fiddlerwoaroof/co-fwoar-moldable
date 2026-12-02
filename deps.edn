@@ -9,7 +9,9 @@
 {:paths ["src" "resources"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
         datascript/datascript {:mvn/version "1.8.1"}
-        org.clojure/data.json {:mvn/version "2.5.1"}}
+        org.clojure/data.json {:mvn/version "2.5.1"}
+        ;; the interpreter a page runs its plugins with (ClojureScript, loaded at run time)
+        org.babashka/sci {:mvn/version "0.15.60"}}
  :aliases {:test {:extra-paths ["test"]}
            ;; the framework as an application by itself: clojure -M:run [DIR] [PORT]
            :run {:extra-deps {http-kit/http-kit {:mvn/version "2.8.0"}}

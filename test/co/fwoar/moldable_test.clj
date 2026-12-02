@@ -2,9 +2,12 @@
   "The framework on an application that is not a wiki: a graph of people with
   attributes of its own, told to the framework with `adapt!`. Run from the
   library's own directory, so nothing of the wiki is on the classpath."
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.ui :as ui]
             [datascript.core :as d]))
 
@@ -90,3 +93,53 @@
     (testing "only the framework's capabilities exist"
       (is (= #{:place :inspect} (set (keys @ui/capabilities)))))
     (is (nil? (find-ns 'wiki.ui)))))
+
+(deftest plugins-are-loaded-from-files
+  (let [dir  (.toFile (java.nio.file.Files/createTempDirectory "moldable-plugins" (make-array java.nio.file.attribute.FileAttribute 0)))
+        file (fn [n text] (spit (clojure.java.io/file dir n) text))]
+    (try
+      (file "a_model.clj"
+            (str "(ns plugins.a-model (:require [co.fwoar.moldable.models :as models]))\n"
+                 "(models/provider! \"zz-echo\" {:api? (fn [b] (= b \"echo://\"))\n"
+                 "  :chat-stream (fn [opts on-delta] (on-delta [\"content\" (str \"echo \" (:model opts))]))\n"
+                 "  :detect-model (fn [_ _] \"echo-1\")})\n"
+                 "(models/provider! \"zz-fallback\" {:default true :chat-stream (fn [_ on-delta] (on-delta [\"content\" \"fallback\"]))})\n"))
+      (file "b_page.cljs" "(ns plugins.b-page)\n(js/console.log \"in the page\")\n")
+      (file "c_both.cljc"
+            (str "(ns plugins.c-both (:require [co.fwoar.moldable.ui :as ui]))\n"
+                 "(ui/register! :zz-both {:kind :control :doc \"both sides\" :props {}\n"
+                 "  :render (fn [_ _ _] #?(:clj \"<i>server</i>\" :cljs \"<i>browser</i>\"))})\n"))
+      (file "d_broken.clj" "(ns plugins.d-broken)\n(throw (ex-info \"boom\" {}))\n")
+      (file "notes.txt" "not a plugin")
+      (let [err     (java.io.StringWriter.)
+            results (binding [*err* err] (plugin/load-dir! dir #{"reserved"}))]
+        (testing "a .clj runs in the server, a .cljs in the browser, a .cljc in both"
+          (is (= ["a_model" "b_page" "c_both" "d_broken"] (mapv :name results)))
+          (is (= [nil true true nil] (mapv :browser? results)))
+          (is (= [false false false true] (mapv #(boolean (:error %)) results)))
+          (is (re-find #"d_broken.*did not load: boom" (str err)))
+          (is (= ["b_page.cljs" "c_both.cljc"] (mapv #(get % "file") (plugin/browser-sources dir))))
+          (is (str/includes? (get (second (plugin/browser-sources dir)) "source") ":cljs")))
+        (testing "a model plugin's provider speaks for what it claims, and a default for the rest"
+          (is (= "zz-echo" (:id (models/provider-for {:api-base "echo://"}))))
+          (is (= "a_model" (:plugin (models/provider-for {:api-base "echo://"}))))
+          (is (= "zz-fallback" (:id (models/provider-for {:api-base "http://elsewhere"}))))
+          (is (= "echo m1" (models/chat-once "echo://" "m1" "" [])))
+          (is (= "echo echo-1" (models/chat-once "echo://" nil "" [])) "an unnamed model is the provider's to detect")
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unknown model provider 'nope'"
+                                (models/provider-for {:provider "nope"}))))
+        (testing "a both-sides plugin's component is drawn by the server"
+          (is (str/includes? (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout [:zz-both {}]})) "<i>server</i>")))
+        (testing "loading again replaces a plugin's own registrations; another's are refused"
+          (file "a_model.clj" "(ns plugins.a-model)\n")
+          (file "e_thief.clj" "(ns plugins.e-thief (:require [co.fwoar.moldable.models :as models]))\n(models/provider! \"zz-fallback\" {:chat-stream (fn [_ _])})\n")
+          (file "zz_first.clj" "(ns plugins.zz-first (:require [co.fwoar.moldable.models :as models]))\n(models/provider! \"zz-fallback\" {:default true :chat-stream (fn [_ _])})\n")
+          (let [err (java.io.StringWriter.)]
+            (binding [*err* err] (plugin/load-dir! dir))
+            (is (nil? (models/provider-for {:api-base "echo://" :provider nil})) "the plugin that no longer registers them has none")
+            (is (= "e_thief" (:plugin (first (filter #(= "zz-fallback" (:id %)) (models/providers)))))
+                "what a plugin gave up, the first to ask may take")
+            (is (re-find #"the provider zz-fallback belongs to the plugin e_thief; the plugin zz_first may not replace it" (str err))))))
+      (finally
+        (doseq [n ["a_model" "c_both" "d_broken" "e_thief" "zz_first"]] (plugin/forget! n))
+        (doseq [f (reverse (file-seq dir))] (.delete ^java.io.File f))))))

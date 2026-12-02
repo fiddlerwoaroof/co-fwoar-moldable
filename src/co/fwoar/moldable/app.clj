@@ -8,6 +8,8 @@
     <project>/graph/schema.json     its attributes (else the framework's few)
     <project>/graph/base/*.json     transactions taken as they are, in name order
     <project>/graph/authored/*.json transactions that are validated, in name order
+    <project>/plugins/<name>.clj|.cljs|.cljc   its plugins: server, browser, both
+                                    (co.fwoar.moldable.plugin)
 
   An empty directory is a project: its page opens in the designer
   (co.fwoar.moldable.boot). `handler` is a function of a request map (:request-method
@@ -23,6 +25,7 @@
             [clojure.string :as str]
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]
             [datascript.core :as d])
@@ -142,6 +145,8 @@
   graph's functions (GET /api/graph); any other address is the page."
   [^File root]
   (standalone! root)
+  ;; the project's plugins: the server's are loaded now, the browser's sent to the page
+  (plugin/load-dir! (io/file root "plugins"))
   (fn [{:keys [request-method uri query-string body]}]
     (try
       (let [q    (query-map query-string)
@@ -152,9 +157,11 @@
           (cond
             (= uri "/moldable.js")  (asset "moldable.js" "text/javascript; charset=utf-8")
             (= uri "/moldable.css") (asset "moldable.css" "text/css; charset=utf-8")
+            (= uri "/moldable-plugins.js") (asset "moldable-plugins.js" "text/javascript; charset=utf-8")
             ;; whoever can reach the application designs it; it asks no model
             (= uri "/api/session")  (respond-json 200 {"ops" ["design"]})
             (= uri "/api/models")   (respond-json 200 {"default" "" "models" []})
+            (= uri "/api/plugins")  (respond-json 200 {"plugins" (plugin/browser-sources (io/file root "plugins"))})
             (= uri "/api/ui")       (respond-json 200 {"uis" (store/listing)
                                                        "components" (api/->json (store/vocabulary))
                                                        "library" (store/library-sources)})
