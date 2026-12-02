@@ -134,6 +134,12 @@
             (is (str/includes? html "data-pt=\"kind\"") "a type is something to click")
             (is (str/includes? html "href=\"/ui/inspect?path=scientist%3A2\"") "an object leads to its screen")
             (is (str/includes? html "Grace Hopper")))
+          (testing "the attributes are discovered from the data: those the objects of the type carry, and what they hold for one"
+            (let [html (get (draw "browse" {"type" "=scientist" "attribute" "=:person/born"}) "html")]
+              (is (str/includes? html "data-pt=\"attribute\"") "an attribute is something to click")
+              (is (re-find #"data-pobj=\":person/born\"[^<]*<code[^>]*>:person/born</code></span></td><td>4</td>" html) "born, on all four")
+              (is (str/includes? html ">1906<") "and what each holds for it")
+              (is (not (str/includes? html ":book/pages")) "not the attributes of other things")))
           (is (str/includes? (get (draw "browse" {}) "html") "href=\"/ui/query?q=%3D%5B%3Afind")
               "a view's query opens on the query screen")
           (let [html (get (draw "inspect" {"path" "book:sicp"}) "html")]
@@ -156,6 +162,15 @@
           (is (= [["view:object-facts" "entity"]] (q "[:find ?i ?t :where [?v :moldable/title \"Facts\"] [?v :moldable/ident ?i] [?v :moldable/presents ?t]]")))
           (is (some #{["document"]} (q "[:find ?t :where [?e :object/id \"document:browse\"] [?e :entity/isa ?t]]"))
               "and so browsable with everything else")))
+      (testing "the views ask the graph what an attribute is for: an object's text is what it holds for the attribute whose role is text"
+        (let [q (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))]
+          (is (= [[":object/text"]] (q "[:find ?a :where [?s :attr/role \"text\"] [?s :attr/ident ?a]]")))
+          (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":object/text" "value" "# Wizards\n\nA *book*."}})
+          (let [html (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode "{\"path\":\"book:sicp\"}" "UTF-8")))) "html")]
+            (is (str/includes? html "data-tab=\"object-text\"") "the Text view applies")
+            (is (str/includes? html "<em>book</em>")))
+          (let [html (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode "{\"path\":\"scientist:1\"}" "UTF-8")))) "html")]
+            (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")

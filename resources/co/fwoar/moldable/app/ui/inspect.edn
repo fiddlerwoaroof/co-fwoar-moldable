@@ -12,7 +12,8 @@
  :ui/state {:path nil :query nil}
 
  :ui/sources
- {:typed {:query [:find ?e ?type :where [?e :object/type ?type]]}
+ {;; every object, with its types (:entity/isa: what any graph the framework is drawn over has)
+  :typed {:query [:find ?e ?type :where [?e :entity/isa ?type]]}
   :found {:query [:state :query]}}
 
  :ui/commands

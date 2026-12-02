@@ -1,8 +1,9 @@
 ;; An object's text, where it has one: drawn as Markdown. It says when it applies with a
-;; query, since having text is not a matter of type.
+;; query, since having text is not a matter of type — and asks the schema which attribute
+;; holds an object's text (the one whose role is "text"), not any application's by name.
 {:doc      "an object's text, drawn as Markdown"
  :presents :entity
- :when     [:find ?t . :in $ ?e :where [?e :object/text ?t]]
+ :when     [:find ?t . :in $ ?e :where [?s :attr/role "text"] [?s :attr/ident ?a] [?e ?a ?t]]
  :title    "Text"
  :order    10
  :props    {:object {:type :object :required true :doc "the object"}}

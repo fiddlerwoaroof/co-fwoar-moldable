@@ -408,7 +408,12 @@
       (let [q    (query-map query-string)
             snap (delay (snapshot root))]
        ;; an object's text (what :markdown draws of it) is its :object/text
-       (binding [store/*given* {:text   (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))
+       (binding [store/*given* {;; an object's text is what it holds for the attribute the schema
+                                ;; gives that role (:object/text, unless the project says otherwise)
+                                :text   (fn [ref]
+                                          (let [db (:db @snap)]
+                                            (when-let [e (d/entid db [:object/id ref])]
+                                              (d/q '[:find ?t . :in $ ?e :where [?s :attr/role "text"] [?s :attr/ident ?a] [?e ?a ?t]] db e))))
                                 ;; what the :import component maps: a file kept under data/
                                 :import (fn [file] (preview root file))
                                 ;; what the :schema and :facts-of components edit

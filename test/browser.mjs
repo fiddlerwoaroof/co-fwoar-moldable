@@ -107,6 +107,10 @@ try {
     await page(`const nav = [...document.querySelectorAll(".moldable-nav a")].map((a) => [a.textContent, a.classList.contains("active")]);
       const kind = await until(() => [...document.querySelectorAll('.ui-root [data-pt="kind"]')].find((x) => x.textContent === "person"));
       click(kind);
+      const attr = await until(() => [...document.querySelectorAll('.ui-root [data-pt="attribute"]')].find((x) => x.textContent === ":person/born"));
+      click(attr);
+      const held = await until(() => { const t = document.querySelector('.ui-view[data-source="values"]'); return t && t.textContent.includes("1815") && t.textContent.includes("1906"); });
+      if (!held) return ["the attribute's values were not shown"];
       const row = await until(() => [...document.querySelectorAll(".ui-root a[data-pobj]")].find((a) => a.dataset.pobj === "person:1"));
       const type = new URLSearchParams(location.search).get("type");
       click(row);

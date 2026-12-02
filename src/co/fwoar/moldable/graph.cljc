@@ -630,6 +630,9 @@
                                          :attr/kind  (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")}
                                   (get spec ":graph/layer") (assoc :attr/layer (get spec ":graph/layer"))
                                   (true? (get spec ":graph/sensitive")) (assoc :attr/sensitive true)
+                                  ;; what the application uses it for (an object's title, its text …)
+                                  (and (get spec ":graph/role") (contains? (:ds vocab) :attr/role))
+                                  (assoc :attr/role (get spec ":graph/role"))
                                   (get spec ":graph/doc")   (assoc :attr/doc (get spec ":graph/doc")))))
                          {:db/id "datomic.tx" :tx/source "schema" :tx/label "attributes"})))
     (doseq [tx base]

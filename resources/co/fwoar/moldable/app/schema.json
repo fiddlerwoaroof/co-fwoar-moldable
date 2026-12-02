@@ -1,21 +1,81 @@
 {
- ":object/id":    {":db/unique": ":db.unique/identity", ":graph/layer": "base", ":graph/doc": "what an object is called in a ref"},
- ":object/title": {":graph/layer": "authored", ":graph/doc": "what it is called where it is drawn"},
- ":object/type":  {":graph/layer": "authored", ":graph/doc": "the one type it is given"},
- ":object/text":  {":graph/layer": "authored", ":graph/doc": "its text, as Markdown: what the :markdown component draws of it"},
- ":object/links": {":db/valueType": ":db.type/ref", ":db/cardinality": ":db.cardinality/many", ":graph/layer": "authored", ":graph/doc": "the objects it links to"},
- ":entity/isa":   {":db/cardinality": ":db.cardinality/many", ":graph/layer": "derived", ":graph/doc": "every type it has, supertypes included"},
- ":type/name":    {":db/unique": ":db.unique/identity", ":graph/layer": "authored"},
- ":type/isa":     {":db/cardinality": ":db.cardinality/many", ":graph/layer": "authored"},
- ":type/when":    {":graph/layer": "authored"},
- ":type/doc":     {":graph/layer": "authored"},
- ":attr/ident":   {":db/unique": ":db.unique/identity", ":graph/layer": "base"},
- ":attr/kind":    {":graph/layer": "base"},
- ":attr/layer":   {":graph/layer": "base"},
- ":attr/doc":     {":graph/layer": "base"},
- ":attr/sensitive": {":graph/layer": "base"},
- ":tx/source":    {":graph/layer": "base"},
- ":tx/label":     {":graph/layer": "base"},
- ":tx/file":      {":graph/layer": "base"},
- ":tx/committed": {":graph/layer": "base"}
+ ":object/id": {
+  ":db/unique": ":db.unique/identity",
+  ":graph/layer": "base",
+  ":graph/doc": "what an object is called in a ref",
+  ":graph/role": "id"
+ },
+ ":object/title": {
+  ":graph/layer": "authored",
+  ":graph/doc": "what it is called where it is drawn",
+  ":graph/role": "title"
+ },
+ ":object/type": {
+  ":graph/layer": "authored",
+  ":graph/doc": "the one type it is given",
+  ":graph/role": "type"
+ },
+ ":object/text": {
+  ":graph/layer": "authored",
+  ":graph/doc": "its text, as Markdown: what the :markdown component draws of it",
+  ":graph/role": "text"
+ },
+ ":object/links": {
+  ":db/valueType": ":db.type/ref",
+  ":db/cardinality": ":db.cardinality/many",
+  ":graph/layer": "authored",
+  ":graph/doc": "the objects it links to",
+  ":graph/role": "link"
+ },
+ ":entity/isa": {
+  ":db/cardinality": ":db.cardinality/many",
+  ":graph/layer": "derived",
+  ":graph/doc": "every type it has, supertypes included"
+ },
+ ":type/name": {
+  ":db/unique": ":db.unique/identity",
+  ":graph/layer": "authored"
+ },
+ ":type/isa": {
+  ":db/cardinality": ":db.cardinality/many",
+  ":graph/layer": "authored"
+ },
+ ":type/when": {
+  ":graph/layer": "authored"
+ },
+ ":type/doc": {
+  ":graph/layer": "authored"
+ },
+ ":attr/ident": {
+  ":db/unique": ":db.unique/identity",
+  ":graph/layer": "base"
+ },
+ ":attr/kind": {
+  ":graph/layer": "base"
+ },
+ ":attr/layer": {
+  ":graph/layer": "base"
+ },
+ ":attr/doc": {
+  ":graph/layer": "base"
+ },
+ ":attr/sensitive": {
+  ":graph/layer": "base"
+ },
+ ":attr/role": {
+  ":graph/layer": "base",
+  ":graph/doc": "what the application uses the attribute for: id, title, type, text, link"
+ },
+ ":tx/source": {
+  ":graph/layer": "base"
+ },
+ ":tx/label": {
+  ":graph/layer": "base"
+ },
+ ":tx/file": {
+  ":graph/layer": "base"
+ },
+ ":tx/committed": {
+  ":graph/layer": "base"
+ }
 }

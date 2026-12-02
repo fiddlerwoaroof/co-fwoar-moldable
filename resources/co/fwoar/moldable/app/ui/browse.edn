@@ -1,29 +1,63 @@
-;; What is in the graph: its types, the objects of one, the attributes in use. One of the
-;; screens the framework comes with (co.fwoar.moldable.builtin): written with what any graph
-;; the framework is drawn over has — every object's types (:entity/isa), the schema's
-;; attributes as entities — so it shows an application's data whatever its own attributes are.
+;; What is in the graph, discovered from it: the types there are, and — for the one you
+;; click — the attributes its objects actually have, the objects, and what they hold for the
+;; attribute you click. One of the screens the framework comes with
+;; (co.fwoar.moldable.builtin): nothing here names an attribute of any application. What
+;; there is to show is asked of the data (which attributes the objects of a type carry) and
+;; of the schema, whose attributes are entities (which hold a value and which an object;
+;; which are sensitive, and so left out, as from any general view).
 {:ui/title "Browse"
- :ui/doc   "What is in the graph: the types there are, the objects of the one you click, and the attributes in use. Click an object to open it."
+ :ui/doc   "What is in the graph: the types there are; for the type you click, the attributes its objects have and the objects themselves; for the attribute you click, what each object holds. Click an object to open it."
  :ui/exemplifies [:table :value]
- :ui/state {:type nil}
- ;; a type's name is a plain value: presented as a :kind, so that a click on one is a command
- :ui/types {:kind {:isa :value}}
+ :ui/state {:type nil :attribute nil}
+ ;; a type's name and an attribute's are plain values: presented with a type of their own,
+ ;; so that a click on one is a command
+ :ui/types {:kind {:isa :value} :attribute {:isa :value}}
  :ui/sources
- {:kinds   {:query [:find ?t (count ?e) :where [?e :entity/isa ?t]]}
-  :of-kind {:query  [:find ?e :in $ ?t :where [?e :entity/isa ?t]]
-            :inputs [[:state :type]]}
-  ;; (an attribute marked sensitive is left out, as from any general view)
-  :used    {:query [:find ?a (count ?e)
-                    :where [?e ?a] [?s :attr/ident ?a] (not [?s :attr/sensitive true])]}}
+ {:kinds      {:query [:find ?t (count ?e) :where [?e :entity/isa ?t]]}
+  ;; the attributes the objects of the type carry, and how many of them carry each
+  :attributes {:query  [:find ?a (count ?e)
+                        :in $ ?t
+                        :where [?e :entity/isa ?t] [?e ?a]
+                        [?s :attr/ident ?a] (not [?s :attr/sensitive true])
+                        [(not= ?a :entity/isa)]]
+               :inputs [[:state :type]]}
+  :of-kind    {:query  [:find ?e :in $ ?t :where [?e :entity/isa ?t]]
+               :inputs [[:state :type]]}
+  ;; what the objects of the type hold for the attribute: a value…
+  :values     {:query  [:find ?e ?a ?v
+                        :in $ ?t ?a
+                        :where [?e :entity/isa ?t] [?e ?a ?v]
+                        [?s :attr/ident ?a] [?s :attr/kind "value"] (not [?s :attr/sensitive true])]
+               :inputs [[:state :type] [:state :attribute]]}
+  ;; …or another object
+  :pointed-at {:query  [:find ?e ?a ?o
+                        :in $ ?t ?a
+                        :where [?e :entity/isa ?t] [?e ?a ?o]
+                        [?s :attr/ident ?a] [?s :attr/kind "ref"] (not [?s :attr/sensitive true])]
+               :inputs [[:state :type] [:state :attribute]]}
+  ;; every attribute any object carries
+  :used       {:query [:find ?a (count ?e)
+                       :where [?e :entity/isa] [?e ?a]
+                       [?s :attr/ident ?a] (not [?s :attr/sensitive true])
+                       [(not= ?a :entity/isa)]]}}
  :ui/commands
- {:show-kind {:doc "Show the objects of this type" :args [[:kind :kind]] :do [[:set :type :kind]]}}
+ {:show-kind      {:doc "Show the objects of this type, and their attributes" :args [[:kind :kind]]
+                   :do [[:set :type :kind] [:clear :attribute]]}
+  :show-attribute {:doc "Show what the objects hold for this attribute" :args [[:attribute :attribute]]
+                   :do [[:set :attribute :attribute]]}}
  :ui/translators
- [{:from :kind :gesture :select :command [:show-kind :object]}]
+ [{:from :kind :gesture :select :command [:show-kind :object]}
+  {:from :attribute :gesture :select :command [:show-attribute :object]}]
  :ui/layout
  [:stack
-  [:row {:ratio [1 2]}
+  [:row {:ratio [1 1 2]}
    [:table {:source :kinds :title "Types" :presents [:kind nil]}]
    [:stack
     [:value {:slot :type :label "type" :empty "click a type"}]
-    [:table {:source :of-kind :title "Objects of that type"}]]]
-  [:table {:source :used :title "Attributes in use"}]]}
+    [:table {:source :attributes :title "Its attributes" :presents [:attribute nil]}]]
+   [:table {:source :of-kind :title "Its objects"}]]
+  [:value {:slot :attribute :label "attribute" :empty "click an attribute of the type"}]
+  [:row
+   [:table {:source :values :title "What its objects hold"}]
+   [:table {:source :pointed-at :title "What its objects point at"}]]
+  [:table {:source :used :title "Every attribute in use" :presents [:attribute nil]}]]}
