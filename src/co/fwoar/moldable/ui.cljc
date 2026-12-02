@@ -65,6 +65,8 @@
             #?(:clj [clojure.data.json :as json])
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [co.fwoar.markdown :as md]
+            [co.fwoar.markdown.gfm :as gfm]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.views :as views]))
@@ -1279,6 +1281,61 @@
                          {:tag tag :title (or (:title d) (name tag)) :doc (:doc d)
                           :draw (fn [] (draw-instance env [tag {:object ref}]))}))}))))
 
+;; ------------------------------------------------------------------ Markdown
+;;
+;; Text is drawn as Markdown by co.fwoar.markdown (GitHub's dialect), unless the
+;; application has a dialect of its own: it registers :markdown and :page again
+;; (links between its objects, marks in the text), and the component is the same.
+
+(defn- slug
+  "A heading's text as an id: its letters and digits, lower-cased, joined by hyphens."
+  [text]
+  (let [s (str/lower-case (str text))
+        s (apply str (map (fn [c] (if (re-matches #"[\p{L}\p{N}]" (str c)) c \-)) s))]
+    (-> s (str/replace #"-+" "-") (str/replace #"^-|-$" ""))))
+
+(defn markdown-page
+  "A Markdown text read and drawn -> {:html :headings [{:level :id :text} ...]
+  :marks [] :mark-texts [] :kind nil :text :source}: what the :page capability
+  gives of an object's text. A heading's id is its slug, numbered where an
+  earlier heading has it."
+  [text]
+  (let [tree  (gfm/parse (str text))
+        used  (volatile! {})
+        ids   (volatile! {})
+        found (volatile! [])]
+    ((fn walk [n]
+       (when (vector? n)
+         (if (= :h (first n))
+           (let [t    (md/text-of n)
+                 base (let [s (slug t)] (if (= "" s) "section" s))
+                 k    (get (vswap! used update base (fnil inc 0)) base)
+                 id   (if (= 1 k) base (str base "-" k))]
+             (vswap! ids assoc n id)
+             (vswap! found conj {:level (:level (second n)) :id id :text t}))
+           (run! walk (drop 2 n)))))
+     tree)
+    {:html       (gfm/html tree {:heading-id (fn [node] (get @ids node ""))})
+     :headings   @found
+     :marks      []
+     :mark-texts []
+     :kind       nil
+     :text       (str/trim (md/text-of tree))
+     :source     (str text)}))
+
+(capability! :markdown
+  "(fn [text]) -> a piece of Markdown drawn (HTML): for a component that holds text and not an object."
+  (fn [_env] (fn [text] (gfm/html (gfm/parse (str text))))))
+
+(capability! :page
+  "(fn [ref]) -> the Markdown document an object's ref names, read and drawn: {:html :headings [{:level :id :text} ...] :marks [id ...] :mark-texts [{:id :kind :text} ...] (what is marked in it, where the application's dialect has marks) :kind :text (as a reader would read it out) :source (its Markdown)}, or nil when its text is not at hand. The text comes from whoever is drawing (`render`'s :text, (fn [ref]) -> text): read under the reader's authority."
+  ;; read once per drawing, however many components show the object
+  (fn [env]
+    (fn [ref]
+      (page-of env :page ref
+               (fn [ref] (when-let [text (when-let [text-of (:text (:given env))] (text-of ref))]
+                           (markdown-page text)))))))
+
 ;; --------------------------------------------------------- the first components
 
 (def view-props
@@ -1378,6 +1435,38 @@
                (behaviour-mark "scroll-observer"
                                {:live (when as (live-name as :reading))
                                 :ids  (str/join " " (keep #(nth % at nil) rows))})))})
+
+(register! :markdown
+  {:kind :control :doc "Markdown, drawn: the text an object's ref names (a page), or a piece of text given as it is"
+   :props {:object {:type :object :doc "the object whose text it is: a ref, or [:state slot] for the one a slot holds"}
+           :text   {:type :string :doc "a piece of Markdown to draw as it is (where there is no :object)"}
+           :plain  {:type :value :doc "true for the drawing alone, with no element of the component's own around it: for a region that is itself the page's article"}}
+   :needs #{:page :markdown}
+   ;; a Markdown block is a data source: what it says of itself, as rows
+   :provides
+   {:headings {:doc "its headings, in order" :columns ["level" "id" "text"]
+               :rows (fn [{:keys [page]} {:keys [object]} _]
+                       (for [{:keys [level id text]} (:headings (when object (page object)))] [level id text]))}
+    :sections {:doc "the headings a table of contents lists: the second and third level" :columns ["level" "id" "text"]
+               :rows (fn [{:keys [page]} {:keys [object]} _]
+                       (for [{:keys [level id text]} (:headings (when object (page object))) :when (#{2 3} level)]
+                         [level id text]))}
+    :notes    {:doc "what is marked in it, in the order the marks open (where the application's Markdown has marks): the mark's id, its kind, the text it marks"
+               :columns ["id" "kind" "text"]
+               :rows (fn [{:keys [page]} {:keys [object]} _]
+                       (for [{:keys [id kind text]} (:mark-texts (when object (page object)))]
+                         [id (or kind "annotation") text]))}}
+   :render (fn [{:keys [page markdown]} {:keys [object text plain]} _]
+             (cond
+               (and (nil? object) (some? text))
+               (let [html (markdown text)] (if plain html (str "<div class=\"ui-markdown\">" html "</div>")))
+               (nil? object) "<p class=\"g-empty\">no page chosen</p>"
+               :else (if-let [{:keys [html]} (page object)]
+                       (if plain
+                         html
+                         (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>"))
+                       ;; its text is not at hand: whoever is drawing fetches it and draws again
+                       (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))})
 
 (register! :links
   {:kind :control

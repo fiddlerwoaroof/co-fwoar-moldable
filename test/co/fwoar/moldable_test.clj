@@ -90,8 +90,24 @@
         (is (contains? (get table "commands") "pick"))
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
-    (testing "only the framework's capabilities exist"
-      (is (= #{:place :inspect} (set (keys @ui/capabilities)))))
+    (testing "the framework's capabilities, and no application's"
+      (is (= #{:place :inspect :markdown :page} (set (keys @ui/capabilities)))))
+    (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
+      (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
+                                                {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
+        (is (str/includes? (draw [:markdown {:text "some *text*"}]) "<p>some <em>text</em></p>"))
+        (let [html (draw [:stack {} [:markdown {:as :body :object "ada"}]])]
+          (is (str/includes? html "<div class=\"ui-markdown\" data-ref=\"ada\"><h1 id=\"ada\">Ada</h1>"))
+          (is (str/includes? html "<table>") "tables are GitHub's")
+          (is (str/includes? html "<h2 id=\"works-2\">Works</h2>") "a repeated heading's id is numbered"))
+        (is (str/includes? (draw [:markdown {:object "nobody"}]) "ui-waiting") "no text at hand: it waits")
+        (testing "and it is a data source: its headings"
+          (let [doc {:ui/title "t"
+                     :ui/sources {:toc {:from :body :relation :sections}}
+                     :ui/layout [:stack {} [:markdown {:as :body :object "ada"}] [:table {:source :toc}]]}
+                html (:html (ui/render {:db db :schema {}} doc {:text (fn [_] "# A\n\n## One\n\n## Two\n")}))]
+            (is (str/includes? html "One"))
+            (is (str/includes? html "two"))))))
     (is (nil? (find-ns 'wiki.ui)))))
 
 (deftest plugins-are-loaded-from-files

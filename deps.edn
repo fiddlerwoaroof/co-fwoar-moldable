@@ -9,11 +9,16 @@
 {:paths ["src" "resources"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
         datascript/datascript {:mvn/version "1.8.1"}
-        org.clojure/data.json {:mvn/version "2.5.1"}}
+        org.clojure/data.json {:mvn/version "2.5.1"}
+        ;; the Markdown the :markdown component draws
+        ;; (by path until that repository has the commit that names peg by its own:
+        ;; then {:git/url "https://github.com/fiddlerwoaroof/co-fwoar-markdown" :git/sha …})
+        co.fwoar/markdown {:local/root "../markdown"}
+        ;; what co.fwoar.moldable.run serves a project with
+        http-kit/http-kit {:mvn/version "2.8.0"}}
  :aliases {:test {:extra-paths ["test"]}
            ;; compiling the ClojureScript: ./build.sh (the page's script), and an application's
            ;; browser plugins (co.fwoar.moldable.build)
            :cljs {:extra-deps {thheller/shadow-cljs {:mvn/version "3.5.14"}}}
            ;; the framework as an application by itself: clojure -M:run [DIR] [PORT]
-           :run {:extra-deps {http-kit/http-kit {:mvn/version "2.8.0"}}
-                 :main-opts ["-m" "co.fwoar.moldable.run"]}}}
+           :run {:main-opts ["-m" "co.fwoar.moldable.run"]}}}

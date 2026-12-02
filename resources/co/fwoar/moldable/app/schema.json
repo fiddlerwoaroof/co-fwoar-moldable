@@ -2,6 +2,7 @@
  ":object/id":    {":db/unique": ":db.unique/identity", ":graph/layer": "base", ":graph/doc": "what an object is called in a ref"},
  ":object/title": {":graph/layer": "authored", ":graph/doc": "what it is called where it is drawn"},
  ":object/type":  {":graph/layer": "authored", ":graph/doc": "the one type it is given"},
+ ":object/text":  {":graph/layer": "authored", ":graph/doc": "its text, as Markdown: what the :markdown component draws of it"},
  ":object/links": {":db/valueType": ":db.type/ref", ":db/cardinality": ":db.cardinality/many", ":graph/layer": "authored", ":graph/doc": "the objects it links to"},
  ":entity/isa":   {":db/cardinality": ":db.cardinality/many", ":graph/layer": "derived", ":graph/doc": "every type it has, supertypes included"},
  ":type/name":    {":db/unique": ":db.unique/identity", ":graph/layer": "authored"},

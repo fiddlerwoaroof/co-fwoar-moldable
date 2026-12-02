@@ -150,7 +150,10 @@
   (fn [{:keys [request-method uri query-string body]}]
     (try
       (let [q    (query-map query-string)
-            snap (delay (snapshot root))
+            snap (delay (snapshot root))]
+       ;; an object's text (what :markdown draws of it) is its :object/text
+       (binding [store/*given* {:text (fn [ref] (some-> (d/entity (:db @snap) [:object/id ref]) :object/text))}]
+       (let [_ nil
             req  (delay (json-map (if (string? body) body (some-> body (slurp :encoding "UTF-8")))))]
         (case request-method
           :get
@@ -208,6 +211,6 @@
               (respond-json 404 {"error" "no such UI"}))
             (respond-json 404 {"error" "unknown endpoint"}))
 
-          {:status 405 :headers {"Content-Type" "text/plain"} :body "method not allowed"}))
+          {:status 405 :headers {"Content-Type" "text/plain"} :body "method not allowed"}))))
       (catch Exception e
         (respond-json (or (:status (ex-data e)) 400) {"error" (or (ex-message e) (str e))})))))
