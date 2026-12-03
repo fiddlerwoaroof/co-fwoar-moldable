@@ -317,10 +317,26 @@
       (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
         (is (= ["who"] (get lst "waiting")))
         (is (not (contains? lst "items")))))
-    (testing "a component with no :pane is an HTML island: exactly what render draws for it"
-      (is (nil? (:pane (@ui/registry :markdown))))
+    (testing "a pane with no native drawing is an HTML island: exactly what render draws for it (a piece of Markdown text)"
+      (is (nil? (:pane (@ui/registry :query))))
       (is (= (:html (ui/render snapshot {:ui/title "t" :ui/layout [:markdown {:text "some *text*"}]}))
              (str "<div class=\"ui-root\">" (get md "html") "</div>"))))
+    (testing "a page's Markdown is its document, as data a port draws: the tree, keyword-free"
+      (let [doc  {:ui/title "t" :ui/state {:who "ada"} :ui/layout [:markdown {:object [:state :who]}]}
+            text {"ada" "# Ada\n\nShe *wrote* [notes](https://example.org).\n\n- [x] 1843\n"}
+            pane (get (ui/panes snapshot doc {:text text}) "root")
+            [tag attrs & blocks] (get pane "doc")]
+        (is (= "ada" (get pane "object")))
+        (is (not (contains? pane "html")))
+        (is (= "doc" tag))
+        (is (map? attrs))
+        (is (= [["h" {"level" 1 "raw" " Ada"} "Ada"]
+                ["p" {} "She " ["em" {} "wrote"] " " ["a" {"href" "https://example.org"} "notes"] "."]]
+               (take 2 blocks)))
+        (is (= "ul" (first (nth blocks 2))))
+        (is (= {"object" "ada" "waiting" true}
+               (select-keys (get (ui/panes snapshot doc {:text {}}) "root") ["object" "waiting" "doc"]))
+            "a page whose text is not at hand waits")))
     (testing "it is JSON-ready, and the same however often it is made"
       (is (json-ready? out))
       (is (= out (tree {:who "ada"})))

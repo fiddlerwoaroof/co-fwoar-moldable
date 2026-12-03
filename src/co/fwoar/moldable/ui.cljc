@@ -67,6 +67,7 @@
             [clojure.walk :as walk]
             [co.fwoar.markdown :as md]
             [co.fwoar.markdown.gfm :as gfm]
+            [co.fwoar.moldable.markdown-data :as markdown-data]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.views :as views]))
@@ -1485,7 +1486,8 @@
     (-> s (str/replace #"-+" "-") (str/replace #"^-|-$" ""))))
 
 (defn markdown-page
-  "A Markdown text read and drawn -> {:html :headings [{:level :id :text} ...]
+  "A Markdown text read and drawn -> {:html :doc (the tree as data, for a port that
+  draws it natively: co.fwoar.moldable.markdown-data) :headings [{:level :id :text} ...]
   :marks [] :mark-texts [] :kind nil :text :source}: what the :page capability
   gives of an object's text. A heading's id is its slug, numbered where an
   earlier heading has it."
@@ -1506,6 +1508,7 @@
            (run! walk (drop 2 n)))))
      tree)
     {:html       (gfm/html tree {:heading-id (fn [node] (get @ids node ""))})
+     :doc        (markdown-data/data tree)
      :headings   @found
      :marks      []
      :mark-texts []
@@ -1518,7 +1521,7 @@
   (fn [_env] (fn [text] (gfm/html (gfm/parse (str text))))))
 
 (capability! :page
-  "(fn [ref]) -> the Markdown document an object's ref names, read and drawn: {:html :headings [{:level :id :text} ...] :marks [id ...] :mark-texts [{:id :kind :text} ...] (what is marked in it, where the application's dialect has marks) :kind :text (as a reader would read it out) :source (its Markdown)}, or nil when its text is not at hand. The text comes from whoever is drawing (`render`'s :text, (fn [ref]) -> text): read under the reader's authority."
+  "(fn [ref]) -> the Markdown document an object's ref names, read and drawn: {:html :doc (the parsed tree as data, for a native port; absent where the document is not Markdown) :headings [{:level :id :text} ...] :marks [id ...] :mark-texts [{:id :kind :text} ...] (what is marked in it, where the application's dialect has marks) :kind :text (as a reader would read it out) :source (its Markdown)}, or nil when its text is not at hand. The text comes from whoever is drawing (`render`'s :text, (fn [ref]) -> text): read under the reader's authority."
   ;; read once per drawing, however many components show the object
   (fn [env]
     (fn [ref]
@@ -1670,7 +1673,17 @@
                          html
                          (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>"))
                        ;; its text is not at hand: whoever is drawing fetches it and draws again
-                       (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))})
+                       (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))
+   ;; a native port draws the document itself, from its tree as data; what is not a
+   ;; Markdown document (a piece of text, a plain file) is its drawing, an island
+   :pane (fn [{:keys [page markdown]} {:keys [object text]} _]
+           (cond
+             (and (nil? object) (some? text)) {"html" (str "<div class=\"ui-markdown\">" (markdown text) "</div>")}
+             (nil? object)                    {"empty" "no page chosen"}
+             :else (let [{:keys [doc html]} (page object)]
+                     (cond doc  {"object" object "doc" doc}
+                           html {"object" object "html" (str "<div class=\"ui-markdown\">" html "</div>")}
+                           :else {"object" object "waiting" true}))))})
 
 ;; A query written and run. A component starts no query of its own: this one is
 ;; handed the ability to run the text it is given (:query), under the limits any
