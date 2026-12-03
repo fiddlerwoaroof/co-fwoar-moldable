@@ -21,6 +21,13 @@
                             opens those and nothing that serves everything
     mode <word>             always holds; for the application to read
     before <instant>        the time is before this (ISO-8601, e.g. 2026-12-31T00:00:00Z)
+    endpoint <id>           the request came over Iroh from this endpoint (the id
+                            the connection proved, given in the context as :endpoint
+                            by the transport — never by anything the client sent):
+                            a device's token, useless anywhere else
+    once                    the token is being spent: holds only where the context
+                            says :spend, which a route that revokes the token as it
+                            uses it sets (a pairing token: used once)
     note <text>             always holds; a label for humans
 
   What the operations are is the application's (a *keeper*'s :ops): the
@@ -158,11 +165,12 @@
 (defn- list-of [s] (set (remove #(= "" %) (map str/trim (str/split s #",")))))
 
 (defn- holds?
-  "Does one caveat hold for a request context {:op :ns :model :ref :now}? A
+  "Does one caveat hold for a request context {:op :ns :model :ref :now :endpoint
+  :spend}? A
   caveat about something the request does not involve (an ns caveat on a read)
   holds — except `ref`, which holds only for a request that names a page it
   lists: a page-limited token must not open the routes that serve everything."
-  [caveat {:keys [op ns model ref now]}]
+  [caveat {:keys [op ns model ref now endpoint spend]}]
   (let [[kind arg] (str/split caveat #"\s+" 2)
         arg (or arg "")]
     (case kind
@@ -172,6 +180,8 @@
       "ref"    (boolean (and ref (contains? (list-of arg) (ref-item ref))))
       "before" (try (.isBefore ^Instant (or now (Instant/now)) (Instant/parse (str/trim arg)))
                     (catch Exception _ false))
+      "endpoint" (boolean (and endpoint (= (str/trim arg) endpoint)))
+      "once"   (boolean spend)
       ("note" "mode") true
       false)))
 
