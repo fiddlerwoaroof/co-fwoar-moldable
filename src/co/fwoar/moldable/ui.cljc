@@ -739,7 +739,7 @@
            {:path (conj path :args arg)
             :message (str "must name a source of this view that is a component's data ({:from <node> :relation <relation>}), not " (pr-str src))})))
      (when (and (contains? d :example) (not (and (map? (:example d)) (every? keyword? (keys (:example d))))))
-       [{:path (conj path :example) :message "must be a map of prop -> an example value, e.g. {:object \"thomas-aquinas\"}"}])
+       [{:path (conj path :example) :message "must be a map of prop -> an example value, e.g. {:object \"example-author\"}"}])
      (when (and (contains? d :order) (not (number? (:order d))))
        [{:path (conj path :order) :message "must be a number"}])
      (if-not (or (nil? (:props d)) (map? (:props d)))

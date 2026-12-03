@@ -240,7 +240,7 @@
 (defn bind-inputs
   "A query's inputs, ready to run: each normalized (`normalize-input`), and one
   given as text for a variable the query uses as an entity made the entity it
-  names — \"2153\" the entity id 2153, \"thomas-aquinas\" or \"wine:4177139\" the
+  names — \"2153\" the entity id 2153, \"example-author\" or \"wine:4177139\" the
   node of that ref. (Typed into the explorer, passed with --in or in a URL, an
   input is always text; datascript wants a number or a lookup ref there.) Text
   that names nothing is passed as it is."

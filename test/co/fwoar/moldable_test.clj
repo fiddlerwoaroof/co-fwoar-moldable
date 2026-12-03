@@ -218,7 +218,7 @@
     (is (= "composer:mozart" (slot "composer:mozart")) "an id is the id, not a symbol nothing matches")
     (is (= "composer:mozart" (slot " composer:mozart ")))
     (is (= "composer:mozart" (slot "\"composer:mozart\"")) "in quotes it is the same string")
-    (is (= "thomas-aquinas" (slot "thomas-aquinas")))
+    (is (= "example-author" (slot "example-author")))
     (is (= 1815 (slot "1815")))
     (is (= true (slot "true")))
     (is (nil? (slot "nil")))
