@@ -1891,7 +1891,9 @@
              (apply str (for [[label address k] items]
                           (str "<a href=\"" (esc address) "\""
                                (when-let [live (:live follows)] (str " data-follows=\"" (esc live) "\""))
-                               (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>"))))})
+                               (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>"))))
+   ;; its items are in its props: a port draws each as a link it follows
+   :pane (fn [_ _ _] {})})
 
 (def ^:private el-tags
   "The elements an :el may be: those a page's frame is made of."
@@ -1916,7 +1918,11 @@
                     (when class (str " class=\"" (esc class) "\""))
                     (apply str (for [[k v] attrs :when (re-matches #"[a-z][a-z0-9-]*" k)] (str " " k "=\"" (esc v) "\"")))
                     (when hidden " hidden")
-                    ">" (when text (esc text)) (apply str (map draw children)) "</" tag ">")))})
+                    ">" (when text (esc text)) (apply str (map draw children)) "</" tag ">")))
+   ;; its tag, id, class and hiddenness are in its props: a port lays a frame out by
+   ;; them (an aside beside a main column) and puts a region in the empty element
+   ;; whose id is its name; it draws no script
+   :pane (fn [_ _ _] {})})
 
 ;; ------------------------------------------------- sheets, and accepting values
 ;;
