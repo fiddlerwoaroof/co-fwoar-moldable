@@ -35,6 +35,7 @@
             [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.meta :as meta]
             [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.objects :as objects]
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
@@ -47,32 +48,12 @@
 
 ;; ---------------------------------------------------------------- the objects
 
-(defn- describe [db eid]
-  (let [e (d/entity db eid)]
-    {:eid    eid
-     :ref    (:object/id e)
-     :title  (or (not-empty (:object/title e)) (:type/name e) (some-> (:attr/ident e) str)
-                 (:object/id e) (str "#" eid))
-     :ns     (cond (:object/id e) (or (:object/type e) "object")
-                   (:type/name e) "type"
-                   (:attr/ident e) "attr")
-     :exists true}))
-
 (defn standalone!
   "Tell the framework that the application is this one: its objects are the
   entities with an :object/id, and its UIs are in `root`/ui."
   [^File root]
-  (g/adapt! {:ident        :object/id
-             :entid        (fn [db ref] (d/entid db [:object/id ref]))
-             :object?      (fn [db eid] (some? (:object/id (d/entity db eid))))
-             :describe     describe
-             :primary-type (fn [db eid] (or (:object/type (d/entity db eid)) "entity"))
-             :href         (fn [ref] (str "/ui/inspect?path=" (java.net.URLEncoder/encode (str ref) "UTF-8")))
-             :link-attr    :object/links
-             ;; a view's query is explored on the query screen (ui/query), where it is
-             ;; written out to change and run (what it was given as input is not carried)
-             :explorer-href (fn [src _inputs _view]
-                              (str "/ui/query?q=" (java.net.URLEncoder/encode (str "=" src) "UTF-8")))})
+  ;; what an object is here: portable, so a native port's core is told the same (objects)
+  (g/adapt! objects/adapter)
   (store/configure! {:dir (fn [] (io/file root "ui"))
                      ;; the UIs the application comes with: importing data
                      :builtin (merge (builtin/documents) (builtin/guide))
