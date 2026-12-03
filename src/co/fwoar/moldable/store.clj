@@ -356,6 +356,7 @@
   graph's hierarchy (graph/types.json), nor in the document's own :ui/types."
   [snapshot path d]
   (let [declared (-> #{:command ui/root-type ui/value-root}
+                     (into (keys (:types ui/global-table)))
                      (into (map keyword (keys (:parents (mg/type-lattice (:db snapshot))))))
                      (into (when (map? (:ui/types d)) (keys (:ui/types d)))))
         used     (concat

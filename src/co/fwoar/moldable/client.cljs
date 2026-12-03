@@ -344,11 +344,22 @@
       ;; those that only move what is on the screen
       "fold"      (do (live/fold! (plain a)) (done false))
       "scroll-to" (do (live/scroll-to! (plain a)) (done false))
+      ;; what a document's parts offer: text to the clipboard, an address beside the
+      ;; application
+      "copy"      (-> (.writeText (.-clipboard js/navigator) (str (plain a)))
+                      (.then (fn [_] (pointer-doc! "copied") false))
+                      (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false)))
+      "open-url"  (do (.open js/window (str (plain a)) "_blank" "noopener") (done false))
       ;; what an address shows: a UI by its name (the rest of the route table's
       ;; commands are the application's)
       "show-ui"   (do (show (str (plain a))) (done false))
 
-      "navigate" (do (when-let [o (object a)] (dom/navigate! (dom/ns-href o))) (done false))
+      ;; a link that presents the object goes where it links (a section of the page)
+      "navigate" (do (when-let [o (object a)]
+                       (dom/navigate! (or (when (and at (= "A" (.-tagName at)) (= o (dom/data at "pobj")))
+                                            (.getAttribute at "href"))
+                                          (dom/ns-href o))))
+                     (done false))
       "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
       "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
       "describe" (let [box (if-let [sheet (open-sheet)]
@@ -897,16 +908,26 @@
       (long-press! root presentation-at)
       (doseq [[_ f] @attached] (f root)))))
 
-(defn interact!
-  "Put the one listener on a drawn UI's root, and beside the root the places
-  for what gestures answer with: an entity described, the line saying what a
+(defn hear!
+  "Put the one listener on an element that stays while what is in it changes (a
+  page's article, adopted again on every page): once, with beside it the places
+  for what gestures answer with — an entity described, the line saying what a
   click would do."
   [root]
   (when (and root (:table @rt))
-    (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>")
-    (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>")
-    (.removeAttribute root "data-ui-listening") ; a root drawn again is listened to again
+    (when-not (some-> (.-previousElementSibling root) (dom/matches? "#ui-entity"))
+      (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>"))
+    (when-not (some-> (.-nextElementSibling root) (dom/matches? "#ui-pointer-doc"))
+      (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"))
     (listen! root)))
+
+(defn interact!
+  "Put the one listener on a drawn UI's root (`hear!`): a root drawn again is
+  listened to again."
+  [root]
+  (when (and root (:table @rt))
+    (.removeAttribute root "data-ui-listening")
+    (hear! root)))
 
 (defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
   accelerators), installed once."} global-listeners

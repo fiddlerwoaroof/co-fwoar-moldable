@@ -68,6 +68,7 @@
             [co.fwoar.markdown :as md]
             [co.fwoar.markdown.gfm :as gfm]
             [co.fwoar.moldable.markdown-data :as markdown-data]
+            [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.views :as views]))
@@ -250,6 +251,8 @@
     [:fold what]        fold away, or unfold, the list the gadget heads (it stays
                         so on the next page: `what` names the list)
     [:scroll-to id]     bring the element with that id to the top of the page
+    [:copy text]        put text on the clipboard
+    [:open-url url]     open an address outside the application, beside it
   An application adds its own with `extend-table!`."
   {:assign   "put a value in a slot"
    :unassign "empty a slot"
@@ -272,7 +275,9 @@
    :drill    "open it in the next pane"
    :inspect  "open it in the inspector"
    :fold     "fold or unfold the list"
-   :scroll-to "scroll to it"})
+   :scroll-to "scroll to it"
+   :copy      "copy it to the clipboard"
+   :open-url  "open the address beside the application"})
 
 (defonce ^{:private true :doc "What an application has added to the table: {:effects :commands}."}
   added (atom {:effects {} :commands {}}))
@@ -326,14 +331,25 @@
     :explore  {:doc "Show in the graph explorer" :args [[:object :entity]] :do [[:explore :object]]}
     :inspect  {:doc "Inspect: its views, and where they lead" :args [[:object :entity]] :do [[:inspect :object]]}
     :fold       {:doc "Fold or unfold a list" :args [[:what :any]] :do [[:fold :what]]}
-    :scroll-to  {:doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}}
+    :scroll-to  {:doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}
+    ;; what a document's parts offer (co.fwoar.moldable.markdown-presentations)
+    :copy-text  {:doc "Copy it" :args [[:text :value]] :do [[:copy :text]]}
+    :open-link  {:doc "Open the link" :args [[:link :link]] :do [[:open-url :link]]}}
+   ;; the framework's own presentation types, under the graph's and a document's
+   :types markdown-presentations/types
    :translators
    [{:from :entity :gesture :select   :command [:open :object]}
     ;; a record (a row of tabular data: a wine, a purchase) has no page to open
     {:from :record :gesture :select   :command [:inspect :object]}
     {:from :entity :gesture :describe :command [:describe :object]}
     {:from :entity :gesture :menu     :command [:inspect :object]}
-    {:from :entity :gesture :menu     :command [:explore :object]}]})
+    {:from :entity :gesture :menu     :command [:explore :object]}
+    ;; a document's parts: a heading is a place to go to, a code block and an
+    ;; address are text to copy, a link out opens beside the application
+    {:from :heading    :gesture :select :command [:scroll-to :object]}
+    {:from :code-block :gesture :menu   :command [:copy-text :object]}
+    {:from :link       :gesture :select :command [:open-link :object]}
+    {:from :link       :gesture :menu   :command [:copy-text :object]}]})
 
 (defn- commands-of [doc]
   (merge (:commands global-table) (:commands @added) (when (map? (:ui/commands doc)) (:ui/commands doc))))
@@ -367,6 +383,7 @@
   snapshot holds it), and over it the document's own :ui/types."
   [doc db]
   (merge-with (fn [a b] (vec (distinct (concat b a))))
+              (:types global-table)
               (when db
                 (into {} (for [[n ps] (:parents (g/type-lattice db)) :when (seq ps)]
                            [(keyword n) (mapv keyword ps)])))
@@ -1492,23 +1509,27 @@
   gives of an object's text. A heading's id is its slug, numbered where an
   earlier heading has it."
   [text]
-  (let [tree  (gfm/parse (str text))
-        used  (volatile! {})
-        ids   (volatile! {})
-        found (volatile! [])]
-    ((fn walk [n]
-       (when (vector? n)
-         (if (= :h (first n))
-           (let [t    (md/text-of n)
-                 base (let [s (slug t)] (if (= "" s) "section" s))
-                 k    (get (vswap! used update base (fnil inc 0)) base)
-                 id   (if (= 1 k) base (str base "-" k))]
-             (vswap! ids assoc n id)
-             (vswap! found conj {:level (:level (second n)) :id id :text t}))
-           (run! walk (drop 2 n)))))
-     tree)
-    {:html       (gfm/html tree {:heading-id (fn [node] (get @ids node ""))})
-     :doc        (markdown-data/data tree)
+  (let [parsed (gfm/parse (str text))
+        used   (volatile! {})
+        found  (volatile! [])
+        ;; each heading given its id in its attributes, in document order (so two
+        ;; headings that read alike are told apart)
+        give   (fn give [n]
+                 (cond
+                   (not (vector? n)) n
+                   (= :h (first n))
+                   (let [t    (md/text-of n)
+                         base (let [s (slug t)] (if (= "" s) "section" s))
+                         k    (get (vswap! used update base (fnil inc 0)) base)
+                         id   (if (= 1 k) base (str base "-" k))]
+                     (vswap! found conj {:level (:level (second n)) :id id :text t})
+                     (assoc-in n [1 :id] id))
+                   :else (into [(first n) (second n)] (map give) (drop 2 n))))
+        tree   (give parsed)
+        id-of  (fn [[_ attrs]] (:id attrs))]
+    {:html       (gfm/html tree {:heading-id id-of
+                                 :attributes (markdown-presentations/attributes)})
+     :doc        (markdown-data/data tree {:presentation (partial markdown-presentations/presentation {})})
      :headings   @found
      :marks      []
      :mark-texts []
@@ -1518,7 +1539,7 @@
 
 (capability! :markdown
   "(fn [text]) -> a piece of Markdown drawn (HTML): for a component that holds text and not an object."
-  (fn [_env] (fn [text] (gfm/html (gfm/parse (str text))))))
+  (fn [_env] (fn [text] (gfm/html (gfm/parse (str text)) {:attributes (markdown-presentations/attributes)}))))
 
 (capability! :page
   "(fn [ref]) -> the Markdown document an object's ref names, read and drawn: {:html :doc (the parsed tree as data, for a native port; absent where the document is not Markdown) :headings [{:level :id :text} ...] :marks [id ...] :mark-texts [{:id :kind :text} ...] (what is marked in it, where the application's dialect has marks) :kind :text (as a reader would read it out) :source (its Markdown)}, or nil when its text is not at hand. The text comes from whoever is drawing (`render`'s :text, (fn [ref]) -> text): read under the reader's authority."

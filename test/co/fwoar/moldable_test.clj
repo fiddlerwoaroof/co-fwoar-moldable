@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.ui :as ui]
@@ -98,9 +99,10 @@
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
         (is (str/includes? (draw [:markdown {:text "some *text*"}]) "<p>some <em>text</em></p>"))
         (let [html (draw [:stack {} [:markdown {:as :body :object "ada"}]])]
-          (is (str/includes? html "<div class=\"ui-markdown\" data-ref=\"ada\"><h1 id=\"ada\">Ada</h1>"))
-          (is (str/includes? html "<table>") "tables are GitHub's")
-          (is (str/includes? html "<h2 id=\"works-2\">Works</h2>") "a repeated heading's id is numbered"))
+          (is (str/includes? html "<div class=\"ui-markdown\" data-ref=\"ada\"><h1 data-pt=\"heading\" data-pobj=\"ada\" data-pvalue=\"1\" id=\"ada\">Ada</h1>"))
+          (is (str/includes? html "<table data-pt=\"markdown-table\"") "tables are GitHub's")
+          (is (str/includes? html "id=\"works\">Works</h2>"))
+          (is (str/includes? html "id=\"works-2\">Works</h2>") "a repeated heading's id is numbered"))
         (is (str/includes? (draw [:markdown {:object "nobody"}]) "ui-waiting") "no text at hand: it waits")
         (testing "and it is a data source: its headings"
           (let [doc {:ui/title "t"
@@ -332,9 +334,14 @@
         (is (not (contains? pane "html")))
         (is (= "doc" tag))
         (is (map? attrs))
-        (is (= [["h" {"level" 1 "raw" " Ada"} "Ada"]
-                ["p" {} "She " ["em" {} "wrote"] " " ["a" {"href" "https://example.org"} "notes"] "."]]
-               (take 2 blocks)))
+        (is (= [["h" {"id" "ada" "level" 1 "raw" " Ada"
+                      "presentation" {"type" "heading" "object" "ada" "value" true "title" "Ada"}} "Ada"]
+                ["p" {} "She " ["em" {} "wrote"] " "
+                 ["a" {"href" "https://example.org"
+                       "presentation" {"type" "link" "object" "https://example.org" "value" true "title" "notes"}}
+                  "notes"] "."]]
+               (take 2 blocks))
+            "each part a reader can act on carries what it presents")
         (is (= "ul" (first (nth blocks 2))))
         (is (= {"object" "ada" "waiting" true}
                (select-keys (get (ui/panes snapshot doc {:text {}}) "root") ["object" "waiting" "doc"]))
@@ -470,3 +477,25 @@
       (finally
         (doseq [n ["a_model" "c_both" "d_broken" "e_thief" "zz_first"]] (plugin/forget! n))
         (doseq [f (reverse (file-seq dir))] (.delete ^java.io.File f))))))
+
+(deftest a-documents-parts-are-presentations
+  (let [text (str "# Top\n\n## A part\n\nSee [the site](https://example.org).\n\n"
+                  "```clojure\n(+ 1 2)\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [out](http://x.y)\n")
+        html (:html (ui/markdown-page text))]
+    (testing "in the HTML: the element drawn for each part carries its presentation, as the command loop reads one"
+      (is (str/includes? html "<h2 data-pt=\"heading\" data-pobj=\"a-part\" data-pvalue=\"1\" id=\"a-part\">"))
+      (is (str/includes? html "<pre data-pt=\"code-block\" data-pobj=\"(+ 1 2)\" data-pvalue=\"1\"><code"))
+      (is (str/includes? html "<table data-pt=\"markdown-table\" data-pobj=\"a · b\" data-pvalue=\"1\">"))
+      (is (str/includes? html "<a data-pt=\"link\" data-pobj=\"https://example.org\" data-pvalue=\"1\" href="))
+      (is (str/includes? html "<li><a data-pt=\"link\" data-pobj=\"http://x.y\"") "in a tight list too"))
+    (testing "what a gesture on each does is the table's: the types are the framework's, under value"
+      (let [t (ui/table {})
+            by (fn [type g] (some #(when (and (= type (get % "from")) (= g (get % "gesture"))) (get % "command"))
+                                  (get t "translators")))]
+        (is (= ["value"] (get-in t ["types" "heading"])))
+        (is (= ["scroll-to" "object"] (by "heading" "select")))
+        (is (= ["copy-text" "object"] (by "code-block" "menu")))
+        (is (= ["open-link" "object"] (by "link" "select")))))
+    (testing "a code block in a language drawn as something else is not a code block"
+      (is (nil? (markdown-presentations/presentation
+                 {:languages #{"datalog"}} [:pre {:info "datalog"} "[:find ?x]"]))))))

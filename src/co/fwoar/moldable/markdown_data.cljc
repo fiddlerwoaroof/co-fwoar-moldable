@@ -12,7 +12,10 @@
   `opts`: `:node` (fn [node]) -> data to put in a node's place, or nil to convert
   it as it is. An application resolves there what only it can (a link's
   target, a block whose content is computed), before it is turned into data.
-  Every node of the tree is offered to it, the document node too."
+  Every node of the tree is offered to it, the document node too.
+  `:presentation` (fn [node]) -> what the node presents
+  (co.fwoar.moldable.markdown-presentations), or nil: it is put in the node's
+  attributes as \"presentation\", for a port to draw the node as one."
   (:refer-clojure :exclude [name]))
 
 (defn- name [k]
@@ -29,12 +32,14 @@
 (defn data
   "A parsed tree (or any node of one) as plain data (see the namespace)."
   ([tree] (data tree nil))
-  ([tree {resolve :node}]
+  ([tree {resolve :node present :presentation}]
    (letfn [(value [x]
              (cond
                (node? x)    (or (when resolve (resolve x))
-                                (let [[tag attrs & children] x]
-                                  (into [(name tag) (value attrs)] (map value) children)))
+                                (let [[tag attrs & children] x
+                                      p (when present (present x))]
+                                  (into [(name tag) (cond-> (value attrs) p (assoc "presentation" (value p)))]
+                                        (map value) children)))
                (map? x)     (into (sorted-map) (map (fn [[k v]] [(name k) (value v)])) x)
                (keyword? x) (name x)
                (set? x)     (vec (sort (map value x)))
