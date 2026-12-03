@@ -1203,22 +1203,30 @@
       (str "<div class=\"ui-node\" data-path=\"" (str/join "," path) "\" data-tag=\"" (esc (name at-tag)) "\">" html "</div>")
       html)))
 
-(defn- draw-instance
-  "Draw one more node — an instance of a composite chosen while drawing, as the
-  inspector's views are: expanded from the library, its sources bound to the
-  state. A node with problems draws as their list."
+(defn- instance
+  "One more node — an instance of a composite chosen while drawing, as the
+  inspector's views are — expanded from the library, its sources bound to the
+  state -> {:problems [...]} or {:env :layout}: what to draw it with, and what."
   [{:keys [snapshot state library] :as env} node]
   (let [{:keys [doc problems]} (expand {:ui/layout node} library)
         problems (or (seq problems)
                      (seq (check-node {:sources (:ui/sources doc) :slots state :commands {}} [] (:ui/layout doc))))]
     (if problems
+      {:problems problems}
+      {:env    (assoc env :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
+                      :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {}))
+       :layout (:ui/layout doc)})))
+
+(defn- draw-instance
+  "Draw one more node (see `instance`). A node with problems draws as their list."
+  [env node]
+  (let [{:keys [problems layout] env' :env} (instance env node)]
+    (if problems
       (str "<div class=\"ui-problems\"><ul>"
            (apply str (for [{:keys [path message]} problems]
                         (str "<li><code>" (esc (str/join " " (map pr-str path))) "</code> — " (esc message) "</li>")))
            "</ul></div>")
-      (draw (assoc env :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
-                   :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {}))
-            (:ui/layout doc)))))
+      (draw env' layout))))
 
 (defn problems-html
   "The list of a document's problems, drawn in the UI's place."
@@ -1326,10 +1334,27 @@
              (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children))
       (assoc base "html" (draw env node)))))
 
+(defn- pane-instance
+  "The pane of one more node (see `instance`); a node with problems is a pane
+  carrying their list: {\"problems\" [{\"path\" \"message\"}]}."
+  [env node]
+  (let [{:keys [problems layout] env' :env} (instance env node)]
+    (if problems
+      {"problems" (vec (for [{:keys [path message]} problems]
+                         {"path" (mapv pr-str path) "message" message}))}
+      (pane env' layout))))
+
+(defn- region-names
+  "The names of the regions in a pane tree, in the order they come."
+  [p]
+  (concat (when (= "region" (get p "tag")) [(get-in p ["props" "name"])])
+          (mapcat region-names (get p "children"))))
+
 (defn panes
   "A document as a pane tree over a graph snapshot -> {\"title\" \"root\" (the
   layout's pane) \"state\" \"table\" (the command table, as `table` gives it)
-  \"problems\" [{\"path\" \"message\"}] \"regions\"}. Takes what `render` takes; a
+  \"problems\" [{\"path\" \"message\"}] \"regions\" (the names of its :region panes, in
+  order: a port puts each in its place)}. Takes what `render` takes; a
   document with problems has no root, and no graph means no root either. The
   HTML island of a pane is exactly what `render` draws for that node, and a port
   drawing every pane as its island draws what `render` draws."
@@ -1359,7 +1384,7 @@
               "table"    (table (if (seq problems) {} doc) (:db snapshot))
               "problems" (vec (for [{:keys [path message]} problems]
                                 {"path" (mapv pr-str path) "message" message}))
-              "regions"  @regions}
+              "regions"  (vec (region-names root))}
        root (assoc "root" root)))))
 
 (defn vocabulary
@@ -1417,7 +1442,7 @@
   (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
 
 (capability! :inspect
-  "(fn [ref]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :views [{:tag :title :doc :draw (fn [] -> HTML)} ...]} — the views that present its type, each drawable, and no way to draw anything else."
+  "(fn [ref]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...]} — the views that present its type, each drawable, and no way to draw anything else."
   (fn [{:keys [snapshot doc library design?] :as env}]
     (fn [ref]
       (let [db   (:db snapshot)
@@ -1425,6 +1450,7 @@
             type (when eid (keyword (views/presentation-type db (g/describe db eid))))]
         {:type    type
          :present (when eid (views/present snapshot eid))
+         :presentation (when eid (views/presentation snapshot eid))
          ;; a name no component has yet, for a new view of this type
          ;; (not while designing: the canvas is not where one leaves to design another)
          :designable? (not design?)
@@ -1442,7 +1468,8 @@
                                               (some? (if (coll? r) (first (flatten (seq r))) r)))
                                             (catch #?(:clj Exception :cljs :default) _ false)))]
                          {:tag tag :title (or (:title d) (name tag)) :doc (:doc d)
-                          :draw (fn [] (draw-instance env [tag {:object ref}]))}))}))))
+                          :draw (fn [] (draw-instance env [tag {:object ref}]))
+                          :pane (fn [] (pane-instance env [tag {:object ref}]))}))}))))
 
 ;; ------------------------------------------------------------------ Markdown
 ;;
@@ -1573,7 +1600,9 @@
    :render (fn [{:keys [draw place]} {:keys [name]} children]
              (let [html (apply str (map draw children))]
                (place (str name) html)
-               (str "<div class=\"ui-region\" data-region=\"" (esc (str name)) "\">" html "</div>")))})
+               (str "<div class=\"ui-region\" data-region=\"" (esc (str name)) "\">" html "</div>")))
+   ;; its name is in its props; the pane tree lists the regions (`panes`)
+   :pane (fn [_ _ _] {})})
 
 (defn rows-of
   "A source's rows, for a component that lays them out itself — none while the
@@ -2156,7 +2185,16 @@
                     (if (and (number? rows) (> rows 1))
                       (str "<textarea class=\"mono\" rows=\"" (long rows) "\"" common ">" (esc text) "</textarea>")
                       (str "<input type=\"text\" value=\"" (esc text) "\"" common " />"))
-                    "</label>")))})
+                    "</label>")))
+   ;; what is typed is the command's last argument, a plain value
+   :pane (fn [_ {:keys [slot label placeholder rows]} _]
+           (let [v (:value slot)]
+             (cond-> {"slot"    (name (:name slot))
+                      "text"    (if (nil? v) "" (str (slot-value v)))
+                      "command" ["set-slot" (name (:name slot))]
+                      "lines"   (if (number? rows) (max 1 (long rows)) 1)}
+               label       (assoc "label" label)
+               placeholder (assoc "placeholder" placeholder))))})
 
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
@@ -2192,7 +2230,25 @@
                                      ;; no entities there: its plain values, marked as values
                                      (apply str (for [v (sort-by (comp str/lower-case str) (first-values source))]
                                                   (option (str value-mark v) (str v)))))
-                                   "</select></label>")))))})
+                                   "</select></label>")))))
+   ;; the options as the menu offers them: what choosing one gives the command, and
+   ;; its text; "selected" is the slot's value when an option has it
+   :pane (fn [_ {:keys [source slot label]} _]
+           (let [slot-name (name (:name slot))]
+             (cond-> (view-pane source
+                                (fn [source]
+                                  (let [found   (entities source)
+                                        options (if (seq found)
+                                                  (for [{:keys [ref title]} (sort-by (comp str/lower-case str :title) found)
+                                                        :when ref]
+                                                    {"value" ref "text" (str (or title ref))})
+                                                  (for [v (sort-by (comp str/lower-case str) (first-values source))]
+                                                    {"value" (str value-mark v) "text" (str v)}))
+                                        options (vec options)]
+                                    (cond-> {"slot" slot-name "command" ["set-slot" slot-name] "options" options}
+                                      (some #(= (:value slot) (get % "value")) options)
+                                      (assoc "selected" (:value slot))))))
+               label (assoc "label" label))))})
 
 ;; the molded inspector: an object's views, found by its type (after the GTInspector)
 
@@ -2234,6 +2290,18 @@
                             views))))
          "</div>")))
 
+(defn- inspect-pane
+  "One object's inspector as data: {\"ref\" \"type\" \"object\" (its presentation)
+  \"views\" [{\"tag\" \"title\" \"doc\" \"pane\"}]}; no \"type\" when there is no such
+  object. (The designer's links are the web's: a port leaves them out.)"
+  [inspect ref]
+  (let [{:keys [type presentation views]} (inspect ref)]
+    (cond-> {"ref" ref
+             "views" (vec (for [{:keys [tag title doc] make :pane} views]
+                            (cond-> {"tag" (name tag) "title" (str title) "pane" (make)}
+                              doc (assoc "doc" doc))))}
+      type (assoc "type" (name type) "object" presentation))))
+
 (register! :inspector
   {:kind :control
    :doc "the object a slot holds, through every view that presents its type: one tab each"
@@ -2253,7 +2321,14 @@
                         (str "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name (:name slot))])
                              "\">✕</button>"))
                       "</header>" body "</section>")
-                 body)))})
+                 body)))
+   :pane (fn [{:keys [inspect]} {:keys [slot empty title]} _]
+           (let [ref (:value slot)]
+             (cond-> {"slot" (name (:name slot))}
+               ref          (assoc "inspecting" (inspect-pane inspect (str ref)))
+               (not ref)    (assoc "empty" (or empty "nothing to inspect yet"))
+               title        (assoc "title" title)
+               (and title ref) (assoc "clear" ["clear-slot" (name (:name slot))]))))})
 
 (defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
   (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))
@@ -2283,7 +2358,20 @@
                                          "\">✕</button>"
                                          (inspect-object inspect ref) "</div>"))
                                   refs)))
-                    "</div>")))})
+                    "</div>")))
+   ;; each pane with the command that closes it (and what it led to)
+   :pane (fn [{:keys [inspect]} {:keys [slot empty]} _]
+           (let [slot-name (name (:name slot))
+                 refs      (path-refs (:value slot))]
+             (cond-> {"slot" slot-name
+                      "panes" (vec (map-indexed
+                                    (fn [i ref]
+                                      (assoc (inspect-pane inspect ref)
+                                             "close" (if (zero? i)
+                                                       ["clear-slot" slot-name]
+                                                       ["set-slot" slot-name (str/join "|" (take i refs))])))
+                                    refs))}
+               (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
 
 ;; ------------------------------------------------------------------- editing
 ;;

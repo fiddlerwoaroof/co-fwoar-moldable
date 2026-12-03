@@ -219,6 +219,52 @@
         (vector? x) (every? json-ready? x)
         :else       (or (string? x) (number? x) (boolean? x) (nil? x))))
 
+(deftest controls-regions-and-inspectors-are-panes-too
+  (adapt!)
+  (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:heading {:level 3} "a person"]}}
+        doc {:ui/title "Controls"
+             :ui/state {:who "ada" :word nil :path "ada|grace"}
+             :ui/sources {:people {:query '[:find ?p :where [?p :person/name]]}
+                          :names  {:query '[:find ?n :where [_ :person/name ?n]]}}
+             :ui/layout [:region {:name "aside"}
+                         [:input {:slot :word :label "Look for" :placeholder "a word"}]
+                         [:choose {:source :people :slot :who :label "Who"}]
+                         [:choose {:source :names :slot :word}]
+                         [:inspector {:slot :who :title "Who"}]
+                         [:columns {:slot :path}]]}
+        out (ui/panes {:db db :schema {}} doc {:library library})
+        [input choose names inspector columns] (get-in out ["root" "children"])]
+    (testing "a region's children are panes, and the tree names its regions"
+      (is (= ["aside"] (get out "regions")))
+      (is (not-any? #(contains? % "html") (get-in out ["root" "children"]))))
+    (testing "a text field: its slot, its text, the command what is typed is given to"
+      (is (= {"slot" "word" "text" "" "command" ["set-slot" "word"] "lines" 1 "label" "Look for" "placeholder" "a word"}
+             (select-keys input ["slot" "text" "command" "lines" "label" "placeholder"]))))
+    (testing "a menu: its options as the HTML offers them, and the one chosen"
+      (is (= [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"}]
+             (filter #(#{"ada" "grace"} (get % "value")) (get choose "options"))))
+      (is (= "ada" (get choose "selected")))
+      (is (every? #(clojure.string/starts-with? (get % "value") ui/value-mark) (get names "options"))
+          "plain values are offered marked as values")
+      (is (not (contains? names "selected"))))
+    (testing "an inspector: the object as data, and each view that presents its type as a pane"
+      (let [{:strs [ref type object views]} (get inspector "inspecting")]
+        (is (= ["ada" "person" "Ada"] [ref type (get object "title")]))
+        (is (= {"tag" "person-card" "title" "Card"} (select-keys (first (filter #(= "person-card" (get % "tag")) views)) ["tag" "title"])))
+        (is (= {"tag" "heading" "text" ["a person"]}
+               (select-keys (get-in (first (filter #(= "person-card" (get % "tag")) views)) ["pane"]) ["tag" "text"]))))
+      (is (= ["clear-slot" "who"] (get inspector "clear"))))
+    (testing "columns: a pane per object on the path, each with the command that closes it"
+      (is (= [["ada" ["clear-slot" "path"]] ["grace" ["set-slot" "path" "ada"]]]
+             (map (juxt #(get % "ref") #(get % "close")) (get columns "panes")))))
+    (testing "an empty slot says what the component says while empty"
+      (let [out (ui/panes {:db db :schema {}} doc {:library library :state {:who nil :path nil}})
+            [_ _ _ inspector columns] (get-in out ["root" "children"])]
+        (is (= "nothing to inspect yet" (get inspector "empty")))
+        (is (= [] (get columns "panes")))
+        (is (json-ready? out))))))
+
 (deftest a-document-is-also-a-pane-tree
   (adapt!)
   (let [doc {:ui/title "People"
