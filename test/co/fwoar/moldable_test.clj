@@ -238,26 +238,28 @@
     (testing "a region's children are panes, and the tree names its regions"
       (is (= ["aside"] (get out "regions")))
       (is (not-any? #(contains? % "html") (get-in out ["root" "children"]))))
-    (testing "a text field: its slot, its text, the command what is typed is given to"
-      (is (= {"slot" "word" "text" "" "command" ["set-slot" "word"] "lines" 1 "label" "Look for" "placeholder" "a word"}
-             (select-keys input ["slot" "text" "command" "lines" "label" "placeholder"]))))
+    (testing "a text field: a gadget, its value-changed callback the command what is typed is given to, as a plain value"
+      (is (= {"slot" "word" "label" "Look for"} (select-keys input ["slot" "label"])))
+      (is (= {"class" "text-field" "value" "" "value-changed" ["set-slot" "word"] "plain" true "lines" 1 "placeholder" "a word"}
+             (get input "gadget"))))
     (testing "a menu: its options as the HTML offers them, and the one chosen"
       (is (= [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"}]
-             (filter #(#{"ada" "grace"} (get % "value")) (get choose "options"))))
-      (is (= "ada" (get choose "selected")))
-      (is (every? #(clojure.string/starts-with? (get % "value") ui/value-mark) (get names "options"))
+             (filter #(#{"ada" "grace"} (get % "value")) (get-in choose ["gadget" "options"]))))
+      (is (= {"class" "option-pane" "value" "ada" "value-changed" ["set-slot" "who"] "none" ""}
+             (dissoc (get choose "gadget") "options")))
+      (is (every? #(clojure.string/starts-with? (get % "value") ui/value-mark) (get-in names ["gadget" "options"]))
           "plain values are offered marked as values")
-      (is (not (contains? names "selected"))))
+      (is (not (contains? (get names "gadget") "value"))))
     (testing "an inspector: the object as data, and each view that presents its type as a pane"
       (let [{:strs [ref type object views]} (get inspector "inspecting")]
         (is (= ["ada" "person" "Ada"] [ref type (get object "title")]))
         (is (= {"tag" "person-card" "title" "Card"} (select-keys (first (filter #(= "person-card" (get % "tag")) views)) ["tag" "title"])))
         (is (= {"tag" "heading" "text" ["a person"]}
                (select-keys (get-in (first (filter #(= "person-card" (get % "tag")) views)) ["pane"]) ["tag" "text"]))))
-      (is (= ["clear-slot" "who"] (get inspector "clear"))))
-    (testing "columns: a pane per object on the path, each with the command that closes it"
+      (is (= {"class" "push-button" "label" "clear" "activate" ["clear-slot" "who"]} (get inspector "clear"))))
+    (testing "columns: a pane per object on the path, each with the gadget that closes it"
       (is (= [["ada" ["clear-slot" "path"]] ["grace" ["set-slot" "path" "ada"]]]
-             (map (juxt #(get % "ref") #(get % "close")) (get columns "panes")))))
+             (map (juxt #(get % "ref") #(get-in % ["close" "activate"])) (get columns "panes")))))
     (testing "an empty slot says what the component says while empty"
       (let [out (ui/panes {:db db :schema {}} doc {:library library :state {:who nil :path nil}})
             [_ _ _ inspector columns] (get-in out ["root" "children"])]
@@ -311,8 +313,8 @@
     (testing "controls: what a slot holds, as a presentation; a button's command"
       (is (= "ada" (get value "value")))
       (is (= "Ada" (get-in value ["presentation" "title"])))
-      (is (= ["clear-slot" "who"] (get value "clear")))
-      (is (= {"command" ["pick"] "label" "Pick"} (select-keys button ["command" "label"]))))
+      (is (= ["clear-slot" "who"] (get-in value ["clear" "activate"])))
+      (is (= {"class" "push-button" "activate" ["pick"] "label" "Pick"} (get button "gadget"))))
     (testing "a source still waiting for its slot says so instead of rows"
       (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
         (is (= ["who"] (get lst "waiting")))

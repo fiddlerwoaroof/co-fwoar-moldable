@@ -2158,6 +2158,22 @@
 
 ;; gadgets: the state shown and set through controls
 
+(defn gadget
+  "A gadget as a port is told it, after CLIM: its class and its callbacks, each a
+  command, as the browser's markup names them —
+
+    \"push-button\"   \"activate\" runs as it is              (data-command)
+    \"text-field\", \"text-area\", \"option-pane\"
+                    \"value-changed\" runs with the new value last (data-value-command),
+                    marked as a plain value (\"=…\") where \"plain\" says so
+                    (data-value-plain), as the browser's command loop marks it
+
+  with what it shows (\"label\", \"value\", \"options\" …). A port draws each class once
+  with its own control and runs the callbacks through the one command loop: no pane
+  of it knows its command but by this."
+  [class & {:as more}]
+  (into {"class" class} (for [[k v] more :when (some? v)] [(name k) v])))
+
 (register! :value
   {:kind :control :doc "what a slot of the state holds, as a presentation"
    :props {:slot  {:type :slot :required true :doc "the slot to show"}
@@ -2181,7 +2197,7 @@
                label           (assoc "label" label)
                (some? value)   (assoc "value" (plain value)
                                       "text" (str (slot-value value))
-                                      "clear" ["clear-slot" (name (:name slot))])
+                                      "clear" (gadget "push-button" :label "clear" :activate ["clear-slot" (name (:name slot))]))
                shown           (assoc "presentation" shown))))})
 
 (register! :input
@@ -2207,13 +2223,16 @@
                     "</label>")))
    ;; what is typed is the command's last argument, a plain value
    :pane (fn [_ {:keys [slot label placeholder rows]} _]
-           (let [v (:value slot)]
-             (cond-> {"slot"    (name (:name slot))
-                      "text"    (if (nil? v) "" (str (slot-value v)))
-                      "command" ["set-slot" (name (:name slot))]
-                      "lines"   (if (number? rows) (max 1 (long rows)) 1)}
-               label       (assoc "label" label)
-               placeholder (assoc "placeholder" placeholder))))})
+           (let [v     (:value slot)
+                 lines (if (number? rows) (max 1 (long rows)) 1)]
+             (cond-> {"slot"   (name (:name slot))
+                      "gadget" (gadget (if (> lines 1) "text-area" "text-field")
+                                       :value (if (nil? v) "" (str (slot-value v)))
+                                       :value-changed ["set-slot" (name (:name slot))]
+                                       :plain true
+                                       :lines lines
+                                       :placeholder placeholder)}
+               label (assoc "label" label))))})
 
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
@@ -2223,7 +2242,7 @@
              (str "<button class=\"ui-button\" data-command=\"" (attr-json (plain command)) "\">"
                   (esc (or label (name (first command)))) "</button>"))
    :pane (fn [_ {:keys [command label]} _]
-           {"command" (plain command) "label" (or label (name (first command)))})})
+           {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})})
 
 (register! :choose
   {:kind :view :doc "a menu of what is in a source's first column — entities, or plain values; choosing one puts it in a slot"
@@ -2264,9 +2283,14 @@
                                                   (for [v (sort-by (comp str/lower-case str) (first-values source))]
                                                     {"value" (str value-mark v) "text" (str v)}))
                                         options (vec options)]
-                                    (cond-> {"slot" slot-name "command" ["set-slot" slot-name] "options" options}
-                                      (some #(= (:value slot) (get % "value")) options)
-                                      (assoc "selected" (:value slot))))))
+                                    ;; "none": the value of choosing nothing (the menu's "—")
+                                    {"slot"   slot-name
+                                     "gadget" (gadget "option-pane"
+                                                      :value-changed ["set-slot" slot-name]
+                                                      :options options
+                                                      :none ""
+                                                      :value (when (some #(= (:value slot) (get % "value")) options)
+                                                               (:value slot)))})))
                label (assoc "label" label))))})
 
 ;; the molded inspector: an object's views, found by its type (after the GTInspector)
@@ -2347,7 +2371,8 @@
                ref          (assoc "inspecting" (inspect-pane inspect (str ref)))
                (not ref)    (assoc "empty" (or empty "nothing to inspect yet"))
                title        (assoc "title" title)
-               (and title ref) (assoc "clear" ["clear-slot" (name (:name slot))]))))})
+               (and title ref) (assoc "clear" (gadget "push-button" :label "clear"
+                                                      :activate ["clear-slot" (name (:name slot))])))))})
 
 (defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
   (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))
@@ -2386,9 +2411,10 @@
                       "panes" (vec (map-indexed
                                     (fn [i ref]
                                       (assoc (inspect-pane inspect ref)
-                                             "close" (if (zero? i)
-                                                       ["clear-slot" slot-name]
-                                                       ["set-slot" slot-name (str/join "|" (take i refs))])))
+                                             "close" (gadget "push-button" :label "close"
+                                                             :activate (if (zero? i)
+                                                                         ["clear-slot" slot-name]
+                                                                         ["set-slot" slot-name (str/join "|" (take i refs))]))))
                                     refs))}
                (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
 

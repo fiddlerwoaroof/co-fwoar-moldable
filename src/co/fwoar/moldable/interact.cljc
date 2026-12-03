@@ -72,8 +72,11 @@
   (if value? (str "=" object) object))
 
 (def gesture-labels
-  "How each gesture is made, for the pointer documentation and the menu."
+  "How each gesture is made, for the pointer documentation and the menu: the
+  browser's words. A port gives its own in the env's :labels (a tap, a long press)."
   {"select" "click" "describe" "alt-click" "menu" "right-click"})
+
+(defn- labels-of [env] (or (:labels env) gesture-labels))
 
 (defn applicable
   "The translators that apply to presentation `p` for a gesture (nil: any) ->
@@ -137,7 +140,7 @@
                  (assoc hit
                         :label (label t)
                         :gesture-label (when (and (not= "menu" (get t "gesture")) (= t (winner (get t "gesture"))))
-                                         (gesture-labels (get t "gesture")))))))))
+                                         ((labels-of env) (get t "gesture")))))))))
 
 (defn pointer-doc
   "The line under a UI while the pointer is on a sensitive presentation: its
@@ -145,15 +148,16 @@
   presentation is not sensitive)."
   [env p accepting?]
   (when (seq (applicable env p nil))
-    (str/join "  ·  "
-              (concat [(:type p)]
-                      (for [g ["select" "describe"]
-                            :let [{:keys [t result]} (first (applicable env p g))]
-                            :when t]
-                        (str (gesture-labels g) ": " (label t)
-                             (when (and result (not= (:object result) (:object p)))
-                               (str " (" (:object result) ")"))))
-                      (when-not accepting? ["right-click: menu"])))))
+    (let [labels (labels-of env)]
+      (str/join "  ·  "
+                (concat [(:type p)]
+                        (for [g ["select" "describe"]
+                              :let [{:keys [t result]} (first (applicable env p g))]
+                              :when (and t (labels g))]
+                          (str (labels g) ": " (label t)
+                               (when (and result (not= (:object result) (:object p)))
+                                 (str " (" (:object result) ")"))))
+                        (when-not accepting? [(str (labels "menu") ": menu")]))))))
 
 (defn accept-prompt
   "What to say while an argument is wanted."
