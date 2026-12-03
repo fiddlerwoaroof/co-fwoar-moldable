@@ -3,6 +3,7 @@
   directory is a project, and what the client asks of it is answered. (Its own
   test namespace, run by itself: the application sets the framework's host.)"
   (:require [clojure.data.json :as json]
+            [datascript.core :as d]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -60,7 +61,12 @@
         (is (= [["ada"]] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode
                                                                          (json/write-str ["[:find ?i :where [?e :object/type \"person\"] [?e :object/id ?i]]"])
                                                                          "UTF-8"))))
-                              "result"))))
+                              "result")))
+        (testing "and served whole, for a client that draws on its own"
+          (let [snap (body (get* "/graph.json" nil))
+                db   (d/from-serializable (get snap "db"))]
+            (is (= #{["ada"]} (d/q '[:find ?i :where [?e :object/type "person"] [?e :object/id ?i]] db)))
+            (is (map? (get snap "schema"))))))
       (testing "data is imported: the file kept as it is, a mapping suggested, corrected and written, the graph built from both"
         (let [csv "id,name,born,alive\n1,Ada Lovelace,1815,false\n2,Grace Hopper,1906,false\n3,Barbara Liskov,1939,true\n"
               up  (fn [uri qs text] (h {:request-method :post :uri uri :query-string qs :body text}))
@@ -253,6 +259,7 @@
       (is (= {"auth" true "signed_in" false "ops" ["read"]} (body (call :get "/api/session" nil))))
       (is (= 200 (:status (call :get "/" nil))) "the page itself is anyone's: there must be something to sign in from")
       (is (= 200 (:status (call :get "/api/ui" nil))))
+      (is (= 200 (:status (call :get "/graph.json" nil))) "reading the graph is reading")
       (is (= 200 (:status (call :post "/api/ui-draft" {"source" source "commands" [] "state" {}}))))
       (is (= 403 (:status (call :post "/api/ui-save" save))))
       (is (re-find #"needs the 'design' capability" (get (body (call :post "/api/ui-save" save)) "error")))
@@ -289,6 +296,8 @@
       (is (= ["read"] (get (body (call :get "/api/session" nil nil (str "moldable_cap=" maker))) "ops"))))
     (testing "what anyone may do is the application's to say; checking can be turned off"
       (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/api/ui" :headers {}}))))
+      (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/graph.json" :headers {}})))
+          "nor the graph")
       (is (= 200 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/" :headers {}}))))
       (is (= 200 (:status ((app/handler root {:auth? false}) {:request-method :post :uri "/api/ui-save" :body (json/write-str save)})))))))
 

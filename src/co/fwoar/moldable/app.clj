@@ -509,8 +509,10 @@
   from) and the session itself."
   [method uri req]
   (case method
-    :get (when (and (or (str/starts-with? uri "/api/") (str/starts-with? uri "/plugins/"))
-                    (not= uri "/api/session"))
+    :get (when (or (and (or (str/starts-with? uri "/api/") (str/starts-with? uri "/plugins/"))
+                        (not= uri "/api/session"))
+                   ;; the graph itself, for a client that draws on its own
+                   (= uri "/graph.json"))
            ["read" nil])
     :post (case uri
             "/api/session" nil
@@ -638,6 +640,13 @@
             (if-let [out (store/editor @snap (get q "kind") (not-empty (get q "value")))]
               (respond-json 200 out)
               (respond-json 404 {"error" "no view edits that kind of value"}))
+            ;; the graph snapshot itself, in datascript's serializable form (as the
+            ;; wiki's /graph.json): what a native port's core draws from offline
+            (= uri "/graph.json")
+            (let [{:keys [db schema built]} @snap]
+              {:status 200 :headers {"Content-Type" "application/json; charset=utf-8" "Cache-Control" "no-cache"}
+               :body (json/write-str {"db" (d/serializable db) "schema" schema "built" built}
+                                     :escape-unicode false :escape-slash false)})
             (= uri "/api/graph")
             (respond-json 200 {"result" (api/graph-call @snap (get q "fn")
                                                          (let [a (try (json/read-str (get q "args" "[]")) (catch Exception _ []))]
