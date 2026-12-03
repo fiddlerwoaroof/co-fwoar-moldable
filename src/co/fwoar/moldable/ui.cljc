@@ -115,6 +115,12 @@
     :props  published props: name -> {:type (see prop-types) :doc [:required true]}
     :needs  capabilities it must be granted beyond its props (see `needs`)
     :render (fn [ctx props children]) -> HTML.
+    :pane   optional: (fn [ctx props children]) -> a map, what its abstract pane
+            carries for a port that draws it natively (see `panes`), from the same
+            handles: a source's data through `data-cells`, a slot's object through
+            its :presentation. A container's children and a text component's
+            strings are put in for it. Without :pane the pane is an HTML island:
+            what :render draws.
 
   A component is built on capabilities: it can use what it is handed, and it is
   handed nothing ambient. `props` are the node's, except that a prop of type
@@ -1013,6 +1019,7 @@
      :cells    (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv #(views/esc (str %)) r)) (rows))})
      :entities (fn [] [])
      :records  (fn [] {:columns (:columns (data)) :rows (rows)})
+     :data     (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
      :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))}))
 
 (defn- source-handle
@@ -1034,6 +1041,7 @@
      :cells    (fn [types] (views/cells snapshot text inputs types))
      :entities (fn [] (views/entities snapshot text inputs))
      :records  (fn [] (views/records snapshot text inputs))
+     :data     (fn [types] (views/data-cells snapshot text inputs types))
      :values   (fn [] (views/first-values snapshot text inputs))})))
 
 (defn render-view
@@ -1047,6 +1055,13 @@
   `types`: a presentation type per column, for the plain values in it."
   ([source] (cells source nil))
   ([source types] ((:cells source) types)))
+
+(defn data-cells
+  "A source's result as data for a port -> {:columns [...] :rows [[cell ...] ...]}:
+  an entity as its presentation, a plain value as itself (see
+  co.fwoar.moldable.views/data-cells). `types` as for `cells`."
+  ([source] (data-cells source nil))
+  ([source types] ((:data source) types)))
 
 (defn first-values
   "The plain values in a source's first column, each once."
@@ -1066,7 +1081,9 @@
     {:name    slot
      :value   v
      ;; an object drawn as a presentation; a plain value has no page to link to
-     :present (fn [] (when (and (string? v) (not (value? v))) (views/present snapshot v)))}))
+     :present (fn [] (when (and (string? v) (not (value? v))) (views/present snapshot v)))
+     ;; the same object as data, for a port that draws it itself
+     :presentation (fn [] (when (and (string? v) (not (value? v))) (views/presentation snapshot v)))}))
 
 (defn view-figure
   "The frame every view component draws in: the figure a ```datalog block is
@@ -1251,6 +1268,100 @@
       ;; what its :region components drew, by the place each names
       :regions  @regions})))
 
+;; ------------------------------------------------------------------ the pane tree
+;;
+;; What `render` draws as HTML, as data any port can draw (in CLIM's terms: the
+;; frame's panes, abstract, before a frame manager chooses a concrete pane for
+;; each). It is made by the same expansion, checks, bound sources and state as
+;; `render`; only the last step differs. A component that registers `:pane` says
+;; what its abstract pane carries; one that does not is an *HTML island*: its
+;; pane carries the markup `render` draws for that very node, so every document
+;; has a pane tree from the start and a port draws natively what it knows.
+
+(declare pane)
+
+(defn- pane-props
+  "A node's props as a port reads them: as written, plain (a source or slot by its
+  name; a pane carries what the handle reads)."
+  [props]
+  (plain (dissoc props :as)))
+
+(defn view-pane
+  "What every view's pane carries, as `view-figure` frames it in HTML: the source
+  it reads ({\"name\" \"query\" \"inputs\"}), the slots that source reads with what
+  each holds, and either \"waiting\" (the slots still empty), \"error\" (the
+  query failed) or what `body` (fn [source]) -> map says the view shows."
+  [source body]
+  (let [{:keys [text inputs waiting slots]} source]
+    (cond-> {"source" (cond-> {"name" (name (:name source)) "inputs" (plain inputs)}
+                        text (assoc "query" text))
+             "slots"  (vec (for [[slot v title] slots]
+                             (cond-> {"slot" (name slot) "value" (plain v)}
+                               (not-empty title) (assoc "title" title))))}
+      waiting       (assoc "waiting" (mapv name waiting))
+      (not waiting) (merge (try (body source)
+                                (catch #?(:clj Exception :cljs :default) e
+                                  {"error" (or (ex-message e) (str e))}))))))
+
+(defn- pane
+  "A node's pane: {\"tag\" \"kind\" \"path\" (its place in the document's own layout,
+  when it has one) \"of\" (the composite it was expanded from) \"props\"}, then what
+  its component's `:pane` adds — a container's \"children\" and a text
+  component's \"text\" are added for it — or, for a component with no `:pane`,
+  \"html\": what `draw` draws for this node."
+  [env node]
+  (let [[tag props children] (node-parts node)
+        {:keys [kind] make :pane} (@registry tag)
+        {:ui/keys [path] at-tag :ui/tag} (meta node)
+        base (cond-> {"tag" (name tag) "kind" (name kind)}
+               path                   (assoc "path" (vec path))
+               (and at-tag (not= at-tag tag)) (assoc "of" (name at-tag))
+               (seq props)            (assoc "props" (pane-props props)))]
+    (if make
+      (merge base
+             (case kind
+               :container {"children" (mapv #(pane env %) children)}
+               :text      {"text" (mapv str children)}
+               {})
+             (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children))
+      (assoc base "html" (draw env node)))))
+
+(defn panes
+  "A document as a pane tree over a graph snapshot -> {\"title\" \"root\" (the
+  layout's pane) \"state\" \"table\" (the command table, as `table` gives it)
+  \"problems\" [{\"path\" \"message\"}] \"regions\"}. Takes what `render` takes; a
+  document with problems has no root, and no graph means no root either. The
+  HTML island of a pane is exactly what `render` draws for that node, and a port
+  drawing every pane as its island draws what `render` draws."
+  ([snapshot doc] (panes snapshot doc nil))
+  ([snapshot doc {:keys [library] given :state :as opts}]
+   (let [problems (check doc library)
+         title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
+         state    (state doc given)
+         regions  (volatile! {})
+         root     (when (and (empty? problems) snapshot)
+                    (let [{expanded :doc} (expand doc library)]
+                      (pane {:snapshot snapshot
+                             :given    (dissoc opts :library :state :design?)
+                             :layout   (:ui/layout expanded)
+                             :provided (volatile! {})
+                             :once     (volatile! {})
+                             :regions  regions
+                             :pages    (volatile! {})
+                             :state    state
+                             :design?  false
+                             :doc      doc
+                             :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                             :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                            (:ui/layout expanded))))]
+     (cond-> {"title"    title
+              "state"    (plain state)
+              "table"    (table (if (seq problems) {} doc) (:db snapshot))
+              "problems" (vec (for [{:keys [path message]} problems]
+                                {"path" (mapv pr-str path) "message" message}))
+              "regions"  @regions}
+       root (assoc "root" root)))))
+
 (defn vocabulary
   "Every component a document may use, as plain data for a designer's palette and
   inspector or a model's prompt: [{:tag :kind :doc :props [{:name :type :doc
@@ -1402,7 +1513,8 @@
    :doc "children one under another. With :fill it is as tall as the window has room for: its rows share that height, and what is in them scrolls in its own box — for a screen of long lists"
    :props {:fill {:type :value :doc "true: fit the window's height (below where the stack starts); the rows in it share the height (a row's :grow is its share) and their views scroll inside themselves"}}
    :render (fn [{:keys [draw]} {:keys [fill]} children]
-             (str "<div class=\"ui-stack" (when fill " ui-fill") "\">" (apply str (map draw children)) "</div>"))})
+             (str "<div class=\"ui-stack" (when fill " ui-fill") "\">" (apply str (map draw children)) "</div>"))
+   :pane (fn [_ {:keys [fill]} _] (cond-> {} fill (assoc "fill" true)))})
 
 (register! :row
   {:kind :container :doc "children side by side where there is room (they wrap, then stack, as the box narrows)"
@@ -1418,24 +1530,31 @@
                     (when (number? grow) (str " style=\"--ui-share: " grow "\"")) ">"
                     (apply str (map (fn [w child] (str "<div class=\"ui-cell\" style=\"--ui-grow: " w "\">" (draw child) "</div>"))
                                     widths children))
-                    "</div>")))})
+                    "</div>")))
+   :pane (fn [_ {:keys [ratio align grow]} children]
+           (cond-> {"ratio" (vec (take (count children) (concat ratio (repeat 1))))
+                    "align" (if (#{"stretch" "center" "bottom"} align) align "top")}
+             (number? grow) (assoc "grow" grow)))})
 
 (register! :section
   {:kind :container :doc "a titled group of children"
    :props {:title {:type :string :required true :doc "the section's heading"}}
    :render (fn [{:keys [draw]} {:keys [title]} children]
-             (str "<section class=\"ui-section\"><h2>" (esc title) "</h2>" (apply str (map draw children)) "</section>"))})
+             (str "<section class=\"ui-section\"><h2>" (esc title) "</h2>" (apply str (map draw children)) "</section>"))
+   :pane (fn [_ {:keys [title]} _] {"title" (str title)})})
 
 (register! :heading
   {:kind :text :doc "a heading"
    :props {:level {:type :number :doc "2 (default), 3 or 4"}}
    :render (fn [_ {:keys [level]} strings]
              (let [h (str "h" (min 4 (max 2 (long (or level 2)))))]
-               (str "<" h ">" (esc (str/join " " strings)) "</" h ">")))})
+               (str "<" h ">" (esc (str/join " " strings)) "</" h ">")))
+   :pane (fn [_ {:keys [level]} _] {"level" (min 4 (max 2 (long (or level 2))))})})
 
 (register! :text
   {:kind :text :doc "a paragraph of plain text per string" :props {}
-   :render (fn [_ _ strings] (apply str (map #(str "<p>" (esc %) "</p>") strings)))})
+   :render (fn [_ _ strings] (apply str (map #(str "<p>" (esc %) "</p>") strings)))
+   :pane (fn [_ _ _] {})})
 
 (defn behaviour-mark
   "What an invisible component draws: an element no reader sees, naming the
@@ -1916,7 +2035,16 @@
                                                     (when heads (str " data-headings=\"" (attr-json heads) "\"")))}
                             (fn [source]
                               (let [{:keys [html rows]} (render-view source "table" {:types types :headings heads})]
-                                (if (zero? rows) no-results html))))))})
+                                (if (zero? rows) no-results html))))))
+   :pane (fn [_ {:keys [source title presents columns]} _]
+           (let [types (when presents (mapv #(when % (name %)) presents))]
+             (cond-> (view-pane source (fn [source]
+                                         (let [{:keys [rows] cols :columns} (data-cells source types)]
+                                           {"columns" (vec (map-indexed (fn [i c] (if-let [h (when (sequential? columns) (nth columns i nil))]
+                                                                                    (str h) c))
+                                                                        cols))
+                                            "rows" rows})))
+               title (assoc "title" title))))})
 
 (doseq [[tag doc] {:timeline "the result on a time axis: rows of [entity year] or [entity start end]"
                    :tree     "the result as a nested tree: rows of [child parent]"}]
@@ -1957,7 +2085,13 @@
                                                        (when (seq more)
                                                          (str " <span class=\"ui-note\">" (str/join " · " more) "</span>"))
                                                        "</li>")))
-                                     "</ul>"))))))})
+                                     "</ul>"))))))
+   :pane (fn [_ {:keys [source title presents]} _]
+           (cond-> (view-pane source (fn [source]
+                                       (let [{:keys [rows]} (data-cells source (when presents [presents]))]
+                                         {"items" (vec (for [[head & more] rows]
+                                                         (cond-> {"item" head} (seq more) (assoc "note" (vec more)))))})))
+             title (assoc "title" title)))})
 
 (register! :stat
   {:kind :view :doc "one big number or value: the first column of the first row"
@@ -1968,7 +2102,11 @@
                             (let [{:keys [rows]} (cells source)]
                               (str "<div class=\"ui-stat\"><span class=\"ui-stat-value\">" (or (ffirst rows) "—") "</span>"
                                    (when label (str "<span class=\"ui-stat-label\">" (esc label) "</span>"))
-                                   "</div>")))))})
+                                   "</div>")))))
+   :pane (fn [_ {:keys [source title label]} _]
+           (cond-> (view-pane source (fn [source] {"value" (ffirst (:rows (data-cells source)))}))
+             title (assoc "title" title)
+             label (assoc "label" label)))})
 
 ;; gadgets: the state shown and set through controls
 
@@ -1987,7 +2125,16 @@
                       (or (present) (esc (str (slot-value value)))))
                     (when (some? value)
                       (str " <button class=\"ui-clear\" data-command=\"" (attr-json ["clear-slot" slot-name]) "\" title=\"clear\">✕</button>"))
-                    "</div>")))})
+                    "</div>")))
+   :pane (fn [_ {:keys [slot label empty]} _]
+           (let [{:keys [value presentation]} slot
+                 shown (presentation)]
+             (cond-> {"slot" (name (:name slot)) "empty" (or empty "nothing chosen")}
+               label           (assoc "label" label)
+               (some? value)   (assoc "value" (plain value)
+                                      "text" (str (slot-value value))
+                                      "clear" ["clear-slot" (name (:name slot))])
+               shown           (assoc "presentation" shown))))})
 
 (register! :input
   {:kind :control
@@ -2017,7 +2164,9 @@
            :label   {:type :string :doc "the button's text (default: the command's name)"}}
    :render (fn [_ {:keys [command label]} _]
              (str "<button class=\"ui-button\" data-command=\"" (attr-json (plain command)) "\">"
-                  (esc (or label (name (first command)))) "</button>"))})
+                  (esc (or label (name (first command)))) "</button>"))
+   :pane (fn [_ {:keys [command label]} _]
+           {"command" (plain command) "label" (or label (name (first command)))})})
 
 (register! :choose
   {:kind :view :doc "a menu of what is in a source's first column — entities, or plain values; choosing one puts it in a slot"

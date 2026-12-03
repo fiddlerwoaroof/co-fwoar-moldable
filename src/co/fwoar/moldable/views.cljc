@@ -504,6 +504,53 @@
                             r)))
                     rows)}))
 
+(defn- entity-presentation
+  "An entity as a port draws and points at it: the presentation the browser's
+  command loop knows (\"object\" \"type\" \"eid\", \"also\" its computed types), with
+  the title to show and \"missing\" where its page does not exist."
+  [{:keys [info]} eid]
+  (let [{:keys [ref title ns exists pt also]} (info eid)]
+    (cond-> {"eid" eid "type" pt "title" (or title (str "#" eid))}
+      ref            (assoc "object" ref)
+      ns             (assoc "ns" ns)
+      (seq also)     (assoc "also" (vec also))
+      (false? exists) (assoc "missing" true))))
+
+(defn presentation
+  "An entity (an id, or a node's ref) as data for a port (see `entity-presentation`);
+  nil if there is no such entity. The data `present` draws as HTML."
+  [{:keys [db schema]} x]
+  (when-let [eid (if (integer? x) x (g/entid db x))]
+    (entity-presentation (context db schema) eid)))
+
+(defn data-cells
+  "A query's result as data for a port -> {:columns [name ...] :rows [[cell ...] ...]},
+  in the order `cells` draws it. A cell is an entity's presentation (see
+  `presentation`); a plain value in a column given a presentation type (`types`)
+  is {\"object\" (the value as text) \"type\" \"value\" true \"text\" (the value)};
+  any other value is itself, as JSON would carry it. Throws on a bad query."
+  ([snapshot src inputs] (data-cells snapshot src inputs nil))
+  ([{:keys [db schema]} src inputs types]
+   (let [{:keys [info rows]} (g/execute db src (or inputs []))
+         ctx   (context db schema)
+         kinds (node-columns ctx info rows)]
+     {:columns (if info (mapv :name (:columns info)) [])
+      :rows    (mapv (fn [r]
+                       (vec (map-indexed
+                             (fn [i v]
+                               (let [kind (nth kinds i nil)
+                                     type (nth types i nil)
+                                     eid  (when kind (as-eid ctx v kind))
+                                     v'   (json-value v)]
+                                 (cond
+                                   eid (entity-presentation ctx eid)
+                                   (and type (some? v') (not (coll? v')))
+                                   {"object" (str v') "type" (if (keyword? type) (name type) (str type))
+                                    "value" true "text" v'}
+                                   :else v')))
+                             r)))
+                     rows)})))
+
 (defn first-values
   "The plain values in a result's first column, in order, each once (for
   components that offer a choice among values that are not entities)."

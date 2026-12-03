@@ -645,7 +645,8 @@
                                                        "library" (store/library-sources)})
             (str/starts-with? uri "/api/ui/")
             (let [name (URLDecoder/decode (subs uri (count "/api/ui/")) "UTF-8")]
-              (if-let [out (store/page @snap name (json-map (get q "state")) nil)]
+              (if-let [out ((if (= "panes" (get q "format")) store/panes store/page)
+                            @snap name (json-map (get q "state")) nil)]
                 (respond-json 200 out)
                 (respond-json 404 {"error" (str "no UI called " name)})))
             (= uri "/api/ui-accept")

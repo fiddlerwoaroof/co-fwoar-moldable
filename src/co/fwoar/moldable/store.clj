@@ -160,6 +160,27 @@
        "table"    (ui/table (if bad? {} doc) (:db snapshot))
        "source"   text})))
 
+(defn panes
+  "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
+  natively (co.fwoar.moldable.ui/panes) -> {\"name\" \"title\" \"root\" \"problems\"
+  \"state\" \"table\" \"regions\" \"source\"}, or nil if there is none. Takes what
+  `page` takes, and is drawn with the same capabilities (*given*); a pane with no
+  native form carries the HTML `page` would draw for it."
+  [snapshot name given grant]
+  (when-let [text (source name)]
+    (let [{:keys [components problems]} (library)
+          doc  (read-doc name)
+          out  (if (instance? Exception doc)
+                 {"title" name "state" {} "table" (ui/table {} (:db snapshot)) "regions" {}
+                  "problems" [{"path" [] "message" (ex-message doc)}]}
+                 (binding [mg/*granted* (merge mg/*granted* grant)]
+                   (ui/panes snapshot doc (merge *given* {:library components
+                                                         :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+      (cond-> (assoc out "name" name "source" text)
+        (seq (get out "problems"))
+        (update "problems" into (for [{:keys [path message]} problems]
+                                  {"path" (mapv pr-str path) "message" message}))))))
+
 (defn accept
   "The view that gathers `command`'s arguments, drawn for a sheet -> {\"title\"
   \"html\" \"args\" {argument live-source-name}}, or nil when no view accepts the

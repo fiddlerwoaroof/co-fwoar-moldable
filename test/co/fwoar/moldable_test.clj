@@ -2,7 +2,8 @@
   "The framework on an application that is not a wiki: a graph of people with
   attributes of its own, told to the framework with `adapt!`. Run from the
   library's own directory, so nothing of the wiki is on the classpath."
-  (:require [clojure.java.io]
+  (:require [clojure.data.json]
+            [clojure.java.io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.graph :as g]
@@ -210,6 +211,78 @@
           (is (= "2027-02-17T19:00:00" (get (first es) ":wine/at")))
           (is (not (contains? (first es) ":wine/bad")))))
       (finally (plugin/forget! "cal")))))
+
+(defn- json-ready?
+  "Only what JSON carries: string keys, strings, numbers, booleans, nil, vectors."
+  [x]
+  (cond (map? x)    (every? (fn [[k v]] (and (string? k) (json-ready? v))) x)
+        (vector? x) (every? json-ready? x)
+        :else       (or (string? x) (number? x) (boolean? x) (nil? x))))
+
+(deftest a-document-is-also-a-pane-tree
+  (adapt!)
+  (let [doc {:ui/title "People"
+             :ui/state {:who nil}
+             :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}
+                          :count  {:query '[:find (count ?p) . :where [?p :person/name]]}
+                          :known  {:query '[:find ?k :in $ ?p :where [?p :person/knows ?k]]
+                                   :inputs [[:state :who]]}}
+             :ui/commands {:pick {:doc "Show whom they know" :args [[:who :person]] :do [[:set :who :who]]}}
+             :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+             :ui/layout [:stack {}
+                         [:heading {:level 3} "Who" "knows"]
+                         [:row {:ratio [1 2]}
+                          [:table {:source :people :title "People" :columns ["person" nil]}]
+                          [:list {:source :known}]]
+                         [:stat {:source :count :label "people"}]
+                         [:value {:slot :who}]
+                         [:button {:command [:pick] :label "Pick"}]
+                         [:markdown {:text "some *text*"}]]}
+        snapshot {:db db :schema {}}
+        tree (fn [state] (ui/panes snapshot doc {:state state}))
+        {:strs [root title problems table] :as out} (tree {:who "ada"})
+        [heading row stat value button md] (get root "children")
+        [tbl lst] (get row "children")]
+    (testing "the frame: its title, state and command table, and no problems"
+      (is (= "People" title))
+      (is (empty? problems))
+      (is (= {"who" "ada"} (get out "state")))
+      (is (= (ui/table doc db) table) "the command table is the one the browser runs on"))
+    (testing "every pane says what it is, and where it is in the document's own layout"
+      (is (= ["stack" "container" []] (mapv root ["tag" "kind" "path"])))
+      (is (= [1 0] (get tbl "path")))
+      (is (= {"level" 3 "text" ["Who" "knows"]} (select-keys heading ["level" "text"])))
+      (is (= {"ratio" [1 2] "align" "top"} (select-keys row ["ratio" "align"]))))
+    (testing "a view's pane carries its source and its rows as data: an entity as a presentation"
+      (is (= "people" (get-in tbl ["source" "name"])))
+      (is (= ["person" "?n"] (get tbl "columns")) "a column is headed as :columns says, else by its variable")
+      (is (= #{{"eid" (d/entid db [:person/id "ada"]) "type" "person" "title" "Ada" "object" "ada" "ns" "person"}}
+             (set (filter #(= "ada" (get % "object")) (map first (get tbl "rows"))))))
+      (is (= [{"item" {"eid" (d/entid db [:person/id "grace"]) "type" "person" "title" "Grace" "object" "grace" "ns" "person"}}]
+             (get lst "items")))
+      (is (= [{"slot" "who" "value" "ada" "title" "Ada"}] (get lst "slots")) "the slot the source reads, as a view's heading shows it")
+      (is (= {"value" 2 "label" "people"} (select-keys stat ["value" "label"]))))
+    (testing "controls: what a slot holds, as a presentation; a button's command"
+      (is (= "ada" (get value "value")))
+      (is (= "Ada" (get-in value ["presentation" "title"])))
+      (is (= ["clear-slot" "who"] (get value "clear")))
+      (is (= {"command" ["pick"] "label" "Pick"} (select-keys button ["command" "label"]))))
+    (testing "a source still waiting for its slot says so instead of rows"
+      (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
+        (is (= ["who"] (get lst "waiting")))
+        (is (not (contains? lst "items")))))
+    (testing "a component with no :pane is an HTML island: exactly what render draws for it"
+      (is (nil? (:pane (@ui/registry :markdown))))
+      (is (= (:html (ui/render snapshot {:ui/title "t" :ui/layout [:markdown {:text "some *text*"}]}))
+             (str "<div class=\"ui-root\">" (get md "html") "</div>"))))
+    (testing "it is JSON-ready, and the same however often it is made"
+      (is (json-ready? out))
+      (is (= out (tree {:who "ada"})))
+      (is (= out (clojure.data.json/read-str (clojure.data.json/write-str out)))))
+    (testing "a document with problems has no root, only the problems"
+      (let [bad (ui/panes snapshot {:ui/title "t" :ui/layout [:table {}]})]
+        (is (nil? (get bad "root")))
+        (is (seq (get bad "problems")))))))
 
 (deftest a-slot-takes-an-object-typed-plainly
   ;; in the designer's State pane a person types an object's id as it is; EDN is read where it is written as EDN

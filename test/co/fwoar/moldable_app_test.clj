@@ -46,7 +46,12 @@
           (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
-            (is (str/includes? (get page "html") "Hello")))))
+            (is (str/includes? (get page "html") "Hello")))
+          (testing "and as a pane tree, for a port that draws natively"
+            (let [tree (body (get* "/api/ui/main" "format=panes"))]
+              (is (= ["main" "Home"] [(get tree "name") (get tree "title")]))
+              (is (string? (get-in tree ["root" "tag"])))
+              (is (not (contains? tree "html")))))))
       (testing "its graph is built from its files, and asked by name"
         (.mkdirs (io/file root "graph" "authored"))
         (spit (io/file root "graph" "authored" "0001.json")
