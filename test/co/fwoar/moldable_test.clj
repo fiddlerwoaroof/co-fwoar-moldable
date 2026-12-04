@@ -269,6 +269,23 @@
         (is (= [] (get columns "panes")))
         (is (json-ready? out))))))
 
+(deftest a-tree-is-also-a-pane
+  (adapt!)
+  (let [doc  {:ui/title "Tree"
+              :ui/sources {:kin {:query '[:find ?k ?p :where [?p :person/knows ?k]]}}
+              :ui/layout [:tree {:source :kin :title "Who knows whom"}]}
+        pane (get (ui/panes {:db db :schema {}} doc {}) "root")
+        p    (fn [id title] {"eid" (d/entid db [:person/id id]) "type" "person" "title" title "object" id "ns" "person"})]
+    (testing "its nodes as data, the roots those no row makes a child, as the browser's tree"
+      (is (= "Who knows whom" (get pane "title")))
+      (is (nil? (get pane "html")))
+      (is (= [{"item" (p "ada" "Ada") "children" [{"item" (p "grace" "Grace")}]}] (get pane "nodes")))))
+  (testing "a node met again on its way down is a leaf, marked"
+    (let [a {"eid" 1 "title" "A"} b {"eid" 2 "title" "B"} c {"eid" 3 "title" "C"}]
+      (is (= [{"item" c "children" [{"item" a "children" [{"item" b "children" [{"item" a "cycle" true}]}]}]}]
+             (ui/tree-nodes [[a c] [b a] [a b]])))
+      (is (= [] (ui/tree-nodes [["text" a]])) "a row with no entity in it is no edge"))))
+
 (deftest a-document-is-also-a-pane-tree
   (adapt!)
   (let [doc {:ui/title "People"

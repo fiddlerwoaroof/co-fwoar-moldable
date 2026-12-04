@@ -2171,16 +2171,49 @@
                                             "rows" rows})))
                title (assoc "title" title))))})
 
-(doseq [[tag doc] {:timeline "the result on a time axis: rows of [entity year] or [entity start end]"
-                   :tree     "the result as a nested tree: rows of [child parent]"}]
-  (register! tag
-    {:kind :view :doc doc :props view-props
-     :render (fn [ctx {:keys [source title]} _]
-               (view-figure ctx source {:title title :explorer (name tag)}
-                            (fn [source]
-                              (let [{:keys [html rows]} (render-view source (name tag) {})]
-                                ;; an empty result says so, not a bare header or axis
-                                (if (zero? rows) no-results html)))))}))
+(defn- render-as
+  "A view drawn by `co.fwoar.moldable.views` as `view` (a timeline, a tree): its
+  :render."
+  [view]
+  (fn [ctx {:keys [source title]} _]
+    (view-figure ctx source {:title title :explorer view}
+                 (fn [source]
+                   (let [{:keys [html rows]} (render-view source view {})]
+                     ;; an empty result says so, not a bare header or axis
+                     (if (zero? rows) no-results html))))))
+
+(register! :timeline
+  {:kind :view :doc "the result on a time axis: rows of [entity year] or [entity start end]" :props view-props
+   :render (render-as "timeline")})
+
+(defn tree-nodes
+  "Rows of [child parent] (cells as `data-cells` gives them: an entity as its
+  presentation) as the tree the browser draws -> [{\"item\" presentation
+  \"children\" [...]} ...]: the roots are the parents no row makes a child, each
+  level in the order of its titles; an entity met again on its way down is a leaf
+  marked \"cycle\" (as is anything deeper than twelve levels)."
+  [rows]
+  (let [eid   #(when (map? %) (get % "eid"))
+        pairs (keep (fn [[c p]] (when (and (eid c) (eid p)) [c p])) rows)
+        item  (into {} (for [[c p] pairs, x [c p]] [(eid x) x]))
+        kids  (reduce (fn [m [c p]] (update m (eid p) (fnil conj #{}) (eid c))) {} pairs)
+        child? (set (map (comp eid first) pairs))
+        by-title (fn [es] (sort-by (juxt #(str/lower-case (str (get-in item [% "title"]))) identity) es))
+        node  (fn node [e above]
+                (if (or (contains? above e) (> (count above) 12))
+                  {"item" (item e) "cycle" true}
+                  (let [ch (by-title (get kids e))]
+                    (cond-> {"item" (item e)}
+                      (seq ch) (assoc "children" (mapv #(node % (conj above e)) ch))))))]
+    (mapv #(node % #{}) (by-title (remove child? (keys kids))))))
+
+(register! :tree
+  {:kind :view :doc "the result as a nested tree: rows of [child parent]" :props view-props
+   :render (render-as "tree")
+   ;; drawn by a port too: its nodes as data
+   :pane (fn [_ {:keys [source title]} _]
+           (cond-> (view-pane source (fn [source] {"nodes" (tree-nodes (:rows (data-cells source)))}))
+             title (assoc "title" title)))})
 
 (register! :graph
   {:kind :view
