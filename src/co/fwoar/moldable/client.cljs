@@ -328,7 +328,7 @@
 
 ;; -------------------------------------------------------------------- commands
 
-(declare explain! sort-view! show settle-sheet! run-command!)
+(declare explain! sort-view! show settle-sheet! run-command! ask-in-sheet!)
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -368,15 +368,23 @@
                      (done false))
       "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
       "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
+      ;; an entity described: in the sheet a gesture is made in, above what it shows;
+      ;; elsewhere in a sheet of its own (modal, closed by ✕, Escape or close), never in
+      ;; the flow of what is being read
       "describe" (let [box (if-let [sheet (open-sheet)]
-                             ;; in a sheet: described in it, above what it shows
                              (or ($ sheet ":scope > .g-entity")
                                  (let [el (.createElement js/document "div")]
                                    (set! (.-className el) "g-entity ui-sheet-entity")
                                    (set! (.-hidden el) true)
                                    (.insertBefore sheet el ($ sheet ":scope > .ui-sheet-body"))
                                    el))
-                             ($ "#ui-entity"))]
+                             (when (and (map? a) (some? (:eid a)))
+                               (-> (ask-in-sheet! {:title (str (or (:title a) (:object a)))
+                                                   :html  "<div class=\"g-entity ui-sheet-entity\" hidden></div>"
+                                                   :describing? true}
+                                                  at)
+                                   (.catch (fn [_] nil))) ; closed: nothing waits on it
+                               (some-> (:sheet @rt) :el (as-> s ($ s ".g-entity")))))]
                    (if (and box (map? a) (some? (:eid a)))
                      (-> (dom/describe-entity! box (:eid a))
                          (.catch (fn [e]
@@ -785,7 +793,11 @@
   (dom/on! root "pointerdown"
            (fn [ev]
              (cancel-press!)
-             (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)})
+             ;; whether text was selected in what was pressed before the press: a right
+             ;; click on macOS selects the word under it before the menu is asked for, and
+             ;; that is not a selection the reader made
+             (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)
+                           :selected? (boolean (some-> (presentation-at (.-target ev) root) :el dom/selection-in?))})
              (when (not= "mouse" (.-pointerType ev))
                (when-let [p (some-> (presentation-at (.-target ev) root) (as-> p (when-not (:prose? p) p)))]
                  (let [x (.-pageX ev) y (.-pageY ev)]
@@ -937,12 +949,18 @@
       (dom/on! root "contextmenu"
                (fn [ev]
                  (when-let [p (presentation-at (.-target ev) root)]
-                   ;; text selected in it: the browser's own menu (copy what is selected);
-                   ;; a finger held on prose selects (Android raises this too)
-                   (when-not (or (dom/selection-in? (:el p)) (and (:prose? p) (finger? @down)))
+                   ;; text the reader selected in it: the browser's own menu (copy what is
+                   ;; selected) — as it stood before the press, the word a right click
+                   ;; selects not counted; a finger held on prose selects (Android raises
+                   ;; this too)
+                   (when-not (or (if-let [pressed @down] (:selected? pressed) (dom/selection-in? (:el p)))
+                                 (and (:prose? p) (finger? @down)))
                      ;; a long press may raise this too (Android): the menu is up already
                      (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
-                       (.preventDefault ev))))))
+                       (.preventDefault ev)
+                       ;; the word the right click selected is not the reader's: let it go
+                       (when (and @down (not (:selected? @down)) (not (finger? @down)))
+                         (some-> (.getSelection js/window) .empty)))))))
       ;; Enter in a field of a sheet that is asking accepts it
       (dom/on! root "keydown"
                (fn [ev]
@@ -955,13 +973,10 @@
 
 (defn hear!
   "Put the one listener on an element that stays while what is in it changes (a
-  page's article, adopted again on every page): once, with beside it the places
-  for what gestures answer with — an entity described, the line saying what a
-  click would do."
+  page's article, adopted again on every page): once, with beside it the line
+  saying what a click would do. (An entity described is in a sheet.)"
   [root]
   (when (and root (:table @rt))
-    (when-not (some-> (.-previousElementSibling root) (dom/matches? "#ui-entity"))
-      (.insertAdjacentHTML root "beforebegin" "<div id=\"ui-entity\" class=\"g-entity\" hidden></div>"))
     (when-not (some-> (.-nextElementSibling root) (dom/matches? "#ui-pointer-doc"))
       (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"))
     (listen! root)))
