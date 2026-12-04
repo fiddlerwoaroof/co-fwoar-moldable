@@ -325,13 +325,20 @@
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
     ;; what an address shows: the commands of the route table (the :router component),
     ;; each run for its address and, run by anything else, giving the address
-    :show-home       {:doc "Show the home page" :args [] :do [[:show-home]]}
+    :show-home       {:doc "Show the home page" :args [] :do [[:show-home]]
+                      :menu "Go" :label "Home" :keys "cmd+shift+h"}
     :show-page       {:doc "Show a page" :args [[:page :any]] :do [[:show-page :page]]}
     :show-ui         {:doc "Show a UI" :args [[:name :any]] :do [[:show-ui :name]]}
-    :show-graph      {:doc "Show the graph explorer" :args [] :do [[:show-graph]]}
-    :describe {:doc "Describe: every fact about it" :args [[:object :entity]] :do [[:describe :object]]}
-    :explore  {:doc "Show in the graph explorer" :args [[:object :entity]] :do [[:explore :object]]}
-    :inspect  {:doc "Inspect: its views, and where they lead" :args [[:object :entity]] :do [[:inspect :object]]}
+    :show-graph      {:doc "Show the graph explorer" :args [] :do [[:show-graph]]
+                      :menu "Go" :label "Graph Explorer" :keys "cmd+shift+g"}
+    ;; what can be done to any object, from the menu bar too (a port that has one: it
+    ;; asks to be pointed at the object): :menu, its :label there and its :keys
+    :describe {:doc "Describe: every fact about it" :args [[:object :entity]] :do [[:describe :object]]
+               :menu "Object" :label "Describe" :keys "cmd+opt+d"}
+    :explore  {:doc "Show in the graph explorer" :args [[:object :entity]] :do [[:explore :object]]
+               :menu "Object" :label "Show in Graph Explorer"}
+    :inspect  {:doc "Inspect: its views, and where they lead" :args [[:object :entity]] :do [[:inspect :object]]
+               :menu "Object" :label "Inspect" :keys "cmd+opt+i"}
     :fold       {:doc "Fold or unfold a list" :args [[:what :any]] :do [[:fold :what]]}
     :scroll-to  {:doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}
     ;; what a document's parts offer (co.fwoar.moldable.markdown-presentations)
