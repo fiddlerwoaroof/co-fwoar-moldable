@@ -11,7 +11,11 @@
     a link out           link            its address
 
   Each is a plain value (under the `value` root, `types`), so what applies to
-  any entity does not apply to it. An application adds its own, resolved before
+  any entity does not apply to it. A heading, a code block and a table are
+  *prose* (\"prose\" true): text a reader reads and selects, so selecting wins
+  over any gesture on them — a click that selects is not a click, a finger held
+  on them selects, and no translator of the framework's moves them on a click (a
+  heading's place is copied from its menu, never scrolled to by clicking it). An application adds its own, resolved before
   these (`attributes`, `presentation-of`): the wiki presents a link to one of
   its pages as the page itself. A code block in a language the dialect draws as
   something else (a query drawn as its result) is not a code block here."
@@ -34,10 +38,10 @@
     (case tag
       :h     (let [id (or (:id attrs) (when-let [f (:heading-id opts)] (f node)))]
                (when (seq id)
-                 {"type" "heading" "object" id "value" true "title" (md/trim (md/text-of node))}))
+                 {"type" "heading" "object" id "value" true "prose" true "title" (md/trim (md/text-of node))}))
       :pre   (let [lang (language (:info attrs))]
                (when-not (contains? (set (:languages opts)) lang)
-                 {"type" "code-block" "value" true
+                 {"type" "code-block" "value" true "prose" true
                   ;; without the line ending a block ends with
                  "object" (let [code (str (nth node 2 ""))]
                             (if (str/ends-with? code "\n") (subs code 0 (dec (count code))) code))
@@ -45,7 +49,7 @@
       :table (let [head (some #(when (and (vector? %) (= :thead (first %))) %) (drop 2 node))
                    text (str/join " · " (map #(md/trim (md/text-of %))
                                              (drop 2 (first (filter vector? (drop 2 head))))))]
-               {"type" "markdown-table" "object" text "value" true "title" (if (seq text) text "table")})
+               {"type" "markdown-table" "object" text "value" true "prose" true "title" (if (seq text) text "table")})
       :a     (when (seq (:href attrs))
                {"type" "link" "object" (:href attrs) "value" true "title" (md/trim (md/text-of node))})
       nil)))
@@ -59,12 +63,13 @@
 (defn html-attributes
   "A presentation as the attributes that make the element drawn for it one, as
   the browser's command loop reads them: [[name value] ...]."
-  [{:strs [type object value eid also]}]
+  [{:strs [type object value eid also prose]}]
   (cond-> [["data-pt" type]]
     (seq also) (conj ["data-pisa" (str/join " " also)])
     true       (conj ["data-pobj" (str object)])
     value      (conj ["data-pvalue" "1"])
-    eid        (conj ["data-eid" (str eid)])))
+    eid        (conj ["data-eid" (str eid)])
+    prose      (conj ["data-pprose" "1"])))
 
 (defn attributes
   "The drawing's :attributes (co.fwoar.markdown/html): each part that presents

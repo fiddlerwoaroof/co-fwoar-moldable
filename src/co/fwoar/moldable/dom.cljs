@@ -22,6 +22,23 @@
 
 (defn matches? [el sel] (boolean (and el (.-matches el) (.matches el sel))))
 
+(defn selection-in?
+  "Is text selected inside `el` (or across it)?"
+  [el]
+  (let [s (.getSelection js/window)]
+    (boolean (and el s (not (.-isCollapsed s)) (pos? (.-rangeCount s))
+                  (or (.containsNode s el true)
+                      (some-> (.-anchorNode s) (as-> n (.contains el n)))
+                      (some-> (.-focusNode s) (as-> n (.contains el n))))))))
+
+(defn selecting?
+  "Is this click part of reading — selecting text — rather than a gesture on `el`?
+  A double or triple click (a word, a paragraph), or a click that leaves text
+  selected in it. Selecting wins: nothing acts on such a click, a link is not
+  followed by it."
+  [ev el]
+  (or (> (.-detail ev) 1) (selection-in? el)))
+
 (defn esc "HTML-escape text." [s]
   (-> (str s)
       (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")

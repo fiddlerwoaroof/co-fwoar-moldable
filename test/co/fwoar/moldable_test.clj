@@ -99,7 +99,7 @@
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
         (is (str/includes? (draw [:markdown {:text "some *text*"}]) "<p>some <em>text</em></p>"))
         (let [html (draw [:stack {} [:markdown {:as :body :object "ada"}]])]
-          (is (str/includes? html "<div class=\"ui-markdown\" data-ref=\"ada\"><h1 data-pt=\"heading\" data-pobj=\"ada\" data-pvalue=\"1\" id=\"ada\">Ada</h1>"))
+          (is (str/includes? html "<div class=\"ui-markdown\" data-ref=\"ada\"><h1 data-pt=\"heading\" data-pobj=\"ada\" data-pvalue=\"1\" data-pprose=\"1\" id=\"ada\">Ada</h1>"))
           (is (str/includes? html "<table data-pt=\"markdown-table\"") "tables are GitHub's")
           (is (str/includes? html "id=\"works\">Works</h2>"))
           (is (str/includes? html "id=\"works-2\">Works</h2>") "a repeated heading's id is numbered"))
@@ -335,7 +335,7 @@
         (is (= "doc" tag))
         (is (map? attrs))
         (is (= [["h" {"id" "ada" "level" 1 "raw" " Ada"
-                      "presentation" {"type" "heading" "object" "ada" "value" true "title" "Ada"}} "Ada"]
+                      "presentation" {"type" "heading" "object" "ada" "value" true "prose" true "title" "Ada"}} "Ada"]
                 ["p" {} "She " ["em" {} "wrote"] " "
                  ["a" {"href" "https://example.org"
                        "presentation" {"type" "link" "object" "https://example.org" "value" true "title" "notes"}}
@@ -483,9 +483,9 @@
                   "```clojure\n(+ 1 2)\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [out](http://x.y)\n")
         html (:html (ui/markdown-page text))]
     (testing "in the HTML: the element drawn for each part carries its presentation, as the command loop reads one"
-      (is (str/includes? html "<h2 data-pt=\"heading\" data-pobj=\"a-part\" data-pvalue=\"1\" id=\"a-part\">"))
-      (is (str/includes? html "<pre data-pt=\"code-block\" data-pobj=\"(+ 1 2)\" data-pvalue=\"1\"><code"))
-      (is (str/includes? html "<table data-pt=\"markdown-table\" data-pobj=\"a · b\" data-pvalue=\"1\">"))
+      (is (str/includes? html "<h2 data-pt=\"heading\" data-pobj=\"a-part\" data-pvalue=\"1\" data-pprose=\"1\" id=\"a-part\">"))
+      (is (str/includes? html "<pre data-pt=\"code-block\" data-pobj=\"(+ 1 2)\" data-pvalue=\"1\" data-pprose=\"1\"><code"))
+      (is (str/includes? html "<table data-pt=\"markdown-table\" data-pobj=\"a · b\" data-pvalue=\"1\" data-pprose=\"1\">"))
       (is (str/includes? html "<a data-pt=\"link\" data-pobj=\"https://example.org\" data-pvalue=\"1\" href="))
       (is (str/includes? html "<li><a data-pt=\"link\" data-pobj=\"http://x.y\"") "in a tight list too"))
     (testing "what a gesture on each does is the table's: the types are the framework's, under value"
@@ -493,7 +493,10 @@
             by (fn [type g] (some #(when (and (= type (get % "from")) (= g (get % "gesture"))) (get % "command"))
                                   (get t "translators")))]
         (is (= ["value"] (get-in t ["types" "heading"])))
-        (is (= ["scroll-to" "object"] (by "heading" "select")))
+        ;; nothing in the text being read moves on a click: a heading's place is linked to
+        ;; from its menu (selecting text in it is never taken for a gesture)
+        (is (nil? (by "heading" "select")))
+        (is (= ["copy-link" "object"] (by "heading" "menu")))
         (is (= ["copy-text" "object"] (by "code-block" "menu")))
         (is (= ["open-link" "object"] (by "link" "select")))))
     (testing "a code block in a language drawn as something else is not a code block"

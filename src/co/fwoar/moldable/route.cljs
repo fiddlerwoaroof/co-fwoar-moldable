@@ -125,10 +125,14 @@
 
 (defn- on-click
   "A link inside the viewer is followed here: the address changes and the route
-  is read. One that leaves it, or opens beside it, is the browser's."
+  is read. One that leaves it, or opens beside it, is the browser's; a click that
+  was selecting its text is nobody's."
   [ev]
   (let [a (some-> (.-target ev) (dom/closest "a"))]
-    (when (and a (not (.contains (.-classList a) "ext")) (not= "_blank" (.-target a)))
+    ;; not one already done with (a translator ran, or it was selecting), nor a click
+    ;; that selects text in the link
+    (when (and a (not (.-defaultPrevented ev)) (not (dom/selecting? ev a))
+               (not (.contains (.-classList a) "ext")) (not= "_blank" (.-target a)))
       (when-let [href (.getAttribute a "href")]
         (cond
           ;; a place in this document (a footnote, a heading): scrolled to where it is

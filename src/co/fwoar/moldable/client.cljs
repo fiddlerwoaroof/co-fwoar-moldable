@@ -103,6 +103,7 @@
        :also   (some-> (dom/data el "pisa") (str/split #" ")) ; its computed types
        :object (dom/data el "pobj")
        :value? (some? (dom/data el "pvalue")) ; a plain value, not an entity
+       :prose? (some? (dom/data el "pprose")) ; text a reader reads and selects
        :eid    (some-> (dom/data el "eid") js/Number)
        :view   (some-> (dom/closest el ".ui-view") (dom/data "view"))})))
 
@@ -349,6 +350,11 @@
       "copy"      (-> (.writeText (.-clipboard js/navigator) (str (plain a)))
                       (.then (fn [_] (pointer-doc! "copied") false))
                       (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false)))
+      "copy-link" (let [href (str (.-origin js/location) (.-pathname js/location) (.-search js/location)
+                                  "#" (js/encodeURIComponent (str (plain a))))]
+                      (-> (.writeText (.-clipboard js/navigator) href)
+                          (.then (fn [_] (pointer-doc! "link copied") false))
+                          (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false))))
       "open-url"  (do (.open js/window (str (plain a)) "_blank" "noopener") (done false))
       ;; what an address shows: a UI by its name (the rest of the route table's
       ;; commands are the application's)
@@ -751,20 +757,44 @@
   (when-let [{:keys [timer]} @press] (js/clearTimeout timer))
   (reset! press nil))
 
+(defonce ^{:private true :doc "Where and with what the last press began ({:x :y :type}): a click that
+  ends a drag, or comes from a finger, is told apart by it."} down (atom nil))
+
+(defn- finger?
+  "Was this press a finger's (or a pen's)? Without one, a mouse is assumed."
+  [pressed]
+  (contains? #{"touch" "pen"} (:type pressed)))
+
+(defn- selecting?
+  "Was this click part of selecting text rather than a gesture on what it is in?
+  A double or triple click (a word, a paragraph), a press that moved before it was
+  let go (a drag), or a click that leaves text selected inside the presentation.
+  Selecting wins: the click is the browser's."
+  [ev el pressed]
+  (or (dom/selecting? ev el)
+      ;; (a click from the keyboard, or a script, has no press)
+      (and (pos? (.-detail ev))
+           (when-let [{:keys [x y]} pressed]
+             (or (> (js/Math.abs (- (.-clientX ev) x)) long-press-slop)
+                 (> (js/Math.abs (- (.-clientY ev) y)) long-press-slop))))))
+
 (defn- long-press!
-  "Watch a UI's root for a finger (or pen) held on a presentation."
+  "Watch a UI's root for a finger (or pen) held on a presentation. Not on prose: a
+  finger held on text selects it (its menu is a tap away)."
   [root presentation-at]
   (dom/on! root "pointerdown"
            (fn [ev]
              (cancel-press!)
+             (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)})
              (when (not= "mouse" (.-pointerType ev))
-               (when-let [p (presentation-at (.-target ev) root)]
+               (when-let [p (some-> (presentation-at (.-target ev) root) (as-> p (when-not (:prose? p) p)))]
                  (let [x (.-pageX ev) y (.-pageY ev)]
                    (reset! press {:x x :y y
                                   :timer (js/setTimeout
                                           (fn []
                                             (reset! press nil)
-                                            (when (menu! p x y)
+                                            ;; the finger began a selection instead
+                                            (when (and (not (dom/selection-in? (:el p))) (menu! p x y))
                                               (reset! pressed-at (js/Date.now))))
                                           long-press-ms)}))))))
   (dom/on! root "pointermove"
@@ -813,7 +843,10 @@
                      ;; nothing applies here: it is not sensitive
                      (when-let [doc (and p (interact/pointer-doc (env) p (some? (:accepting @rt))))]
                        (reset! lit (:el p))
-                       (dom/class! (:el p) "ui-sensitive" true)
+                       ;; marked where a click acts on it: prose with only a menu is
+                       ;; read, not lit up as the pointer crosses it
+                       (when (or (:accepting @rt) (seq (interact/applicable (env) p "select")))
+                         (dom/class! (:el p) "ui-sensitive" true))
                        (pointer-doc! doc))))))
       (dom/on! root "mouseleave" unlight)
       (dom/on! root "click"
@@ -865,9 +898,18 @@
                      :else
                      (let [g   (gesture ev)
                            p   (when g (presentation-at target root))
+                           ;; a click that selected text is the browser's
+                           pressed (first (reset-vals! down nil)) ; this click's press, once
+                           ;; (and is not a link's to follow: what follows links leaves it)
+                           p   (if (and p (selecting? ev (:el p) pressed)) (do (.preventDefault ev) nil) p)
                            hit (when p (first (interact/applicable (env) p g)))]
                        (cond
                          hit (do (.preventDefault ev) (.stopPropagation ev) (fire! hit p))
+                         ;; a finger's tap on prose that a click does nothing to: its menu
+                         ;; (a finger held on it selects, so this is a finger's way to it)
+                         (and p (:prose? p) (not (:accepting @rt)) (finger? pressed)
+                              (menu! p (.-pageX ev) (.-pageY ev)))
+                         (do (.preventDefault ev) (.stopPropagation ev))
                          ;; while accepting, a click that answers nothing does nothing
                          (and p (:accepting @rt)) (.preventDefault ev)))))))
       ;; a gadget whose value changes: its command, with the new value last
@@ -895,9 +937,12 @@
       (dom/on! root "contextmenu"
                (fn [ev]
                  (when-let [p (presentation-at (.-target ev) root)]
-                   ;; a long press may raise this too (Android): the menu is up already
-                   (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
-                     (.preventDefault ev)))))
+                   ;; text selected in it: the browser's own menu (copy what is selected);
+                   ;; a finger held on prose selects (Android raises this too)
+                   (when-not (or (dom/selection-in? (:el p)) (and (:prose? p) (finger? @down)))
+                     ;; a long press may raise this too (Android): the menu is up already
+                     (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
+                       (.preventDefault ev))))))
       ;; Enter in a field of a sheet that is asking accepts it
       (dom/on! root "keydown"
                (fn [ev]

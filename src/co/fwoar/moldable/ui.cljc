@@ -252,6 +252,7 @@
                         so on the next page: `what` names the list)
     [:scroll-to id]     bring the element with that id to the top of the page
     [:copy text]        put text on the clipboard
+    [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
   An application adds its own with `extend-table!`."
   {:assign   "put a value in a slot"
@@ -277,6 +278,7 @@
    :fold     "fold or unfold the list"
    :scroll-to "scroll to it"
    :copy      "copy it to the clipboard"
+   :copy-link "copy the address of that place on the page"
    :open-url  "open the address beside the application"})
 
 (defonce ^{:private true :doc "What an application has added to the table: {:effects :commands}."}
@@ -334,6 +336,7 @@
     :scroll-to  {:doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}
     ;; what a document's parts offer (co.fwoar.moldable.markdown-presentations)
     :copy-text  {:doc "Copy it" :args [[:text :value]] :do [[:copy :text]]}
+    :copy-link  {:doc "Copy a link to this section" :args [[:section :heading]] :do [[:copy-link :section]]}
     :open-link  {:doc "Open the link" :args [[:link :link]] :do [[:open-url :link]]}}
    ;; the framework's own presentation types, under the graph's and a document's
    :types markdown-presentations/types
@@ -344,9 +347,10 @@
     {:from :entity :gesture :describe :command [:describe :object]}
     {:from :entity :gesture :menu     :command [:inspect :object]}
     {:from :entity :gesture :menu     :command [:explore :object]}
-    ;; a document's parts: a heading is a place to go to, a code block and an
-    ;; address are text to copy, a link out opens beside the application
-    {:from :heading    :gesture :select :command [:scroll-to :object]}
+    ;; a document's parts: a heading is a place to link to, a code block and an
+    ;; address are text to copy, a link out opens beside the application. Nothing
+    ;; in the text a reader is reading moves it on a click (no select on prose)
+    {:from :heading    :gesture :menu   :command [:copy-link :object]}
     {:from :code-block :gesture :menu   :command [:copy-text :object]}
     {:from :link       :gesture :select :command [:open-link :object]}
     {:from :link       :gesture :menu   :command [:copy-text :object]}]})
