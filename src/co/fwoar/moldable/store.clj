@@ -195,6 +195,14 @@
                                                     :library components}))]
         {"title" title "html" html "args" args}))))
 
+(defn accept-panes
+  "The view that gathers `command`'s arguments, as a pane tree for a native port's
+  sheet -> the tree with \"title\" and \"args\" {argument live-source-name}, or nil
+  when no view accepts the command (`co.fwoar.moldable.ui/accept-panes`)."
+  [snapshot command supplied]
+  (let [{:keys [components]} (library)]
+    (ui/accept-panes snapshot components command supplied *given*)))
+
 (defn editor
   "The view that edits a kind of value, drawn with the value as it stands (as
   written) -> {\"title\" \"html\" \"value\" (the live source the edited value is

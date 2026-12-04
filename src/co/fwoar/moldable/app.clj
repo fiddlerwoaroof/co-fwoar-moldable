@@ -633,7 +633,8 @@
                 (respond-json 200 out)
                 (respond-json 404 {"error" (str "no UI called " name)})))
             (= uri "/api/ui-accept")
-            (if-let [out (store/accept @snap (get q "command") (json-map (get q "args")))]
+            (if-let [out ((if (= "panes" (get q "format")) store/accept-panes store/accept)
+                          @snap (get q "command") (json-map (get q "args")))]
               (respond-json 200 out)
               (respond-json 404 {"error" "no view accepts that command"}))
             (= uri "/api/ui-editor")

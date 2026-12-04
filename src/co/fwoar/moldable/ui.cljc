@@ -1976,6 +1976,8 @@
                     "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"
                     "</dialog>")))})
 
+(declare gadget) ; a field's and a menu's panes are gadgets (defined with the controls, below)
+
 (register! :field
   {:kind :control
    :doc "a text field whose text stays in the browser: it provides what is typed in it (:value) to whatever reads it when a command is issued — an argument of a view that :accepts a command. (An :input, by contrast, puts what is typed in a slot, and the UI is drawn again.)"
@@ -1990,7 +1992,14 @@
                   "<input type=\"text\"" (when as (str " data-live=\"" (esc (live-name as :value)) "\""))
                   (when (seq value) (str " value=\"" (esc value) "\""))
                   (when placeholder (str " placeholder=\"" (esc placeholder) "\""))
-                  " spellcheck=\"false\" autocomplete=\"off\" /></label>"))})
+                  " spellcheck=\"false\" autocomplete=\"off\" /></label>"))
+   ;; a field holding its text, provided under its live name
+   :pane (fn [_ {:keys [label placeholder value as]} _]
+           (cond-> {"gadget" (gadget "text-field"
+                                     :value (str (or value ""))
+                                     :placeholder placeholder
+                                     :live (when as (live-name as :value)))}
+             label (assoc "label" label)))})
 
 (defn- read-rows
   "Rows as written (EDN: a vector of vectors) -> the rows, or [] where the text
@@ -2037,7 +2046,18 @@
                   "<select" (when as (str " data-live=\"" (esc (live-name as :value)) "\"")) ">"
                   (apply str (for [[value shown] (rows-of source)]
                                (str "<option value=\"" (esc (str value)) "\">" (esc (str (if (some? shown) shown value))) "</option>")))
-                  "</select></label>"))})
+                  "</select></label>"))
+   ;; a menu holding its choice (the first row's to begin with), provided under its live name
+   :pane (fn [_ {:keys [source label as]} _]
+           (cond-> (view-pane source
+                              (fn [source]
+                                (let [options (vec (for [[value shown] (rows-of source)]
+                                                     {"value" (str value) "text" (str (if (some? shown) shown value))}))]
+                                  {"gadget" (gadget "option-pane"
+                                                    :options options
+                                                    :value (get (first options) "value")
+                                                    :live (when as (live-name as :value)))})))
+             label (assoc "label" label)))})
 
 (defn editing
   "The composite that edits a kind of value (it :edits that kind) -> [tag
@@ -2077,6 +2097,21 @@
                          :let [{:keys [from relation]} (get (:sources d) src)]
                          :when (and from relation)]
                      [(name arg) (live-name from relation)]))})
+
+(defn accept-panes
+  "The view that :accepts `command`, as a pane tree for a sheet (what a native port
+  draws where the browser draws `accept-view`'s HTML) -> the tree (`panes`) with
+  \"title\" and \"args\" ({argument live-name}: where each argument the view supplies
+  is read once the sheet is accepted), or nil when no view accepts it. `supplied`
+  is {argument value} as the command has them; a value arrives marked as one
+  (\"=…\") and the view is given what it says. `opts` are `panes`' (:state)."
+  [snapshot library command supplied opts]
+  (when-let [[tag d] (accepting library command)]
+    (let [bare (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+          {:keys [title doc args]} (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (bare v)])))]
+      (assoc (panes snapshot doc (assoc opts :library library))
+             "title" title
+             "args" args))))
 
 (defn rows-source
   "A source handle over rows at hand, for drawing a component outside a
@@ -2192,6 +2227,10 @@
                     \"value-changed\" runs with the new value last (data-value-command),
                     marked as a plain value (\"=…\") where \"plain\" says so
                     (data-value-plain), as the browser's command loop marks it
+
+  or, instead of a callback, \"live\": the name it provides what it holds under (a
+  `live-name`), kept by the port while the gadget is shown and read when a command is
+  issued — a view that :accepts a command, in a sheet (the browser's data-live)
 
   with what it shows (\"label\", \"value\", \"options\" …). A port draws each class once
   with its own control and runs the callbacks through the one command loop: no pane
