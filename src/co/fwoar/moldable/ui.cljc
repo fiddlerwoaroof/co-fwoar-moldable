@@ -1750,12 +1750,37 @@
            (catch #?(:clj Exception :cljs :default) e
              {:html (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>")})))))
 
+(declare gadget form tree-nodes) ; the controls' gadgets and forms, and a tree's nodes (below)
+
+(capability! :query-data
+  "(fn [text view]) -> a query a person wrote, run over the graph, as a port draws it in a view (\"table\" \"graph\" \"timeline\" \"tree\"): a view's pane ({\"tag\"} and what that view carries: a table's \"columns\" and \"rows\", a tree's \"nodes\", a graph's or a timeline's layout), or {\"error\"}."
+  (fn [env]
+    (fn [text view]
+      (let [view (if (#{"graph" "timeline" "tree"} view) view "table")]
+        (try (let [snap (:snapshot env) text (str text)]
+               (assoc (case view
+                        ("graph" "timeline") (views/view-data snap text [] view {})
+                        "tree"  {"nodes" (tree-nodes (:rows (views/data-cells snap text [] nil)))}
+                        (let [{:keys [columns rows]} (views/data-cells snap text [] nil)]
+                          {"columns" columns "rows" rows}))
+                      "tag" view))
+             (catch #?(:clj Exception :cljs :default) e
+               {"tag" view "error" (str "query error: " (or (ex-message e) (str e)))}))))))
+
 (register! :query
   {:kind :control
    :doc "a query written and run: a box for a Datalog query, and what the graph answers"
    :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
            :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}}
-   :needs #{:query}
+   :needs #{:query :query-data}
+   ;; for a port: the box (what it is given is the slot's), and the answer as a view's pane
+   :pane (fn [{:keys [query-data]} {:keys [slot view]} _]
+           (let [slot-name (name (:name slot))
+                 held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))]
+             (cond-> {"gadget" (assoc (gadget "text-area" :value (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
+                                              :value-changed ["set-slot" slot-name] :plain true :label "Run")
+                                      "lines" 6)}
+               (seq (str held)) (assoc "answer" (query-data held view)))))
    :render (fn [{:keys [query]} {:keys [slot view]} _]
              (let [slot-name (name (:name slot))
                    held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
@@ -1828,7 +1853,35 @@
                            "\"></textarea></label>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-declare"]) "\">Declare them</button>"
                            "</div>"))))
-                    "</div>")))})
+                    "</div>")))
+   ;; for a port: the attributes as rows, each that can be taken away with its button,
+   ;; and the two forms
+   :pane (fn [{:keys [schema]} _ _]
+           (let [{:strs [editable] attrs "attributes" :as found} (schema)]
+             (if (nil? found)
+               {"empty" "the schema is not shown here"}
+               (cond-> {"columns" ["attribute" "holds" "how many" "names its object" "layer" "what it says"]
+                        "rows" (vec (for [{:strs [ident kind many unique layer doc own]} attrs]
+                                      (cond-> {"cells" [ident (if (= "ref" kind) "an object" "a value") (if many "many" "one")
+                                                        (if unique "yes" "") (str layer) (str doc)]}
+                                        (and own editable)
+                                        (assoc "remove" (gadget "push-button" :label "take it away"
+                                                                :activate ["schema-remove" ident])))))}
+                 editable
+                 (assoc "forms"
+                        [(assoc (form "schema-set" ["schema-set"] "Add or change"
+                                      [["ident" "text-field" :label "attribute" :placeholder ":person/born"]
+                                       ["kind" "option-pane" :label "holds" :value "value"
+                                        :options [{"value" "value" "text" "a value"} {"value" "ref" "text" "an object"}]]
+                                       ["many" "toggle-button" :label "many values"]
+                                       ["unique" "toggle-button" :label "names its object (no two share a value)"]
+                                       ["doc" "text-field" :label "what it says"]])
+                                "title" "An attribute")
+                         (assoc (form "schema-declare" ["schema-declare"] "Declare them"
+                                      [["type" "text-field" :label "each is a" :placeholder "concert"]
+                                       ["text" "text-area" :label "its attributes" :lines 8
+                                        :placeholder "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says"]])
+                                "title" "A whole kind of object at once")])))))})
 
 (register! :facts-of
   {:kind :control
@@ -1867,7 +1920,35 @@
                            "<option value=\"double\">a number</option><option value=\"bool\">true or false</option></select></label>"
                            "<button class=\"ui-button\" data-form-command=\"" (attr-json ["fact-assert" ref]) "\">Assert</button>"
                            "</div>"))))
-                    "</div>")))})
+                    "</div>")))
+   ;; for a port: the object, its facts as rows (each that can be retracted with its
+   ;; button), and the form that asserts another
+   :pane (fn [{:keys [facts]} {:keys [slot object]} _]
+           (let [held (or (when (string? object) object)
+                          (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+                 {:strs [ref exists attributes editable] rows "facts" :as found} (when (seq held) (facts held))]
+             (cond
+               (not (seq held)) {}
+               (nil? found) {"empty" "facts are not shown here"}
+               :else
+               (cond-> {"ref" ref "exists" (boolean exists)
+                        "columns" ["attribute" "value"]
+                        "rows" (vec (for [{:strs [attr value json fixed]} rows]
+                                      (cond-> {"cells" [attr (str value)]}
+                                        (and editable (not fixed))
+                                        (assoc "remove" (gadget "push-button" :label "retract"
+                                                                :activate ["fact-retract" ref attr json])))))}
+                 editable
+                 (assoc "forms"
+                        [(assoc (form (str "fact-assert:" ref) ["fact-assert" ref] "Assert"
+                                      [["attr" "option-pane" :label "attribute" :value (first attributes)
+                                        :options (mapv (fn [a] {"value" a "text" a}) attributes)]
+                                       ["value" "text-field" :label "value"]
+                                       ["as" "option-pane" :label "read as" :value "auto"
+                                        :options [{"value" "auto" "text" "what the attribute holds"} {"value" "string" "text" "text"}
+                                                  {"value" "long" "text" "a whole number"} {"value" "double" "text" "a number"}
+                                                  {"value" "bool" "text" "true or false"}]]])
+                                "title" "Assert a fact")])))))})
 
 ;; Importing data. The file is the application's to keep and read (the :import
 ;; capability: co.fwoar.moldable.import on the server); the component draws the
@@ -2003,7 +2084,6 @@
                     "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"
                     "</dialog>")))})
 
-(declare gadget) ; a field's and a menu's panes are gadgets (defined with the controls, below)
 
 (register! :field
   {:kind :control
@@ -2312,6 +2392,27 @@
   of it knows its command but by this."
   [class & {:as more}]
   (into {"class" class} (for [[k v] more :when (some? v)] [(name k) v])))
+
+(defn form
+  "A form as a port is told it, as the browser's data-form-command sends one: its
+  fields — gadgets that hold what they are given (\"live\"), each named for the
+  form — and the button that sends them, its command with {field value} last (as
+  JSON, a plain value: \"=…\"); a check box's value is true or false. `id` names the
+  form (the fields' live names are \"form:<id>/<field>\"), `fields` are [field class
+  & {:keys [label value options placeholder lines]}] — class \"text-field\",
+  \"text-area\", \"option-pane\" or \"toggle-button\" -> {\"fields\" [gadget ...]
+  \"send\" gadget}."
+  [id command label fields]
+  (let [live (fn [field] (str "form:" id "/" field))
+        made (vec (for [[field class & {:as more}] fields]
+                    (into (gadget class :live (live field) :field field)
+                          (for [[k v] more :when (some? v)] [(name k) v]))))]
+    {"fields" made
+     "send"   (gadget "push-button" :label label :activate (plain command)
+                      :form (vec (for [g made]
+                                   (cond-> {"field" (get g "field") "live" (get g "live")
+                                            "value" (get g "value" (if (= "toggle-button" (get g "class")) false ""))}
+                                     (= "toggle-button" (get g "class")) (assoc "toggle" true)))))}))
 
 (register! :value
   {:kind :control :doc "what a slot of the state holds, as a presentation"

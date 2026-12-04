@@ -93,7 +93,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :markdown :markdown-doc :page :import :schema :facts :query} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :markdown :markdown-doc :page :import :schema :facts :query :query-data} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -312,6 +312,42 @@
     (testing "rows that cannot be drawn so say why"
       (is (string? (get bare "problem"))))))
 
+(deftest the-graphs-editors-and-a-query-are-also-panes
+  (adapt!)
+  (let [snapshot {:db db :schema {}}
+        given    {:schema (fn [] {"editable" true
+                                  "attributes" [{"ident" ":person/name" "kind" "value" "layer" "base" "doc" "a name" "own" true}
+                                                {"ident" ":person/knows" "kind" "ref" "many" true "layer" "base" "doc" ""}]})
+                  :facts  (fn [ref] {"ref" ref "exists" true "editable" true "attributes" [":person/name"]
+                                     "facts" [{"attr" ":person/name" "value" "Ada" "json" "Ada"}
+                                              {"attr" ":person/id" "value" "ada" "json" "ada" "fixed" true}]})}
+        doc      {:ui/title "Editors" :ui/state {:q "[:find ?n :where [_ :person/name ?n]]"}
+                  :ui/layout [:stack [:schema {}] [:facts-of {:object "ada"}] [:query {:slot :q}]]}
+        [schema facts query] (get-in (ui/panes snapshot doc given) ["root" "children"])]
+    (testing "the schema: its attributes as rows, one that can be taken away with its button, and its forms"
+      (is (= [":person/name" "a value" "one" "" "base" "a name"] (get-in schema ["rows" 0 "cells"])))
+      (is (= ["schema-remove" ":person/name"] (get-in schema ["rows" 0 "remove" "activate"])))
+      (is (nil? (get-in schema ["rows" 1 "remove"])) "an attribute not its own is not taken away here")
+      (let [{:strs [fields send]} (get-in schema ["forms" 0])]
+        (is (= ["ident" "kind" "many" "unique" "doc"] (mapv #(get % "field") fields)))
+        (is (= "form:schema-set/ident" (get-in fields [0 "live"])) "each field holds what it is given, named for its form")
+        (is (= "toggle-button" (get-in fields [2 "class"])))
+        (is (= ["schema-set"] (get send "activate")))
+        (is (= {"field" "many" "live" "form:schema-set/many" "value" false "toggle" true} (get-in send ["form" 2]))
+            "the button says what it sends: each field, where it is held, and what it holds to begin with")))
+    (testing "an object's facts: each that can be retracted with its button (one that follows from others cannot), and the form that asserts another"
+      (is (= "ada" (get facts "ref")))
+      (is (= ["fact-retract" "ada" ":person/name" "Ada"] (get-in facts ["rows" 0 "remove" "activate"])))
+      (is (nil? (get-in facts ["rows" 1 "remove"])))
+      (is (= ["fact-assert" "ada"] (get-in facts ["forms" 0 "send" "activate"]))))
+    (testing "a query: its box, run by setting the slot, and the answer as a view's pane"
+      (is (= ["set-slot" "q"] (get-in query ["gadget" "value-changed"])))
+      (is (= "table" (get-in query ["answer" "tag"])))
+      (is (= #{["Ada"] ["Grace"]} (set (get-in query ["answer" "rows"])))))
+    (testing "a query that cannot be run says why, where its answer would be"
+      (let [bad (get-in (ui/panes snapshot doc (assoc given :state {:q "[:find"})) ["root" "children" 2 "answer"])]
+        (is (str/starts-with? (get bad "error") "query error"))))))
+
 (deftest a-document-is-also-a-pane-tree
   (adapt!)
   (let [doc {:ui/title "People"
@@ -364,8 +400,8 @@
       (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
         (is (= ["who"] (get lst "waiting")))
         (is (not (contains? lst "items")))))
-    (testing "a pane with no native drawing is an HTML island (a query written and run); a piece of Markdown text is a document, as a page's is"
-      (is (nil? (:pane (@ui/registry :query))))
+    (testing "a pane with no native drawing is an HTML island (a file to import); a piece of Markdown text is a document, as a page's is"
+      (is (nil? (:pane (@ui/registry :import))))
       (is (nil? (get md "html")))
       (is (= ["p" {} "some " ["em" {} "text"]] (nth (get md "doc") 2))))
     (testing "a page's Markdown is its document, as data a port draws: the tree, keyword-free"
