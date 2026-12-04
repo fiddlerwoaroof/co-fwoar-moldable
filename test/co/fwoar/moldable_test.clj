@@ -93,7 +93,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :markdown :page :import :schema :facts :query} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :markdown :markdown-doc :page :import :schema :facts :query} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -321,10 +321,10 @@
       (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
         (is (= ["who"] (get lst "waiting")))
         (is (not (contains? lst "items")))))
-    (testing "a pane with no native drawing is an HTML island: exactly what render draws for it (a piece of Markdown text)"
+    (testing "a pane with no native drawing is an HTML island (a query written and run); a piece of Markdown text is a document, as a page's is"
       (is (nil? (:pane (@ui/registry :query))))
-      (is (= (:html (ui/render snapshot {:ui/title "t" :ui/layout [:markdown {:text "some *text*"}]}))
-             (str "<div class=\"ui-root\">" (get md "html") "</div>"))))
+      (is (nil? (get md "html")))
+      (is (= ["p" {} "some " ["em" {} "text"]] (nth (get md "doc") 2))))
     (testing "a page's Markdown is its document, as data a port draws: the tree, keyword-free"
       (let [doc  {:ui/title "t" :ui/state {:who "ada"} :ui/layout [:markdown {:object [:state :who]}]}
             text {"ada" "# Ada\n\nShe *wrote* [notes](https://example.org).\n\n- [x] 1843\n"}
@@ -502,3 +502,15 @@
     (testing "a code block in a language drawn as something else is not a code block"
       (is (nil? (markdown-presentations/presentation
                  {:languages #{"datalog"}} [:pre {:info "datalog"} "[:find ?x]"]))))))
+
+;; A piece of text a slot holds (an answer) is drawn as text written into the layout
+;; is: in HTML, and as the document tree a native port draws.
+(deftest text-a-slot-holds-is-drawn
+  (let [db  (d/empty-db)
+        doc {:ui/title "t" :ui/state {:t ""} :ui/layout [:markdown {:text [:state :t]}]}]
+    (is (empty? (:problems (ui/check doc))) "a string prop may be [:state slot]")
+    (is (str/includes? (:html (ui/render {:db db :schema {}} doc {:state {:t "=*so* it is"}})) "<em>so</em> it is"))
+    (let [root (get (ui/panes {:db db :schema {}} doc {:state {:t "=*so* it is"}}) "root")]
+      (is (nil? (get root "html")) "not an island")
+      (is (= ["p" {} ["em" {} "so"] " it is"] (nth (get root "doc") 2))))))
+

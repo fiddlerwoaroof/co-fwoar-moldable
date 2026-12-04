@@ -632,7 +632,7 @@
 
 (defn- prop-problem [type v]
   (case type
-    :string  (when-not (string? v) "must be a string")
+    :string  (when-not (or (string? v) (state-ref? v)) "must be a string, or [:state slot] for the text a slot holds")
     :number  (when-not (number? v) "must be a number")
     :numbers (when-not (and (sequential? v) (seq v) (every? #(and (number? %) (pos? %)) v))
                "must be a vector of positive numbers")
@@ -1171,6 +1171,11 @@
                            (let [held (get (:state env) (second v))]
                              (when (and (string? held) (not (value? held))) held))
                            v)
+                 ;; text: as written, or the text a slot holds (a value, its mark dropped)
+                 :string (if (state-ref? v)
+                           (let [held (get (:state env) (second v))]
+                             (when (some? held) (str (if (value? held) (subs held (count value-mark)) held))))
+                           v)
                  v)]))))
 
 (defn- context
@@ -1545,6 +1550,11 @@
   "(fn [text]) -> a piece of Markdown drawn (HTML): for a component that holds text and not an object."
   (fn [_env] (fn [text] (gfm/html (gfm/parse (str text)) {:attributes (markdown-presentations/attributes)}))))
 
+(capability! :markdown-doc
+  "(fn [text]) -> a piece of Markdown as the tree a native port draws (as :page's :doc): for a component that holds text and not an object."
+  (fn [_env] (fn [text] (markdown-data/data (gfm/parse (str text))
+                                            {:presentation (partial markdown-presentations/presentation {})}))))
+
 (capability! :page
   "(fn [ref]) -> the Markdown document an object's ref names, read and drawn: {:html :doc (the parsed tree as data, for a native port; absent where the document is not Markdown) :headings [{:level :id :text} ...] :marks [id ...] :mark-texts [{:id :kind :text} ...] (what is marked in it, where the application's dialect has marks) :kind :text (as a reader would read it out) :source (its Markdown)}, or nil when its text is not at hand. The text comes from whoever is drawing (`render`'s :text, (fn [ref]) -> text): read under the reader's authority."
   ;; read once per drawing, however many components show the object
@@ -1673,7 +1683,7 @@
    :props {:object {:type :object :doc "the object whose text it is: a ref, or [:state slot] for the one a slot holds"}
            :text   {:type :string :doc "a piece of Markdown to draw as it is (where there is no :object)"}
            :plain  {:type :value :doc "true for the drawing alone, with no element of the component's own around it: for a region that is itself the page's article"}}
-   :needs #{:page :markdown}
+   :needs #{:page :markdown :markdown-doc}
    ;; a Markdown block is a data source: what it says of itself, as rows
    :provides
    {:headings {:doc "its headings, in order" :columns ["level" "id" "text"]
@@ -1701,9 +1711,9 @@
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))
    ;; a native port draws the document itself, from its tree as data; what is not a
    ;; Markdown document (a piece of text, a plain file) is its drawing, an island
-   :pane (fn [{:keys [page markdown]} {:keys [object text]} _]
+   :pane (fn [{:keys [page markdown-doc]} {:keys [object text]} _]
            (cond
-             (and (nil? object) (some? text)) {"html" (str "<div class=\"ui-markdown\">" (markdown text) "</div>")}
+             (and (nil? object) (some? text)) {"doc" (markdown-doc text)}
              (nil? object)                    {"empty" "no page chosen"}
              :else (let [{:keys [doc html]} (page object)]
                      (cond doc  {"object" object "doc" doc}
