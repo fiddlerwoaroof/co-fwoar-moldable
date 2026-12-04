@@ -39,6 +39,8 @@
   "Run one of the graph functions -> a JSON-ready result.
     q src & inputs       the raw query result
     execute src inputs   {info rows} (a shaped result)
+    cells src inputs     {columns rows}: the result as data for a port, an entity
+                         as its presentation (co.fwoar.moldable.views/data-cells)
     pull eid             every attribute of an entity
     describe [eid ...]   {eid {eid ref title ns exists}}
     queryInputs src      the :in clause as strings
@@ -61,6 +63,8 @@
          "q"           (->json (apply g/run-query db (first args) (rest args)))
          "execute"     (let [{:keys [info rows]} (g/execute db (first args) (or (second args) []))]
                          {"info" (info->json info) "rows" (->json rows)})
+         "cells"       (let [{:keys [columns rows]} (views/data-cells snapshot (first args) (or (second args) []))]
+                         {"columns" columns "rows" rows})
          "pull"        (->json (d/pull db '[*] (first args)))
          "describe"    (into {} (for [eid (distinct (first args)) :when (integer? eid)]
                                   [(str eid) (->json (g/describe db eid))]))
