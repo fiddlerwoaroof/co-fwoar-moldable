@@ -1983,23 +1983,30 @@
    :doc "a text field whose text stays in the browser: it provides what is typed in it (:value) to whatever reads it when a command is issued — an argument of a view that :accepts a command. (An :input, by contrast, puts what is typed in a slot, and the UI is drawn again.)"
    :props {:label       {:type :string :doc "a label before it"}
            :placeholder {:type :string :doc "what to show while it is empty"}
-           :value       {:type :string :doc "what it holds to begin with"}}
+           :value       {:type :string :doc "what it holds to begin with"}
+           :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
-   :render (fn [_ {:keys [label placeholder value as]} _]
-             (str "<label class=\"ui-input ui-field\">"
-                  (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
-                  "<input type=\"text\"" (when as (str " data-live=\"" (esc (live-name as :value)) "\""))
-                  (when (seq value) (str " value=\"" (esc value) "\""))
-                  (when placeholder (str " placeholder=\"" (esc placeholder) "\""))
-                  " spellcheck=\"false\" autocomplete=\"off\" /></label>"))
+   :render (fn [_ {:keys [label placeholder value as lines]} _]
+             (let [live (when as (str " data-live=\"" (esc (live-name as :value)) "\""))
+                   hint (when placeholder (str " placeholder=\"" (esc placeholder) "\""))]
+               (str "<label class=\"ui-input ui-field\">"
+                    (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                    (if (and (number? lines) (> lines 1))
+                      (str "<textarea rows=\"" (long lines) "\"" live hint ">" (esc (str value)) "</textarea>")
+                      (str "<input type=\"text\"" live
+                           (when (seq value) (str " value=\"" (esc value) "\""))
+                           hint " spellcheck=\"false\" autocomplete=\"off\" />"))
+                    "</label>")))
    ;; a field holding its text, provided under its live name
-   :pane (fn [_ {:keys [label placeholder value as]} _]
-           (cond-> {"gadget" (gadget "text-field"
-                                     :value (str (or value ""))
-                                     :placeholder placeholder
-                                     :live (when as (live-name as :value)))}
-             label (assoc "label" label)))})
+   :pane (fn [_ {:keys [label placeholder value as lines]} _]
+           (let [area? (and (number? lines) (> lines 1))]
+             (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
+                                               :value (str (or value ""))
+                                               :placeholder placeholder
+                                               :live (when as (live-name as :value)))
+                                 area? (assoc "lines" (long lines)))}
+               label (assoc "label" label))))})
 
 (defn- read-rows
   "Rows as written (EDN: a vector of vectors) -> the rows, or [] where the text
