@@ -286,6 +286,32 @@
              (ui/tree-nodes [[a c] [b a] [a b]])))
       (is (= [] (ui/tree-nodes [["text" a]])) "a row with no entity in it is no edge"))))
 
+(deftest a-graph-and-a-timeline-are-also-panes
+  (adapt!)
+  (let [doc  {:ui/title "Views"
+              :ui/sources {:kin   {:query '[:find ?p ?k :where [?p :person/knows ?k]]}
+                           :years {:query '[:find ?p ?y :where [?p :person/name ?n] [(count ?n) ?y]]}
+                           :names {:query '[:find ?n :where [_ :person/name ?n]]}}
+              :ui/layout [:stack
+                          [:graph {:source :kin :title "Who knows whom"}]
+                          [:timeline {:source :years}]
+                          [:graph {:source :names}]]}
+        [graph timeline bare] (get-in (ui/panes {:db db :schema {}} doc {}) ["root" "children"])
+        p    (fn [id title] {"eid" (d/entid db [:person/id id]) "type" "person" "title" title "object" id "ns" "person"})]
+    (testing "a graph: its nodes laid out, as presentations, and its edges by node index"
+      (is (= "Who knows whom" (get graph "title")))
+      (is (nil? (get graph "html")))
+      (is (= [(p "ada" "Ada") (p "grace" "Grace")] (mapv #(get % "item") (get graph "nodes"))))
+      (is (every? #(and (number? (get % "x")) (number? (get % "y")) (pos? (get % "r"))) (get graph "nodes")))
+      (is (= [{"s" 0 "t" 1 "label" ""}] (get graph "edges")))
+      (is (= 380 (get graph "height"))))
+    (testing "a timeline: its bars by start, each with its span as text, and its ticks"
+      (is (= [[(p "ada" "Ada") 3 3 "3"] [(p "grace" "Grace") 5 5 "5"]]
+             (mapv (juxt #(get % "item") #(get % "start") #(get % "end") #(get % "span")) (get timeline "items"))))
+      (is (seq (get timeline "ticks"))))
+    (testing "rows that cannot be drawn so say why"
+      (is (string? (get bare "problem"))))))
+
 (deftest a-document-is-also-a-pane-tree
   (adapt!)
   (let [doc {:ui/title "People"

@@ -215,13 +215,19 @@
 
 (defn- year-fmt [y] (if (neg? y) (str (- (long y)) " BC") (str (long y))))
 
-(defn- timeline [ctx info rows]
+(def ^:private timeline-needs
+  "A timeline needs an entity column and a numeric (year) column — e.g. [:find ?p ?born ?died …].")
+
+(defn- timeline-plan
+  "Rows as a timeline -> {:items [{:eid :start :end} ...] (by start, then end) :lo :hi
+  :mn :mx :ticks [year ...]}, or {:problem text} where the rows cannot be one."
+  [ctx info rows]
   (let [kinds (node-columns ctx info rows)
         ic    (or (first (keep-indexed (fn [i k] (when k i)) kinds)) -1)
         nums  (filterv (fn [i] (and (not= i ic) (some #(number? (nth % i nil)) rows)))
                        (range (count (first rows))))]
     (if (or (neg? ic) (empty? nums))
-      ["<p class=\"g-empty\">A timeline needs an entity column and a numeric (year) column — e.g. <code>[:find ?p ?born ?died …]</code>.</p>" ""]
+      {:problem timeline-needs}
       (let [[sc ec] nums
             items (->> rows
                        (keep (fn [r]
@@ -231,18 +237,29 @@
                                  (when (and start eid) {:eid eid :start start :end end}))))
                        (sort-by (juxt :start :end)))]
         (if (empty? items)
-          ["<p class=\"g-empty\">No rows with a year.</p>" ""]
-          (let [mn    (apply min (map :start items))
-                mx    (apply max (map :end items))
-                pad   (max 5 (Math/round (* (- mx mn) 0.04)))
-                lo    (- mn pad) hi (+ mx pad)
-                W     width
+          {:problem "No rows with a year."}
+          (let [mn   (apply min (map :start items))
+                mx   (apply max (map :end items))
+                pad  (max 5 (Math/round (* (- mx mn) 0.04)))
+                lo   (- mn pad) hi (+ mx pad)
+                step (or (first (filter #(<= (/ (- hi lo) %) 10) [1 5 10 25 50 100 250 500])) 1000)]
+            {:items items :mn mn :mx mx :lo lo :hi hi
+             :ticks (vec (range (* (Math/ceil (/ lo (double step))) step) (inc hi) step))}))))))
+
+(defn- span-text [start end] (if (not= end start) (str (year-fmt start) "–" (year-fmt end)) (year-fmt start)))
+
+(defn- timeline [ctx info rows]
+  (let [{:keys [problem items mn mx lo hi ticks]} (timeline-plan ctx info rows)]
+    (cond
+      (= problem timeline-needs)
+      ["<p class=\"g-empty\">A timeline needs an entity column and a numeric (year) column — e.g. <code>[:find ?p ?born ?died …]</code>.</p>" ""]
+      problem [(str "<p class=\"g-empty\">" (esc problem) "</p>") ""]
+      :else
+          (let [W     width
                 label (min 240 (* W 0.34))
                 row   22
                 H     (+ 30 (* (count items) row))
-                x     (fn [y] (+ label (* (/ (- y lo) (double (if (zero? (- hi lo)) 1 (- hi lo)))) (- W label 12))))
-                step  (or (first (filter #(<= (/ (- hi lo) %) 10) [1 5 10 25 50 100 250 500])) 1000)
-                ticks (range (* (Math/ceil (/ lo (double step))) step) (inc hi) step)]
+                x     (fn [y] (+ label (* (/ (- y lo) (double (if (zero? (- hi lo)) 1 (- hi lo)))) (- W label 12))))]
             [(str "<svg class=\"g-timeline\" viewBox=\"0 0 " W " " H "\" width=\"100%\" height=\"" H "\" role=\"img\" aria-label=\"timeline\">"
                   (apply str (for [t ticks]
                                (str "<line class=\"tl-grid\" x1=\"" (fmt-num (x t)) "\" x2=\"" (fmt-num (x t)) "\" y1=\"18\" y2=\"" H "\"/>"
@@ -254,7 +271,7 @@
                                       y  (+ 26 (* i row))
                                       x0 (x start)
                                       x1 (max (x end) (+ x0 3))
-                                      span (if (not= end start) (str (year-fmt start) "–" (year-fmt end)) (year-fmt start))
+                                      span (span-text start end)
                                       lbl (if (> (count title) 34) (str (subs title 0 32) "…") title)]
                                   (str "<a data-eid=\"" eid "\" href=\"" (if ref (esc (href ref)) "#") "\"" (presents e) "><title>" (esc title) " · " span "</title>"
                                        "<text class=\"tl-label\" x=\"" (fmt-num (- label 8)) "\" y=\"" (+ y 11) "\">" (esc lbl) "</text>"
@@ -262,7 +279,7 @@
                                        "\" width=\"" (fmt-num (- x1 x0)) "\" height=\"12\" rx=\"2\"/></a>")))
                               items))
                   "</svg>")
-             (str " · " (count items) " on the timeline, " (year-fmt mn) "–" (year-fmt mx))]))))))
+             (str " · " (count items) " on the timeline, " (year-fmt mn) "–" (year-fmt mx))]))))
 
 ;; ----------------------------------------------------------------------- tree
 
@@ -410,18 +427,27 @@
           (recur alpha))))
     (mapv (fn [i] [(aget xs i) (aget ys i)]) (range n))))
 
-(defn- force-graph [{:keys [nodes edges]} {:keys [height focus labels distance]}]
+(defn- graph-plan
+  "A graph laid out -> {:W :H :edges (by node index) :radii :pos [[x y] ...] :label?}."
+  [{:keys [nodes edges]} {:keys [height focus labels distance]}]
+  (let [W     width
+        H     (or height (max 420 (min 720 (+ 160 (* (count nodes) 6)))))
+        idx   (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
+        ie    (mapv (fn [e] (assoc e :s (idx (:s e)) :t (idx (:t e)))) edges)
+        radii (mapv radius nodes)
+        pos   (layout (count nodes) ie {:w W :h H :distance (or distance 70) :radii radii
+                                        :charge (if (> (count nodes) 150) -60 -160)})
+        hub   (if (<= (count nodes) 120) 0 (inc (or (nth (sort > (map :deg nodes)) 40 nil) 0)))]
+    {:W W :H H :edges ie :radii radii :pos pos
+     :label? (fn [n] (or (= focus (:id n)) (and (if (some? labels) labels true) (>= (:deg n) hub))))}))
+
+(def ^:private graph-needs
+  "No node-valued columns to draw — return entities (e.g. ?e from [?e :node/ref]) or node refs.")
+
+(defn- force-graph [{:keys [nodes edges] :as g} {:keys [focus distance] :as opts}]
   (if (empty? nodes)
     ["<p class=\"g-empty\">No node-valued columns to draw — return entities (e.g. <code>?e</code> from <code>[?e :node/ref]</code>) or node refs.</p>" ""]
-    (let [W     width
-          H     (or height (max 420 (min 720 (+ 160 (* (count nodes) 6)))))
-          idx   (into {} (map-indexed (fn [i n] [(:id n) i]) nodes))
-          ie    (mapv (fn [e] (assoc e :s (idx (:s e)) :t (idx (:t e)))) edges)
-          radii (mapv radius nodes)
-          pos   (layout (count nodes) ie {:w W :h H :distance (or distance 70) :radii radii
-                                          :charge (if (> (count nodes) 150) -60 -160)})
-          hub   (if (<= (count nodes) 120) 0 (inc (or (nth (sort > (map :deg nodes)) 40 nil) 0)))
-          label? (fn [n] (or (= focus (:id n)) (and (if (some? labels) labels true) (>= (:deg n) hub))))]
+    (let [{:keys [W H radii pos label?] ie :edges} (graph-plan g opts)]
       [(str "<svg class=\"g-svg\" viewBox=\"0 0 " W " " H "\" height=\"" H "\" data-w=\"" W "\" data-h=\"" H "\""
             " data-distance=\"" (or distance 70) "\">"
             "<defs><marker id=\"g-arrow\" viewBox=\"0 -4 8 8\" refX=\"8\" refY=\"0\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0,-4L8,0L0,4\" fill=\"var(--ink-faint)\"/></marker></defs>"
@@ -550,6 +576,46 @@
                                    :else v')))
                              r)))
                      rows)})))
+
+(defn- round2 [x] (/ (Math/round (* 100.0 (double x))) 100.0))
+
+(defn view-data
+  "A query's result in `view` (\"graph\" or \"timeline\") as data a port draws -> for a
+  graph {\"width\" \"height\" \"nodes\" [{\"item\" (its presentation) \"x\" \"y\" \"r\"
+  \"color\" (the application's, as CSS gives it) \"label\" (whether its name is shown)
+  \"degree\"} ...] \"edges\" [{\"s\" \"t\" (node indexes) \"label\"} ...]}, laid out as the
+  browser's is; for a timeline {\"items\" [{\"item\" \"start\" \"end\" \"span\"} ...] (by
+  start) \"ticks\" [{\"year\" \"text\"} ...] \"lo\" \"hi\"}; either {\"problem\" text} where the
+  rows cannot be drawn so. `opts` as for `render`. Throws on a bad query."
+  [{:keys [db schema]} src inputs view opts]
+  (let [{:keys [info rows]} (g/execute db src (or inputs []))
+        ctx (context db schema)]
+    (case (when (seq rows) view)
+      ;; no rows: nothing to draw, as the browser's "no results" says
+      nil (if (= view "graph") {"nodes" [] "edges" []} {"items" []})
+      "graph"
+      (let [{:keys [nodes] :as gr} (rows->graph ctx info rows)]
+        (if (empty? nodes)
+          {"problem" graph-needs}
+          (let [{:keys [W H radii pos label? edges]} (graph-plan gr opts)]
+            {"width" W "height" H
+             "nodes" (vec (map-indexed
+                           (fn [i {:keys [id ns deg] :as n}]
+                             (let [[x y] (pos i)]
+                               {"item" (entity-presentation ctx id) "x" (round2 x) "y" (round2 y)
+                                "r" (round2 (radii i)) "color" (ns-color ns) "label" (boolean (label? n))
+                                "degree" deg}))
+                           nodes))
+             "edges" (mapv (fn [{:keys [s t label]}] {"s" s "t" t "label" (str label)}) edges)})))
+      "timeline"
+      (let [{:keys [problem items lo hi ticks]} (timeline-plan ctx info rows)]
+        (if problem
+          {"problem" problem}
+          {"lo" lo "hi" hi
+           "ticks" (mapv (fn [t] {"year" t "text" (year-fmt t)}) ticks)
+           "items" (mapv (fn [{:keys [eid start end]}]
+                           {"item" (entity-presentation ctx eid) "start" start "end" end "span" (span-text start end)})
+                         items)})))))
 
 (defn first-values
   "The plain values in a result's first column, in order, each once (for

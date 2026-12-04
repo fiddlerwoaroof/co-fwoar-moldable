@@ -1064,6 +1064,7 @@
      :entities (fn [] (views/entities snapshot text inputs))
      :records  (fn [] (views/records snapshot text inputs))
      :data     (fn [types] (views/data-cells snapshot text inputs types))
+     :view-data (fn [view opts] (views/view-data snapshot text inputs view opts))
      :values   (fn [] (views/first-values snapshot text inputs))})))
 
 (defn render-view
@@ -1071,6 +1072,15 @@
   \"tree\") -> {:html :rows}."
   [source view opts]
   ((:render source) view opts))
+
+(defn view-data
+  "A source's result as a port draws it in one of co.fwoar.moldable.views' views
+  (\"graph\" \"timeline\"): see co.fwoar.moldable.views/view-data. A component's data
+  (a source with no query) has none -> {\"problem\" text}."
+  [source view opts]
+  (if-let [f (:view-data source)]
+    (f view opts)
+    {"problem" (str "a " view " draws a query's result")}))
 
 (defn cells
   "A source's result as HTML cells -> {:columns [...] :rows [[html ...] ...]}.
@@ -2184,7 +2194,11 @@
 
 (register! :timeline
   {:kind :view :doc "the result on a time axis: rows of [entity year] or [entity start end]" :props view-props
-   :render (render-as "timeline")})
+   :render (render-as "timeline")
+   ;; drawn by a port too: its bars as data
+   :pane (fn [_ {:keys [source title]} _]
+           (cond-> (view-pane source (fn [source] (view-data source "timeline" {})))
+             title (assoc "title" title)))})
 
 (defn tree-nodes
   "Rows of [child parent] (cells as `data-cells` gives them: an entity as its
@@ -2224,7 +2238,11 @@
                (view-figure ctx source {:title title :explorer "graph" :attrs (str " data-height=\"" height "\"")}
                             (fn [source]
                               (let [{:keys [html rows]} (render-view source "graph" {:height height})]
-                                (if (zero? rows) no-results html))))))})
+                                (if (zero? rows) no-results html))))))
+   ;; drawn by a port too: its nodes laid out as the browser's, and its edges, as data
+   :pane (fn [_ {:keys [source title height]} _]
+           (cond-> (view-pane source (fn [source] (view-data source "graph" {:height (long (or height 380))})))
+             title (assoc "title" title)))})
 
 (register! :list
   {:kind :view :doc "one item per row: the first column, with any further columns as a note"
