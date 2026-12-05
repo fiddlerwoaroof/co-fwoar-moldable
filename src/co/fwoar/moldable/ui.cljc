@@ -236,6 +236,8 @@
   "What a command's body may do: effect -> its doc. An argument is the name of
   one of the command's arguments (its value is substituted) or a literal.
     [:navigate x]   open x's page
+    [:open-window x] open x's page in a new window (a browser's tab; where there
+                    is only one window, as on a phone, in place)
     [:describe x]   show every fact about x
     [:explore x]    open x in the graph explorer
     [:set slot x]   put x in a slot of the state; what reads the slot is redrawn
@@ -272,6 +274,7 @@
    :sheet-accept "accept the sheet that is asking"
    :sheet-cancel "cancel the sheet that is asking"
    :navigate "open the page"
+   :open-window "open its page in a new window"
    :describe "show every fact about it"
    :explore  "open it in the graph explorer"
    :set      "put it in a slot of the state"
@@ -326,6 +329,8 @@
     :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
+    :open-window {:doc "Open in a new window" :args [[:object :entity]] :do [[:open-window :object]]
+                  :menu "Object" :label "Open in New Window"}
     ;; what an address shows: the commands of the route table (the :router component),
     ;; each run for its address and, run by anything else, giving the address
     :show-home       {:doc "Show the home page" :args [] :do [[:show-home]]
@@ -352,6 +357,7 @@
    :types markdown-presentations/types
    :translators
    [{:from :entity :gesture :select   :command [:open :object]}
+    {:from :entity :gesture :menu     :command [:open-window :object]}
     ;; a record (a row of tabular data: a wine, a purchase) has no page to open
     {:from :record :gesture :select   :command [:inspect :object]}
     {:from :entity :gesture :describe :command [:describe :object]}

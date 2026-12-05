@@ -366,6 +366,13 @@
                                             (.getAttribute at "href"))
                                           (dom/ns-href o))))
                      (done false))
+      ;; its page in a new tab: where a link that presents it goes, else its address
+      "open-window" (do (when-let [o (object a)]
+                          (.open js/window (or (when (and at (= "A" (.-tagName at)) (= o (dom/data at "pobj")))
+                                                 (.getAttribute at "href"))
+                                               (dom/ns-href o))
+                                 "_blank" "noopener"))
+                        (done false))
       "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
       "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
       ;; an entity described: in the sheet a gesture is made in, above what it shows;
