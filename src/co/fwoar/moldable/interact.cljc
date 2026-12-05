@@ -74,7 +74,7 @@
 (def gesture-labels
   "How each gesture is made, for the pointer documentation and the menu: the
   browser's words. A port gives its own in the env's :labels (a tap, a long press)."
-  {"select" "click" "describe" "alt-click" "menu" "right-click"})
+  {"select" "click" "describe" "alt-click" "menu" "right-click" "drop" "drag"})
 
 (defn- labels-of [env] (or (:labels env) gesture-labels))
 
@@ -117,6 +117,28 @@
     (->> (concat self others)
          (sort-by (fn [{:keys [t depth]}] [(- (get t "priority" 0)) (if (get t "global") 1 0) depth]))
          (mapv #(dissoc % :depth)))))
+
+(defn drops
+  "What dropping presentation `dragged` on presentation `target` would run: the
+  translators of the :drop gesture that apply to what is dragged (as `applicable`
+  finds them, at the top level) and whose `onto` is a type of the target ->
+  [{:t translator} ...], best first — the more specific `onto` breaking a tie the
+  dragged object's own order leaves. None: the target is no place to drop it."
+  [env dragged {:keys [type value? also]}]
+  (let [onto (ancestors-of (:table env) type value? also)
+        at   (fn [t] (first (keep-indexed (fn [i a] (when (= a (get t "onto")) i)) onto)))]
+    (->> (applicable (assoc env :context "command") dragged "drop")
+         (keep-indexed (fn [i {:keys [t] :as hit}] (when-let [d (at t)] [i d hit])))
+         (sort-by (fn [[i d]] [i d]))
+         (mapv #(nth % 2)))))
+
+(defn drop-target?
+  "Could something be dropped on presentation `target`: does a translator of the
+  :drop gesture name one of its types as `onto`? (What is dragged is known only
+  when it is dropped; this says where to offer a drop at all.)"
+  [table {:keys [type value? also]}]
+  (let [onto (set (ancestors-of table type value? also))]
+    (boolean (some #(and (= "drop" (get % "gesture")) (onto (get % "onto"))) (get table "translators")))))
 
 (defn label
   "What a translator does, in words."

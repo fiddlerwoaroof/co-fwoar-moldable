@@ -428,8 +428,9 @@
       "sort"     (-> (sort-view! (dom/closest at ".ui-view") (plain a)) (.then (fn [_] false)))
       "explain"  (do (explain! (dom/closest at ".ui-view")) (done false))
       ;; extend the path a slot holds with an object, after the pane the gesture
-      ;; was made in: what was open to its right is replaced
-      "drill"    (let [pane  (some-> (:el b) (dom/closest ".ui-pane"))
+      ;; was made in (a drop's: the pane it was let go in): what was open to its
+      ;; right is replaced
+      "drill"    (let [pane  (or (some-> at (dom/closest ".ui-pane")) (some-> (:el b) (dom/closest ".ui-pane")))
                        depth (some-> pane (dom/data "depth") js/Number)
                        path  (when (object b) (interact/drill (get-in @rt [:state a]) depth (object b)))]
                    (when path (swap! rt assoc-in [:state a] path))
@@ -818,6 +819,78 @@
   (doseq [type ["pointerup" "pointercancel" "pointerleave"]]
     (dom/on! root type (fn [_] (cancel-press!)))))
 
+(def ^:private presentation-mime
+  "What a presentation dragged is carried as: its presentation, as JSON (the native
+  ports' kind, co.fwoar.moldable.presentation, is the same data)."
+  "application/x-moldable-presentation")
+
+(defonce ^{:private true :doc "The presentation being dragged from this page, while it is: what a
+  drop is tested with as it is dragged over (a drag's data is not readable before
+  it is let go)."} dragging (atom nil))
+
+(defn- carried
+  "A presentation as a drag carries it: what the interaction model reads of it."
+  [p]
+  (select-keys p [:type :object :value? :eid :also]))
+
+(defn- drop-lit! [el on?] (some-> el (dom/class! "ui-drop-target" on?)))
+
+(defn- drops?
+  "Does the command table say what any drop does? (Where none does, nothing is
+  dragged as a presentation: a link drags as the browser drags it.)"
+  []
+  (boolean (some #(= "drop" (get % "gesture")) (get-in @rt [:table "translators"]))))
+
+(defn- drag-and-drop!
+  "Watch a UI's root for a presentation dragged and let go on another: the :drop
+  translator for the two (interact/drops) runs its command, with what was dragged
+  as `object` and what it was let go on as `target`. A presentation is offered as
+  a place to drop only where some translator could take one."
+  [root presentation-at]
+  (let [over (atom nil)]
+    ;; a presentation that is not a link is made draggable as the pointer comes to it
+    (dom/on! root "pointerover"
+             (fn [ev]
+               (when (drops?)
+                 (when-let [{:keys [el prose?]} (presentation-at (.-target ev) root)]
+                   (when-not (or prose? (.hasAttribute el "draggable")) (.setAttribute el "draggable" "true"))))))
+    (dom/on! root "dragstart"
+             (fn [ev]
+               (when-let [p (and (drops?) (some-> (presentation-at (.-target ev) root) (as-> p (when-not (:prose? p) p))))]
+                 (reset! dragging (carried p))
+                 (doto (.-dataTransfer ev)
+                   (.setData presentation-mime (js/JSON.stringify (clj->js (carried p))))
+                   (.setData "text/plain" (or (some-> (:el p) .-textContent str/trim) (:object p) ""))))))
+    (dom/on! root "dragend" (fn [_] (reset! dragging nil) (drop-lit! @over false) (reset! over nil)))
+    (dom/on! root "dragover"
+             (fn [ev]
+               (let [p   (presentation-at (.-target ev) root)
+                     hit (when (and p @dragging (not (:accepting @rt))
+                                    (not= (:object p) (:object @dragging)))
+                           (first (interact/drops (env) @dragging p)))]
+                 (when-not (= (:el p) @over) (drop-lit! @over false) (reset! over nil))
+                 (when hit
+                   (.preventDefault ev)
+                   (set! (.. ev -dataTransfer -dropEffect) "copy")
+                   (reset! over (:el p))
+                   (drop-lit! (:el p) true)
+                   (pointer-doc! (str "drop: " (interact/label (:t hit))))))))
+    (dom/on! root "dragleave"
+             (fn [ev] (when (= (.-target ev) @over) (drop-lit! @over false) (reset! over nil))))
+    (dom/on! root "drop"
+             (fn [ev]
+               (let [p       (presentation-at (.-target ev) root)
+                     dragged (or @dragging
+                                 (some-> (.. ev -dataTransfer (getData presentation-mime)) not-empty
+                                         js/JSON.parse (js->clj :keywordize-keys true)))
+                     hit     (when (and p dragged (not (:accepting @rt))) (first (interact/drops (env) dragged p)))]
+                 (drop-lit! @over false)
+                 (reset! over nil)
+                 (when-let [command (get-in hit [:t "command"])]
+                   (.preventDefault ev)
+                   (pointer-doc! "")
+                   (run-command! command {"object" dragged "target" p} (:el p))))))))
+
 (defn- after-long-press?
   "Is this the click a finger makes on lifting from a long press? It opened the
   menu; it is not also a click on what was pressed, nor one that closes the menu."
@@ -969,6 +1042,7 @@
                    (.preventDefault ev)
                    (run-command! ["sheet-accept"] {} (.-target ev)))))
       (long-press! root presentation-at)
+      (drag-and-drop! root presentation-at)
       (doseq [[_ f] @attached] (f root)))))
 
 (defn hear!

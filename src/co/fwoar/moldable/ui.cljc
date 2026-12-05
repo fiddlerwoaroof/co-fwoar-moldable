@@ -226,8 +226,11 @@
 (def gestures
   "The pointer gestures a translator may name, as CLIM's: :select (click),
   :describe (alt-click), :menu (the context menu, which lists every applicable
-  translator whatever its gesture)."
-  #{:select :describe :menu})
+  translator whatever its gesture), and :drop (what is dragged let go on another
+  presentation: the translator's `:onto` names the type it may be let go on, and
+  its command names what is dragged `:object` and what it is dropped on
+  `:target`; chosen from the menu instead, the target is pointed at)."
+  #{:select :describe :menu :drop})
 
 (def ^:private own-effects
   "What a command's body may do: effect -> its doc. An argument is the name of
@@ -522,8 +525,12 @@
                   (if-not (map? t)
                     [{:path path :message "must be a map: {:from :gesture :command …}"}]
                     (concat
-                     (for [k (keys t) :when (not (#{:from :to :gesture :command :value :when :priority :doc :action} k))]
-                       {:path (conj path k) :message "unknown key (known: :action :command :doc :from :gesture :priority :to :value :when)"})
+                     (for [k (keys t) :when (not (#{:from :to :gesture :command :value :when :priority :doc :action :onto} k))]
+                       {:path (conj path k) :message "unknown key (known: :action :command :doc :from :gesture :onto :priority :to :value :when)"})
+                     (when (and (= :drop (:gesture t)) (not (keyword? (:onto t))))
+                       [{:path (conj path :onto) :message "a :drop translator names the type it may be dropped on in :onto"}])
+                     (when (and (contains? t :onto) (not= :drop (:gesture t)))
+                       [{:path (conj path :onto) :message ":onto is for the :drop gesture"}])
                      (when-not (keyword? (:from t))
                        [{:path (conj path :from) :message "required: the presentation type it applies to"}])
                      (when (and (contains? t :gesture) (not (gestures (:gesture t))))

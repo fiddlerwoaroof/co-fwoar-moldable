@@ -78,6 +78,13 @@
 }
 
 /* interaction: sensitive presentations, pointer documentation, the menu */
+/* a place a presentation being dragged may be let go (a :drop translator takes it) */
+.ui-root .ui-drop-target {
+  outline: 2px solid var(--accent, #7a2a1e);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 .ui-root .ui-sensitive {
   background: color-mix(in srgb, var(--brass) 22%, transparent);
   border-radius: 2px;
