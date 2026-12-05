@@ -803,11 +803,17 @@
 ;; props become slots holding an example — for a view, the object in hand — so
 ;; the designer draws it live on that object, with every tool it has for
 ;; documents. What is the view's own (the type it presents, when it applies, its
-;; place among the tabs, its props' declarations) rides along in :ui/view.
+;; place among the tabs, its props' declarations, the command it :accepts and the
+;; sources holding its :args, the kind of value it :edits and the source holding
+;; the edited one) rides along in :ui/view.
 ;; `view->doc` and `doc->view` are the two directions; the application's store reads and
 ;; writes ui/components/<tag>.edn through them under the name `view:<tag>`.
 
-(def ^:private view-keys #{:presents :when :order :props})
+(def ^:private view-keys #{:presents :when :order :props :accepts :args :edits :value})
+
+(def ^:private view-carried
+  "What of a composite rides along in a view document's :ui/view as it is."
+  [:presents :when :order :accepts :args :edits :value])
 
 (defn view->doc
   "A composite component as a document to design: `[:prop k]` becomes `[:state
@@ -816,7 +822,7 @@
   (let [->state (fn [x] (walk/postwalk #(if (prop-ref? %) [:state (second %)] %) x))
         props   (if (map? (:props d)) (:props d) {})]
     (cond-> {:ui/title   (or (:title d) (name tag))
-             :ui/view    (merge {:props props} (select-keys d [:presents :when :order]))
+             :ui/view    (merge {:props props} (select-keys d view-carried))
              :ui/state   (into {} (for [k (keys props)] [k (get (:example d) k)]))
              :ui/sources (->state (if (map? (:sources d)) (:sources d) {}))
              :ui/layout  (->state (:layout d [:stack]))}
@@ -843,6 +849,10 @@
       (:presents view)           (assoc :presents (:presents view))
       (:when view)               (assoc :when (:when view))
       (number? (:order view))    (assoc :order (:order view))
+      (:accepts view)            (assoc :accepts (:accepts view))
+      (:args view)               (assoc :args (:args view))
+      (:edits view)              (assoc :edits (:edits view))
+      (:value view)              (assoc :value (:value view))
       (seq example)              (assoc :example example)
       (seq (:ui/sources doc))    (assoc :sources (->prop (:ui/sources doc))))))
 
@@ -852,14 +862,21 @@
   (when (contains? doc :ui/view)
     (let [view (:ui/view doc)]
       (if-not (map? view)
-        [{:path [:ui/view] :message "must be a map: {:presents :when :order :props}"}]
+        [{:path [:ui/view] :message "must be a map: {:presents :when :order :props :accepts :args :edits :value}"}]
         (concat
          (for [k (keys view) :when (not (view-keys k))]
-           {:path [:ui/view k] :message "unknown key (known: :order :presents :props :when)"})
+           {:path [:ui/view k] :message (str "unknown key (known: " (str/join " " (sort view-keys)) ")")})
          (when (and (contains? view :presents) (not (keyword? (:presents view))))
            [{:path [:ui/view :presents] :message "must be a presentation type (a keyword)"}])
          (when (and (:when view) (not (:presents view)))
            [{:path [:ui/view :when] :message "only a view that :presents a type has a :when"}])
+         (when (and (contains? view :accepts) (not (keyword? (:accepts view))))
+           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword)"}])
+         (when (and (contains? view :args) (not (:accepts view)))
+           [{:path [:ui/view :args] :message "only a view that :accepts a command has :args"}])
+         (for [[arg src] (when (map? (:args view)) (:args view))
+               :when (not (contains? (:ui/sources doc) src))]
+           {:path [:ui/view :args arg] :message (str "names no source of the view: " (pr-str src))})
          ;; a component has no interaction of its own: what a click on its
          ;; presentations does is for the document that uses it to say
          (for [k [:ui/commands :ui/translators :ui/types :ui/components] :when (contains? doc k)]
