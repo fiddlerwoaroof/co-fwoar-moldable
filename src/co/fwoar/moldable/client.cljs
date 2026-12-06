@@ -341,8 +341,8 @@
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
         plain   (fn [x] (if (map? x) (:object x) x))
-        ;; what a slot is given: an object's ref, a value with its mark
-        stored  (fn [x] (if (map? x) (interact/object-key x) (not-empty x)))]
+        ;; what a slot is given: an object's ref, a value with its mark; empty clears it
+        stored  (fn [x] (if (map? x) (when (seq (str (:object x))) (interact/object-key x)) (not-empty x)))]
     (case effect
       ;; those that only move what is on the screen
       "fold"      (do (live/fold! (plain a)) (done false))
@@ -604,6 +604,11 @@
                                   (assoc args arg
                                          (cond
                                            (and (string? v) (contains? given v)) (get given v)
+                                           (and (map? v) (contains? v "object")) {:object (get v "object")
+                                                                                  :type (or (get v "type") (when (not= "any" type) type))
+                                                                                  :value? (boolean (get v "value"))
+                                                                                  :eid (get v "eid")
+                                                                                  :also (get v "also")}
                                            (and (map? v) (contains? v "value"))  {:object (str (get v "value")) :value? true :eid nil}
                                            (and (string? v) (str/starts-with? v "=")) {:object (subs v 1) :value? true :eid nil}
                                            :else {:object v :eid nil})))))))
@@ -1033,7 +1038,10 @@
                                        ;; text typed into a field is a plain value, tagged as one
                                        ;; (a menu's options carry their own marks)
                                        (let [v (.-value control)]
-                                         (if (and (dom/data control "value-plain") (not (str/blank? v))) {"value" v} v)))
+                                         (if (or (dom/data control "value-plain")
+                                                 (#{"INPUT" "TEXTAREA"} (.-tagName control)))
+                                           {"value" v}
+                                           v)))
                                  {} control))))
       (dom/on! root "contextmenu"
                (fn [ev]
