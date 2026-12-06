@@ -83,11 +83,7 @@
                     :when (and (not (contains? own n)) (not (same? text)))]
                 [n text]))))
 
-(defn library
-  "The composite components — those in ui/components/, and the application's own
-  -> {:components {tag definition} :problems [...]}; one that cannot be read or
-  is malformed is a problem, and is left out."
-  []
+(defn- read-library []
   (reduce (fn [acc [n text]]
             (let [tag  (keyword n)
                   path [:ui/components tag]
@@ -100,6 +96,33 @@
                 (assoc-in acc [:components tag] d))))
           {:components {} :problems []}
           (component-texts)))
+
+(defonce ^:private library-read
+  (atom nil))
+
+(defn- library-stamp
+  "What the library is read from, without reading it: each component file's name,
+  time and size, the application's own components and the code components (a
+  composite may not take one's tag)."
+  []
+  [(into [(str (dir "components"))] (for [[n ^File f] (edn-files "components")] [n (.lastModified f) (.length f)]))
+   (:builtin-components @config)
+   @ui/registry])
+
+(defn library
+  "The composite components — those in ui/components/, and the application's own
+  -> {:components {tag definition} :problems [...]}; one that cannot be read or
+  is malformed is a problem, and is left out. Read again only when a file, the
+  application's components or the code components have changed: every drawing
+  asks for it."
+  []
+  (let [stamp (library-stamp)
+        [s lib] @library-read]
+    (if (and s (= (first s) (first stamp)) (every? true? (map identical? (rest s) (rest stamp))))
+      lib
+      (let [lib (read-library)]
+        (reset! library-read [stamp lib])
+        lib))))
 
 (defn library-sources
   "The composite components as written -> {tag-name EDN-text}: what a renderer

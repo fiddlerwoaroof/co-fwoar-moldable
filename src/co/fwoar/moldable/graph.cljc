@@ -157,11 +157,7 @@
 ;; is what `isa?`, `ancestors` and multimethods dispatch on; a presentation's type
 ;; is matched against a translator's or a view's with it.
 
-(defn type-lattice
-  "The type hierarchy in `db` -> {:parents {name [supertype ...]}, :h (a Clojure
-  hierarchy over the names as keywords), :depth {name its longest way up to a
-  root}, :when {name query-text}}. A link that would make a cycle is left out
-  (the health check reports it)."
+(defn- lattice-of
   [db]
   (let [names   (map first (d/q '[:find ?n :where [?t :type/name ?n]] db))
         pairs   (sort (d/q '[:find ?n ?p :where [?t :type/name ?n] [?t :type/isa ?p]] db))
@@ -182,6 +178,23 @@
      :h       h
      :depth   (into {} (for [n (keys parents)] [n (depth n)]))
      :when    (into {} (d/q '[:find ?n ?q :where [?t :type/name ?n] [?t :type/when ?q]] db))}))
+
+(def ^:private lattices
+  "The lattices of the graphs drawn from lately, [[db lattice] ...], the latest first:
+  a drawing asks for the lattice of every object it presents, and a graph is a value."
+  (atom []))
+
+(defn type-lattice
+  "The type hierarchy in `db` -> {:parents {name [supertype ...]}, :h (a Clojure
+  hierarchy over the names as keywords), :depth {name its longest way up to a
+  root}, :when {name query-text}}. A link that would make a cycle is left out
+  (the health check reports it). Made once for each graph (the same db, not an
+  equal one: comparing two graphs would cost more than making it)."
+  [db]
+  (or (some (fn [[d l]] (when (identical? d db) l)) @lattices)
+      (let [l (lattice-of db)]
+        (swap! lattices #(into [[db l]] (take 3) %))
+        l)))
 
 (defn supertypes
   "Every supertype of a type, by name (not the type itself)."
