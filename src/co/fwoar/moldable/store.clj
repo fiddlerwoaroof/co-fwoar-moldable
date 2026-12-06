@@ -577,6 +577,7 @@
   (let [{:keys [components problems]} (library)
         where (.getName (dir))]
     (concat
+     (for [p (ui/check-global-table)] (assoc p :file "table"))
      (for [p problems] (assoc p :file (str where "/components")))
      (when snapshot
        (for [[tag d] (sort-by key components)

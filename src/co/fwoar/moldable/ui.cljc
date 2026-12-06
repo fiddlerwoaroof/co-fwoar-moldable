@@ -239,7 +239,7 @@
     [:open-window x] open x's page in a new window (a browser's tab; where there
                     is only one window, as on a phone, in place)
     [:describe x]   show every fact about x
-    [:explore x]    open x in the graph explorer
+    [:moldable/explore x]  open x in the graph explorer
     [:set slot x]   put x in a slot of the state; what reads the slot is redrawn
     [:clear slot]   empty a slot
     [:drill slot x] extend the path of objects a slot holds (the :columns
@@ -260,45 +260,58 @@
     [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
   An application adds its own with `extend-table!`."
-  {:assign   "put a value in a slot"
-   :unassign "empty a slot"
-   :tab      "show a view"
-   :sort     "sort by a column"
-   :explain  "explain the query"
-   :import-data "import a file's rows as it is mapped"
-   :schema-set "add or change an attribute of the graph"
-   :schema-remove "take an attribute away"
-   :schema-declare "declare a kind of object: all its attributes at once"
-   :fact-assert "assert a fact"
-   :fact-retract "retract a fact"
-   :sheet-accept "accept the sheet that is asking"
-   :sheet-cancel "cancel the sheet that is asking"
-   :navigate "open the page"
-   :open-window "open its page in a new window"
-   :describe "show every fact about it"
-   :explore  "open it in the graph explorer"
-   :set      "put it in a slot of the state"
-   :clear    "empty a slot of the state"
-   :drill    "open it in the next pane"
-   :inspect  "open it in the inspector"
-   :fold     "fold or unfold the list"
-   :scroll-to "scroll to it"
-   :copy      "copy it to the clipboard"
-   :copy-link "copy the address of that place on the page"
-   :open-url  "open the address beside the application"})
+  {:assign           {:doc "put a value in a slot" :arity 2}
+   :unassign         {:doc "empty a slot" :arity 1}
+   :tab              {:doc "show a view" :arity 1}
+   :sort             {:doc "sort by a column" :arity 1}
+   :explain          {:doc "explain the query" :arity 0}
+   :import-data      {:doc "import a file's rows as it is mapped" :arity 2}
+   :schema-set       {:doc "add or change an attribute of the graph" :arity 1}
+   :schema-remove    {:doc "take an attribute away" :arity 1}
+   :schema-declare   {:doc "declare a kind of object: all its attributes at once" :arity 1}
+   :fact-assert      {:doc "assert a fact" :arity 2}
+   :fact-retract     {:doc "retract a fact" :arity 3}
+   :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
+   :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
+   :show-home        {:doc "show the home page" :arity 0}
+   :show-page        {:doc "show a page" :arity 1}
+   :show-ui          {:doc "show a UI" :arity 1}
+   :show-graph       {:doc "show the graph explorer" :arity 0}
+   :navigate         {:doc "open the page" :arity 1}
+   :open-window      {:doc "open its page in a new window" :arity 1}
+   :describe         {:doc "show every fact about it" :arity 1}
+   :moldable/explore {:doc "open it in the graph explorer" :arity 1}
+   :set              {:doc "put it in a slot of the state" :arity 2}
+   :clear            {:doc "empty a slot of the state" :arity 1}
+   :drill            {:doc "open it in the next pane" :arity 2}
+   :inspect          {:doc "open it in the inspector" :arity 1}
+   :fold             {:doc "fold or unfold the list" :arity 1}
+   :scroll-to        {:doc "scroll to it" :arity 1}
+   :copy             {:doc "copy it to the clipboard" :arity 1}
+   :copy-link        {:doc "copy the address of that place on the page" :arity 1}
+   :open-url         {:doc "open the address beside the application" :arity 1}})
 
 (defonce ^{:private true :doc "What an application has added to the table: {:effects :commands}."}
   added (atom {:effects {} :commands {}}))
 
 (defn extend-table!
-  "Add to the command table every UI inherits: `:effects` (effect -> its doc: what
-  a command's body may also do; the script that runs it is the application's) and
-  `:commands` (name -> {:doc :args :do …}, as a document's :ui/commands)."
+  "Add to the command table every UI inherits: `:effects` (effect -> {:doc :arity}
+  or a doc string: what a command's body may also do; the script that runs it is
+  the application's) and `:commands` (name -> {:doc :args :do …}, as a document's
+  :ui/commands)."
   [{:keys [effects commands]}]
   (swap! added #(-> % (update :effects merge effects) (update :commands merge commands)))
   nil)
 
-(defn effects "Every effect a command's body may name -> its doc." [] (merge own-effects (:effects @added)))
+(defn effect-specs
+  "Every effect a command's body may name -> {:doc :arity}."
+  []
+  (into {}
+        (for [[k v] (merge own-effects (:effects @added))]
+          [k (if (map? v) v {:doc (str v)})])))
+
+(defn effects "Every effect a command's body may name -> its doc." []
+  (into {} (for [[k {:keys [doc]}] (effect-specs)] [k doc])))
 
 (def global-table
   "The command table every UI inherits: what can be done with any entity, and the
@@ -343,7 +356,7 @@
     ;; asks to be pointed at the object): :menu, its :label there and its :keys
     :describe {:doc "Describe: every fact about it" :args [[:object :entity]] :do [[:describe :object]]
                :menu "Object" :label "Describe" :keys "cmd+opt+d"}
-    :explore  {:doc "Show in the graph explorer" :args [[:object :entity]] :do [[:explore :object]]
+    :explore  {:doc "Show in the graph explorer" :args [[:object :entity]] :do [[:moldable/explore :object]]
                :menu "Object" :label "Show in Graph Explorer"}
     :inspect  {:doc "Inspect: its views, and where they lead" :args [[:object :entity]] :do [[:inspect :object]]
                :menu "Object" :label "Inspect" :keys "cmd+opt+i"}
@@ -391,9 +404,9 @@
                   t)))))
 
 (defn plain
-  "Data for the viewer: keywords as their names, map keys as strings."
+  "Data for the viewer: keywords as their names (preserving any namespace), map keys as strings."
   [x]
-  (cond (keyword? x) (name x)
+  (cond (keyword? x) (if-let [ns (namespace x)] (str ns "/" (name x)) (name x))
         (map? x)     (into {} (for [[k v] x] [(plain k) (plain v)]))
         (coll? x)    (mapv plain x)
         :else        x))
@@ -478,6 +491,123 @@
   (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
     (merge slots (select-keys given (keys slots)))))
 
+(def ^:private command-keys
+  #{:args :confirm :do :doc :key :keys :label :menu :order :sheet :symbol :toolbar})
+
+(def ^:private modifier-aliases
+  {"cmd" "cmd" "command" "cmd"
+   "shift" "shift"
+   "opt" "opt" "option" "opt" "alt" "opt"
+   "ctrl" "ctrl" "control" "ctrl"})
+
+(defn normalize-keys
+  "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
+  or nil when it is not one or more modifiers plus a single-character key."
+  [s]
+  (when (string? s)
+    (let [parts (str/split (str/lower-case s) #"\+" -1)
+          mods  (butlast parts)
+          k     (last parts)]
+      (when (and (seq mods)
+                 (= 1 (count k))
+                 (every? #(contains? modifier-aliases %) mods))
+        (let [canon (sort (distinct (map modifier-aliases mods)))]
+          (when (= (count canon) (count mods))
+            (str (str/join "+" canon) "+" k)))))))
+
+(defn- check-command
+  "Problems in one command definition `c` at `path`. `slots` is the document's
+  `:ui/state` map, or nil when checking the global table."
+  [path n c slots]
+  (cond
+    (not (keyword? n)) [{:path path :message "a command's name is a keyword"}]
+    (not (map? c))     [{:path path :message "must be a map: {:doc :args :do}"}]
+    :else
+    (let [specs     (effect-specs)
+          args-ok?  (and (sequential? (:args c []))
+                         (every? #(and (vector? %) (= 2 (count %)) (every? keyword? %)) (:args c [])))
+          arg-names (when args-ok? (set (map first (:args c []))))]
+      (concat
+       (for [k (keys c) :when (not (command-keys k))]
+         {:path (conj path k)
+          :message (str "unknown key (known: " (str/join " " (sort command-keys)) ")")})
+       (when (and (contains? c :sheet) (not (boolean? (:sheet c))))
+         [{:path (conj path :sheet) :message "must be true or false: whether the command asks in or opens a sheet"}])
+       (when (and (contains? c :confirm) (not (string? (:confirm c))))
+         [{:path (conj path :confirm) :message "must be a string: what to ask before the command is run"}])
+       (for [k [:menu :toolbar :label :symbol]
+             :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
+         {:path (conj path k) :message "must be a non-empty string"})
+       (when (and (:toolbar c) (not (and (string? (:symbol c)) (seq (:symbol c)))))
+         [{:path (conj path :toolbar) :message "a :toolbar command must name an SF Symbol in :symbol"}])
+       (when (and (contains? c :order) (not (number? (:order c))))
+         [{:path (conj path :order) :message "must be a number"}])
+       (when-not args-ok?
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs"}])
+       (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
+         [{:path (conj path :key) :message "must be a one-character string"}])
+       (when (and (contains? c :keys) (nil? (normalize-keys (:keys c))))
+         [{:path (conj path :keys) :message "must be modifiers+key (e.g. \"cmd+shift+h\")"}])
+       (if-not (and (sequential? (:do c)) (seq (:do c)))
+         [{:path (conj path :do) :message "required: a vector of effects, e.g. [[:set :slot :arg]]"}]
+         (for [[i e] (map-indexed vector (:do c))
+               :let [eff   (when (vector? e) (first e))
+                     spec  (when eff (specs eff))
+                     arity (:arity spec)
+                     given (when (vector? e) (dec (count e)))
+                     slot? (#{:set :clear :drill} eff)
+                     bad-arg (when (and spec arg-names)
+                               (first (for [x (drop (if slot? 2 1) e)
+                                            :when (and (keyword? x) (not (contains? arg-names x)))]
+                                        x)))
+                     msg   (cond
+                             (not (and (vector? e) spec))
+                             (str "unknown effect (known: " (str/join " " (sort (keys specs))) ")")
+                             (and (some? arity) (not= arity given))
+                             (str "effect " eff " takes " arity " argument(s), got " given)
+                             (and slots slot? (not (contains? slots (second e))))
+                             (str "no slot " (second e) " in :ui/state")
+                             bad-arg
+                             (str "unknown command argument " bad-arg))]
+               :when msg]
+           {:path (conj path :do i) :message msg}))))))
+
+(defn- check-shortcuts
+  "Duplicate `:keys` chords or `:key` characters across `commands` (reporting
+  entries whose command name is in `report-names`)."
+  [path-prefix commands report-names]
+  (let [by-chord (->> (for [[n c] commands :when (map? c)
+                            :let [chord (normalize-keys (:keys c))]
+                            :when chord]
+                        [chord n])
+                      (group-by first))
+        by-key   (->> (for [[n c] commands :when (and (map? c) (string? (:key c)) (= 1 (count (:key c))))]
+                        [(:key c) n])
+                      (group-by first))]
+    (concat
+     (for [[chord pairs] (sort-by key by-chord)
+           :let [ns (sort (map second pairs))]
+           :when (< 1 (count ns))
+           n ns :when (contains? report-names n)]
+       {:path (conj path-prefix n :keys)
+        :message (str "duplicate shortcut " chord " (also on " (str/join ", " (remove #{n} ns)) ")")})
+     (for [[k pairs] (sort-by key by-key)
+           :let [ns (sort (map second pairs))]
+           :when (< 1 (count ns))
+           n ns :when (contains? report-names n)]
+       {:path (conj path-prefix n :key)
+        :message (str "duplicate key " (pr-str k) " (also on " (str/join ", " (remove #{n} ns)) ")")}))))
+
+(defn check-global-table
+  "Validate every command in the global and application-extended command table:
+  effect existence, effect arities, `:toolbar` symbols, and shortcut uniqueness."
+  []
+  (let [cmds (merge (:commands global-table) (:commands @added))]
+    (vec
+     (concat
+      (mapcat (fn [[n c]] (check-command [:commands n] n c nil)) (sort-by key cmds))
+      (check-shortcuts [:commands] cmds (set (keys cmds)))))))
+
 (defn- check-interaction
   "Problems in a document's :ui/types, :ui/commands and :ui/translators."
   [doc]
@@ -495,34 +625,9 @@
      (when-let [cs (:ui/commands doc)]
        (if-not (map? cs)
          [{:path [:ui/commands] :message "must be a map of name -> {:doc :args :do}"}]
-         (apply concat
-                (for [[n c] cs :let [path [:ui/commands n]]]
-                  (cond
-                    (not (keyword? n)) [{:path path :message "a command's name is a keyword"}]
-                    (not (map? c))     [{:path path :message "must be a map: {:doc :args :do}"}]
-                    :else
-                    (concat
-                     (for [k (keys c) :when (not (#{:doc :args :do :key :confirm :sheet} k))]
-                       {:path (conj path k) :message "unknown key (known: :args :confirm :do :doc :key :sheet)"})
-                     (when (and (contains? c :sheet) (not (boolean? (:sheet c))))
-                       [{:path (conj path :sheet) :message "must be true or false: whether the command always asks for its arguments in a sheet"}])
-                     (when (and (contains? c :confirm) (not (string? (:confirm c))))
-                       [{:path (conj path :confirm) :message "must be a string: what to ask before the command is run"}])
-                     (when-not (and (sequential? (:args c []))
-                                    (every? #(and (vector? %) (= 2 (count %)) (every? keyword? %)) (:args c [])))
-                       [{:path (conj path :args) :message "must be a vector of [name type] pairs"}])
-                     (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
-                       [{:path (conj path :key) :message "must be a one-character string"}])
-                     (if-not (and (sequential? (:do c)) (seq (:do c)))
-                       [{:path (conj path :do) :message "required: a vector of effects, e.g. [[:set :slot :arg]]"}]
-                       (for [[i e] (map-indexed vector (:do c))
-                             :let [msg (cond
-                                         (not (and (vector? e) ((effects) (first e))))
-                                         (str "unknown effect (known: " (str/join " " (sort (keys (effects)))) ")")
-                                         (and (#{:set :clear :drill} (first e)) (not (contains? slots (second e))))
-                                         (str "no slot " (second e) " in :ui/state"))]
-                             :when msg]
-                         {:path (conj path :do i) :message msg}))))))))
+         (concat
+          (mapcat (fn [[n c]] (check-command [:ui/commands n] n c slots)) cs)
+          (check-shortcuts [:ui/commands] commands (set (filter keyword? (keys cs)))))))
      (when-let [ts (:ui/translators doc)]
        (if-not (sequential? ts)
          [{:path [:ui/translators] :message "must be a vector of translators"}]

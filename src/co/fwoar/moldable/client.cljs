@@ -373,7 +373,7 @@
                                                (dom/ns-href o))
                                  "_blank" "noopener"))
                         (done false))
-      "explore"  (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
+      "moldable/explore" (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
       "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
       ;; an entity described: in the sheet a gesture is made in, above what it shows;
       ;; elsewhere in a sheet of its own (modal, closed by ✕, Escape or close), never in
@@ -575,7 +575,7 @@
            ;; does (:sheet) — once: what the sheet gave is not asked for again
            wanting (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
                          (map-indexed vector specs))]
-      (if (and (not (::accepted given)) (or wanting (get cmd "sheet")))
+      (if (and (seq specs) (not (::accepted given)) (or wanting (get cmd "sheet")))
         (-> (accept-values! name cmd (vec supplied) at)
             (.then (fn [values]
                      ;; the sheet held every argument: what it gave stands; what it left

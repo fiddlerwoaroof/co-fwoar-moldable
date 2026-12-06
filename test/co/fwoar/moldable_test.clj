@@ -593,3 +593,23 @@
       (is (nil? (get root "html")) "not an island")
       (is (= ["p" {} ["em" {} "so"] " it is"] (nth (get root "doc") 2))))))
 
+(deftest command-table-validates-effect-arities-toolbar-symbols-and-shortcut-uniqueness
+  (is (empty? (ui/check-global-table)) "the global command table has no arity or shortcut collisions")
+  (testing "effect arity mismatches and missing :toolbar :symbol are reported"
+    (let [ps (ui/check {:ui/title "t"
+                        :ui/state {:x nil}
+                        :ui/commands {:bad-arity {:doc "Bad" :args [[:x :any]]
+                                                  :do [[:moldable/explore :x :x]]}
+                                      :no-symbol {:doc "Bar" :args [] :toolbar "primary"
+                                                  :do [[:explain]]}
+                                      :dup-keys  {:doc "Dup" :args [] :keys "Shift+Cmd+H"
+                                                  :do [[:explain]]}}
+                        :ui/layout [:stack]})]
+      (is (some #(str/includes? (:message %) "effect :moldable/explore takes 1 argument(s), got 2") ps))
+      (is (some #(str/includes? (:message %) "a :toolbar command must name an SF Symbol in :symbol") ps))
+      (is (some #(str/includes? (:message %) "duplicate shortcut cmd+shift+h") ps))))
+  (testing "namespaced effect keywords survive ui/table serialization"
+    (is (= [["moldable/explore" "object"]]
+           (get-in (ui/table {}) ["commands" "explore" "do"])))))
+
+
