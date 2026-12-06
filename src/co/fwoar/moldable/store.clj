@@ -578,6 +578,7 @@
         where (.getName (dir))]
     (concat
      (for [p (ui/check-global-table)] (assoc p :file "table"))
+     (for [p (ui/check-components)] (assoc p :file "components"))
      (for [p problems] (assoc p :file (str where "/components")))
      (when snapshot
        (for [[tag d] (sort-by key components)

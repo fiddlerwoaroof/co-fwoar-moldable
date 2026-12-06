@@ -104,25 +104,35 @@
   and nils), :value (anything)."
   #{:string :number :numbers :source :slot :command :object :type :types :value})
 
+(def component-kinds
+  "The kinds of code component: :island marks an intentional HTML-only component
+  that has no native pane representation."
+  #{:container :text :view :control :island :behaviour})
+
 (defn register!
   "Add (or replace) a code component.
-    :kind   :container (takes child nodes), :text (takes strings), :view (draws
-            a data source, named by its required :source prop), :control (a
-            gadget: no children) or :behaviour (invisible: it draws nothing a
-            reader sees, and turns something on for the UI it is placed in — as
-            a Delphi form's non-visual components do. What it turns on is an
-            enhancement a script adds to what was drawn; the component only
-            leaves the mark that asks for it. A designer shows it as a badge.)
-    :doc    one line, for the palette
-    :props  published props: name -> {:type (see prop-types) :doc [:required true]}
-    :needs  capabilities it must be granted beyond its props (see `needs`)
-    :render (fn [ctx props children]) -> HTML.
-    :pane   optional: (fn [ctx props children]) -> a map, what its abstract pane
-            carries for a port that draws it natively (see `panes`), from the same
-            handles: a source's data through `data-cells`, a slot's object through
-            its :presentation. A container's children and a text component's
-            strings are put in for it. Without :pane the pane is an HTML island:
-            what :render draws.
+    :kind    :container (takes child nodes), :text (takes strings), :view (draws
+             a data source, named by its required :source prop), :control (a
+             gadget: no children), :island (explicitly HTML-only: drawn as an
+             island on native ports) or :behaviour (invisible: it draws nothing a
+             reader sees, and turns something on for the UI it is placed in — as
+             a Delphi form's non-visual components do. What it turns on is an
+             enhancement a script adds to what was drawn; the component only
+             leaves the mark that asks for it. A designer shows it as a badge.)
+    :doc     one line, for the palette
+    :props   published props: name -> {:type (see prop-types) :doc [:required true]}
+    :needs   capabilities it must be granted beyond its props (see `needs`)
+    :prepare optional: (fn [ctx props children]) -> a map, the single model for
+             both `panes` (emitted directly) and `:html`
+    :html    optional (required with :prepare): (fn [data ctx props children]) -> HTML
+    :render  (fn [ctx props children]) -> HTML (derived from :prepare + :html when
+             those are given)
+    :pane    optional: (fn [ctx props children]) -> a map, what its abstract pane
+             carries for a port that draws it natively (see `panes`), from the same
+             handles: a source's data through `data-cells`, a slot's object through
+             its :presentation. A container's children and a text component's
+             strings are put in for it. Every non-behaviour component must define
+             :prepare or :pane unless marked :kind :island.
 
   A component is built on capabilities: it can use what it is handed, and it is
   handed nothing ambient. `props` are the node's, except that a prop of type
@@ -143,13 +153,23 @@
   relation that is `:live true` has its rows made in the browser, by the script
   the component asks for (a behaviour): where the UI is drawn it is empty, and a
   component that follows it draws the hook the script fills (see `live-name`)."
-  [tag {:keys [kind props render provides] :as spec}]
-  {:pre [(keyword? tag) (#{:container :text :view :control :behaviour} kind) (ifn? render)
-         (every? (comp prop-types :type val) props)
-         (every? #(contains? @capabilities %) (:needs spec))
-         (every? (fn [[rel {:keys [columns rows]}]] (and (keyword? rel) (vector? columns) (ifn? rows))) provides)]}
-  (swap! registry assoc tag spec)
-  tag)
+  [tag {:keys [kind props provides prepare html] :as spec}]
+  (let [spec (if (and (ifn? prepare) (ifn? html))
+               (assoc spec
+                      :pane   (or (:pane spec) prepare)
+                      :render (or (:render spec)
+                                  (fn [ctx props children]
+                                    (html (prepare ctx props children) ctx props children))))
+               spec)]
+    (assert (and (keyword? tag)
+                 (component-kinds kind)
+                 (= (some? prepare) (some? html))
+                 (ifn? (:render spec))
+                 (every? (comp prop-types :type val) props)
+                 (every? #(contains? @capabilities %) (:needs spec))
+                 (every? (fn [[rel {:keys [columns rows]}]] (and (keyword? rel) (vector? columns) (ifn? rows))) provides)))
+    (swap! registry assoc tag spec)
+    tag))
 
 (def ^:private doc-keys
   #{:ui/title :ui/doc :ui/exemplifies :ui/sources :ui/state :ui/layout :ui/components :ui/types
@@ -608,6 +628,20 @@
       (mapcat (fn [[n c]] (check-command [:commands n] n c nil)) (sort-by key cmds))
       (check-shortcuts [:commands] cmds (set (keys cmds)))))))
 
+(defn check-components
+  "Validate registered code components: every non-behaviour component must carry
+  pane data (:prepare or :pane) unless explicitly marked :kind :island."
+  []
+  (vec
+   (for [[tag {:keys [kind pane]}] (sort-by key @registry)
+         :let [msg (cond
+                     (and (= :island kind) (some? pane))
+                     "is :kind :island but defines :pane"
+                     (and (not (#{:behaviour :island} kind)) (not (ifn? pane)))
+                     "has no :prepare or :pane (mark :kind :island if HTML-only)")]
+         :when msg]
+     {:path [tag] :message msg})))
+
 (defn- check-interaction
   "Problems in a document's :ui/types, :ui/commands and :ui/translators."
   [doc]
@@ -817,8 +851,8 @@
            :container (apply concat (map-indexed (fn [i c] (check-node env (conj path i) c)) children))
            :text      (for [[i c] (map-indexed vector children) :when (not (string? c))]
                         {:path (conj path i) :message "takes only strings"})
-           (:view :control :behaviour) (when (seq children)
-                                         [{:path path :message "takes no children"}])))))))
+           (:view :control :behaviour :island) (when (seq children)
+                                                 [{:path path :message "takes no children"}])))))))
 
 (defn- check-sources [path sources]
   (cond
@@ -1763,15 +1797,15 @@
 (register! :heading
   {:kind :text :doc "a heading"
    :props {:level {:type :number :doc "2 (default), 3 or 4"}}
-   :render (fn [_ {:keys [level]} strings]
-             (let [h (str "h" (min 4 (max 2 (long (or level 2)))))]
-               (str "<" h ">" (esc (str/join " " strings)) "</" h ">")))
-   :pane (fn [_ {:keys [level]} _] {"level" (min 4 (max 2 (long (or level 2))))})})
+   :prepare (fn [_ {:keys [level]} _] {"level" (min 4 (max 2 (long (or level 2))))})
+   :html (fn [{:strs [level]} _ _ strings]
+           (let [h (str "h" level)]
+             (str "<" h ">" (esc (str/join " " strings)) "</" h ">")))})
 
 (register! :text
   {:kind :text :doc "a paragraph of plain text per string" :props {}
-   :render (fn [_ _ strings] (apply str (map #(str "<p>" (esc %) "</p>") strings)))
-   :pane (fn [_ _ _] {})})
+   :prepare (fn [_ _ _] {})
+   :html (fn [_ _ _ strings] (apply str (map #(str "<p>" (esc %) "</p>") strings)))})
 
 (defn behaviour-mark
   "What an invisible component draws: an element no reader sees, naming the
@@ -1885,7 +1919,162 @@
            (catch #?(:clj Exception :cljs :default) e
              {:html (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>")})))))
 
-(declare gadget form tree-nodes) ; the controls' gadgets and forms, and a tree's nodes (below)
+(declare tree-nodes) ; a tree's nodes (below)
+
+;; gadgets: the state shown and set through controls
+
+(defn gadget
+  "A gadget as a port is told it, after CLIM: its class and its callbacks, each a
+  command, as the browser's markup names them —
+
+    \"push-button\"   \"activate\" runs as it is              (data-command)
+                    with \"form\": sends {field value} JSON  (data-form-command)
+                    with \"submit\": sends one field's text  (data-submit-command)
+    \"text-field\", \"text-area\", \"option-pane\"
+                    \"value-changed\" runs with the new value last (data-value-command),
+                    marked as a plain value (\"=…\") where \"plain\" says so
+                    (data-value-plain), as the browser's command loop marks it
+
+  or, instead of a callback, \"live\": the name it provides what it holds under (a
+  `live-name`), kept by the port while the gadget is shown and read when a command is
+  issued — a view that :accepts a command, in a sheet (the browser's data-live)
+
+  with what it shows (\"label\", \"value\", \"options\" …). A port draws each class once
+  with its own control and runs the callbacks through the one command loop: no pane
+  of it knows its command but by this."
+  [class & {:as more}]
+  (into {"class" class} (for [[k v] more :when (some? v)] [(name k) v])))
+
+(defn form
+  "A form as a port is told it, as the browser's data-form-command sends one: its
+  fields — gadgets that hold what they are given (\"live\"), each named for the
+  form — and the button that sends them, its command with {field value} last (as
+  JSON, a plain value: \"=…\"); a check box's value is true or false. `id` names the
+  form (the fields' live names are \"form:<id>/<field>\"), `fields` are [field class
+  & {:keys [label value options placeholder lines]}] — class \"text-field\",
+  \"text-area\", \"option-pane\" or \"toggle-button\" -> {\"fields\" [gadget ...]
+  \"send\" gadget}."
+  [id command label fields]
+  (let [live (fn [field] (str "form:" id "/" field))
+        made (vec (for [[field class & {:as more}] fields]
+                    (into (gadget class :live (live field) :field field)
+                          (for [[k v] more :when (some? v)] [(name k) v]))))]
+    {"fields" made
+     "send"   (gadget "push-button" :label label :activate (plain command)
+                      :form (vec (for [g made]
+                                   (cond-> {"field" (get g "field") "live" (get g "live")
+                                            "value" (get g "value" (if (= "toggle-button" (get g "class")) false ""))}
+                                     (= "toggle-button" (get g "class")) (assoc "toggle" true)))))}))
+
+(defn submit-form
+  "A single-field form whose button sends the field's text itself (not a {field
+  value} map) as the command's last argument, a plain value (\"=…\") — as the
+  browser's `data-submit-command` sends it. `id` names the form (the field's
+  live name is \"form:<id>/text\"); `opts` are the text-area's (:label :placeholder
+  :lines :value) -> {\"fields\" [gadget] \"send\" gadget}."
+  [id command button-label & {:keys [label placeholder lines value]}]
+  (let [live-id (str "form:" id "/text")]
+    {"fields" [(gadget "text-area"
+                       :live live-id
+                       :field "text"
+                       :label label
+                       :placeholder placeholder
+                       :lines (or lines 3)
+                       :value (or value ""))]
+     "send"   (gadget "push-button"
+                      :label button-label
+                      :activate (plain command)
+                      :submit live-id)}))
+
+(defn gadget-html
+  "Draw a `gadget` map as HTML for its class."
+  ([g] (gadget-html g nil))
+  ([{:strs [class label value placeholder lines options none live plain]
+     activate "activate" value-changed "value-changed" :as g}
+    {:keys [button-class]}]
+   (case class
+     "push-button"
+     (let [attr (cond (get g "submit") "data-submit-command"
+                      (get g "form")   "data-form-command"
+                      :else            "data-command")]
+       (str "<button class=\"" (esc (or button-class "ui-button")) "\" " attr "=\"" (attr-json activate) "\">"
+            (esc label) "</button>"))
+
+     ("text-field" "text-area")
+     (let [area?  (= "text-area" class)
+           live-a (when live (str " data-live=\"" (esc live) "\""))
+           cmd-a  (when value-changed
+                    (str " data-value-command=\"" (attr-json value-changed) "\""
+                         (when plain " data-value-plain=\"1\"")
+                         " spellcheck=\"false\" autocomplete=\"off\""))
+           hint   (when placeholder (str " placeholder=\"" (esc placeholder) "\""))]
+       (if area?
+         (str "<textarea"
+              (when value-changed " class=\"mono\"")
+              " rows=\"" (long (or lines 3)) "\""
+              (or cmd-a live-a)
+              hint ">" (esc (str value)) "</textarea>")
+         (str "<input type=\"text\""
+              (cond value-changed (str " value=\"" (esc (str value)) "\"")
+                    (seq (str value)) (str " value=\"" (esc (str value)) "\""))
+              (or cmd-a (str live-a hint " spellcheck=\"false\" autocomplete=\"off\""))
+              (when value-changed hint)
+              " />")))
+
+     "option-pane"
+     (str "<select"
+          (when live (str " data-live=\"" (esc live) "\""))
+          (when value-changed (str " data-value-command=\"" (attr-json value-changed) "\""))
+          ">"
+          (when (some? none) (str "<option value=\"" (esc none) "\">—</option>"))
+          (apply str (for [{opt-val "value" text "text"} options]
+                       (str "<option value=\"" (esc (str opt-val)) "\""
+                            (when (and value-changed (= opt-val value)) " selected")
+                            ">" (esc (str text)) "</option>")))
+          "</select>"))))
+
+(defn form-html
+  "Draw a `form` or `submit-form` map as HTML."
+  ([form-data] (form-html form-data nil))
+  ([{:strs [title fields send]} {:keys [class hidden? show-title? note-class]}]
+   (if (get send "submit")
+     (let [{:strs [label placeholder lines value]} (first fields)]
+       (str "<div class=\"" (esc (or class "ui-form")) "\"" (when hidden? " hidden") ">"
+            (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+            "<textarea rows=\"" (long (or lines 3)) "\""
+            (when placeholder (str " placeholder=\"" (esc placeholder) "\""))
+            ">" (esc (str value)) "</textarea>"
+            (gadget-html send)
+            (when note-class (str "<span class=\"" (esc note-class) "\"></span>"))
+            "</div>"))
+     (str "<div class=\"" (esc (or class "ui-form ui-edit-form")) "\"" (when hidden? " hidden") ">"
+          (when (and show-title? (seq title))
+            (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
+          (apply str
+                 (for [{:strs [class field label placeholder lines options value html-placeholder]} fields]
+                   (case class
+                     "toggle-button"
+                     (str "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"" (esc field) "\""
+                          (when value " checked") "> " (esc label) "</label>")
+                     "option-pane"
+                     (str "<label class=\"ui-input\"><span class=\"ui-label\">" (esc label) "</span>"
+                          "<select data-field=\"" (esc field) "\">"
+                          (apply str (for [{opt-val "value" text "text"} options]
+                                       (str "<option value=\"" (esc opt-val) "\">" (esc text) "</option>")))
+                          "</select></label>")
+                     "text-area"
+                     (str "<label class=\"ui-input ui-declare-text\"><span class=\"ui-label\">" (esc label) "</span>"
+                          "<textarea data-field=\"" (esc field) "\" rows=\"" (long (or lines 8)) "\" spellcheck=\"false\""
+                          (when-let [ph (or html-placeholder placeholder)]
+                            (str " placeholder=\"" ph "\""))
+                          ">" (esc (str value)) "</textarea></label>")
+                     (str "<label class=\"ui-input\"><span class=\"ui-label\">" (esc label) "</span>"
+                          "<input type=\"text\" data-field=\"" (esc field) "\""
+                          (when placeholder (str " placeholder=\"" (esc placeholder) "\""))
+                          (when-not (= "doc" field) " spellcheck=\"false\"")
+                          " autocomplete=\"off\"></label>"))))
+          (gadget-html send)
+          "</div>"))))
 
 (capability! :query-data
   "(fn [text view]) -> a query a person wrote, run over the graph, as a port draws it in a view (\"table\" \"graph\" \"timeline\" \"tree\"): a view's pane ({\"tag\"} and what that view carries: a table's \"columns\" and \"rows\", a tree's \"nodes\", a graph's or a timeline's layout), or {\"error\"}."
@@ -1945,78 +2134,72 @@
   "(fn [ref]) -> what the graph says of an object: {\"ref\" \"exists\" \"facts\" [{\"attr\" \"value\" (as text) \"json\" (the value as it is retracted) \"fixed\" (it follows from others: not retracted here)} ...] \"attributes\" [ident ...] (what can be asserted) \"editable\" (facts can be asserted and retracted here)}, or nil where the application does not say."
   (fn [env] (fn [ref] (when-let [f (:facts (:given env))] (f ref)))))
 
+(def ^:private declare-placeholder-html
+  (str "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says&#10;"
+       "&#10;start&#10;program — what is played&#10;venue -> venue&#10;composer* -> composer&#10;"
+       "&#10;…or paste an example of one: a JSON object, or the lines of a calendar event (NAME:value)"))
+
 (register! :schema
   {:kind :control
    :doc "the graph's attributes, to add to, change and take from"
    :props {}
    :needs #{:schema}
-   :render (fn [{:keys [schema]} _ _]
-             (let [{:strs [editable] attrs "attributes" :as found} (schema)]
-               (str "<div class=\"ui-schema ui-part\">"
-                    (if (nil? found)
-                      "<p class=\"g-empty\">the schema is not shown here</p>"
-                      (str "<table class=\"ui-edit-table\"><thead><tr><th>attribute</th><th>holds</th><th>how many</th><th>names its object</th><th>layer</th><th>what it says</th><th></th></tr></thead><tbody>"
-                           (apply str
-                                  (for [{:strs [ident kind many unique layer doc own]} attrs]
-                                    (str "<tr><td class=\"mono\">" (esc ident) "</td><td>" (if (= "ref" kind) "an object" "a value") "</td>"
-                                         "<td>" (if many "many" "one") "</td><td>" (if unique "yes" "") "</td>"
-                                         "<td class=\"mono\">" (esc layer) "</td><td>" (esc doc) "</td><td>"
-                                         (when (and own editable)
-                                               (str "<button class=\"ui-clear\" title=\"take it away\" data-command=\""
-                                                        (attr-json ["schema-remove" ident]) "\">✕</button>"))
-                                         "</td></tr>")))
-                           "</tbody></table>"
-                           (when editable (str
-                           "<div class=\"ui-form ui-edit-form\">"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><input type=\"text\" data-field=\"ident\" placeholder=\":person/born\" spellcheck=\"false\" autocomplete=\"off\"></label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">holds</span><select data-field=\"kind\"><option value=\"value\">a value</option><option value=\"ref\">an object</option></select></label>"
-                           "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"many\"> many values</label>"
-                           "<label class=\"ui-check\"><input type=\"checkbox\" data-field=\"unique\"> names its object (no two share a value)</label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">what it says</span><input type=\"text\" data-field=\"doc\" autocomplete=\"off\"></label>"
-                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-set"]) "\">Add or change</button>"
-                           "</div>"
-                           ;; a whole kind of object at once: its attributes a line each, or an
-                           ;; example of one to take them from
-                           "<div class=\"ui-form ui-edit-form ui-declare-form\">"
-                           "<h3 class=\"ui-title\">A whole kind of object at once</h3>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">each is a</span><input type=\"text\" data-field=\"type\" placeholder=\"concert\" spellcheck=\"false\" autocomplete=\"off\"></label>"
-                           "<label class=\"ui-input ui-declare-text\"><span class=\"ui-label\">its attributes</span>"
-                           "<textarea data-field=\"text\" rows=\"10\" spellcheck=\"false\" placeholder=\""
-                           "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says&#10;"
-                           "&#10;start&#10;program — what is played&#10;venue -> venue&#10;composer* -> composer&#10;"
-                           "&#10;…or paste an example of one: a JSON object, or the lines of a calendar event (NAME:value)"
-                           "\"></textarea></label>"
-                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["schema-declare"]) "\">Declare them</button>"
-                           "</div>"))))
-                    "</div>")))
-   ;; for a port: the attributes as rows, each that can be taken away with its button,
-   ;; and the two forms
-   :pane (fn [{:keys [schema]} _ _]
-           (let [{:strs [editable] attrs "attributes" :as found} (schema)]
-             (if (nil? found)
-               {"empty" "the schema is not shown here"}
-               (cond-> {"columns" ["attribute" "holds" "how many" "names its object" "layer" "what it says"]
-                        "rows" (vec (for [{:strs [ident kind many unique layer doc own]} attrs]
-                                      (cond-> {"cells" [ident (if (= "ref" kind) "an object" "a value") (if many "many" "one")
-                                                        (if unique "yes" "") (str layer) (str doc)]}
-                                        (and own editable)
-                                        (assoc "remove" (gadget "push-button" :label "take it away"
-                                                                :activate ["schema-remove" ident])))))}
-                 editable
-                 (assoc "forms"
-                        [(assoc (form "schema-set" ["schema-set"] "Add or change"
-                                      [["ident" "text-field" :label "attribute" :placeholder ":person/born"]
-                                       ["kind" "option-pane" :label "holds" :value "value"
-                                        :options [{"value" "value" "text" "a value"} {"value" "ref" "text" "an object"}]]
-                                       ["many" "toggle-button" :label "many values"]
-                                       ["unique" "toggle-button" :label "names its object (no two share a value)"]
-                                       ["doc" "text-field" :label "what it says"]])
-                                "title" "An attribute")
-                         (assoc (form "schema-declare" ["schema-declare"] "Declare them"
-                                      [["type" "text-field" :label "each is a" :placeholder "concert"]
-                                       ["text" "text-area" :label "its attributes" :lines 8
-                                        :placeholder "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says"]])
-                                "title" "A whole kind of object at once")])))))})
+   :prepare (fn [{:keys [schema]} _ _]
+              (let [{:strs [editable] attrs "attributes" :as found} (schema)]
+                (if (nil? found)
+                  {"empty" "the schema is not shown here"}
+                  (cond-> {"columns" ["attribute" "holds" "how many" "names its object" "layer" "what it says"]
+                           "rows" (vec (for [{:strs [ident kind many unique layer doc own]} attrs]
+                                         (cond-> {"cells" [ident (if (= "ref" kind) "an object" "a value") (if many "many" "one")
+                                                           (if unique "yes" "") (str layer) (str doc)]}
+                                           (and own editable)
+                                           (assoc "remove" (gadget "push-button" :label "take it away"
+                                                                   :activate ["schema-remove" ident])))))}
+                    editable
+                    (assoc "forms"
+                           [(assoc (form "schema-set" ["schema-set"] "Add or change"
+                                         [["ident" "text-field" :label "attribute" :placeholder ":person/born"]
+                                          ["kind" "option-pane" :label "holds" :value "value"
+                                           :options [{"value" "value" "text" "a value"} {"value" "ref" "text" "an object"}]]
+                                          ["many" "toggle-button" :label "many values"]
+                                          ["unique" "toggle-button" :label "names its object (no two share a value)"]
+                                          ["doc" "text-field" :label "what it says"]])
+                                   "title" "An attribute")
+                            (assoc (form "schema-declare" ["schema-declare"] "Declare them"
+                                         [["type" "text-field" :label "each is a" :placeholder "concert"]
+                                          ["text" "text-area" :label "its attributes" :lines 8
+                                           :placeholder "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says"]])
+                                   "title" "A whole kind of object at once")])))))
+   :html (fn [{:strs [empty columns rows forms]} _ _ _]
+           (str "<div class=\"ui-schema ui-part\">"
+                (if empty
+                  (str "<p class=\"g-empty\">" (esc empty) "</p>")
+                  (str "<table class=\"ui-edit-table\"><thead><tr>"
+                       (apply str (for [c columns] (str "<th>" (esc c) "</th>")))
+                       "<th></th></tr></thead><tbody>"
+                       (apply str
+                              (for [{:strs [cells remove]} rows]
+                                (str "<tr>"
+                                     (apply str (map-indexed (fn [i cell]
+                                                               (str "<td" (when (#{0 4} i) " class=\"mono\"") ">" (esc cell) "</td>"))
+                                                             cells))
+                                     "<td>"
+                                     (when remove
+                                       (str "<button class=\"ui-clear\" title=\"" (esc (get remove "label")) "\" data-command=\""
+                                            (attr-json (get remove "activate")) "\">✕</button>"))
+                                     "</td></tr>")))
+                       "</tbody></table>"
+                       (when (seq forms)
+                         (let [[set-form declare-form] forms
+                               declare-form (when declare-form
+                                              (-> declare-form
+                                                  (assoc-in ["fields" 1 "lines"] 10)
+                                                  (assoc-in ["fields" 1 "html-placeholder"] declare-placeholder-html)))]
+                           (str (form-html set-form)
+                                (when declare-form
+                                  (form-html declare-form {:class "ui-form ui-edit-form ui-declare-form"
+                                                           :show-title? true})))))))
+                "</div>"))})
 
 (register! :facts-of
   {:kind :control
@@ -2024,66 +2207,53 @@
    :props {:slot   {:type :slot :doc "the slot that holds the object: its ref (one clicked) or its id as typed"}
            :object {:type :object :doc "the object itself (in a view of an object): a ref, or [:state slot]"}}
    :needs #{:facts}
-   :render (fn [{:keys [facts]} {:keys [slot object]} _]
-             (let [held (or (when (string? object) object)
-                            (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
-                   {:strs [ref exists attributes editable] rows "facts" :as found} (when (seq held) (facts held))]
-               (str "<div class=\"ui-facts ui-part\">"
-                    (cond
-                      (not (seq held)) ""
-                      (nil? found) "<p class=\"g-empty\">facts are not shown here</p>"
-                      :else
-                      (str "<p class=\"ui-import-what mono\">" (esc ref) (when-not exists " · nothing is said of it yet") "</p>"
-                           (when (seq rows)
-                             (str "<table class=\"ui-edit-table\"><thead><tr><th>attribute</th><th>value</th><th></th></tr></thead><tbody>"
-                                  (apply str
-                                         (for [{:strs [attr value json fixed]} rows]
-                                           (str "<tr><td class=\"mono\">" (esc attr) "</td><td>" (esc value) "</td><td>"
-                                                (when (and editable (not fixed))
-                                                  (str "<button class=\"ui-clear\" title=\"retract\" data-command=\""
-                                                       (attr-json ["fact-retract" ref attr json]) "\">✕</button>"))
-                                                "</td></tr>")))
-                                  "</tbody></table>"))
-                           (when editable (str
-                           "<div class=\"ui-form ui-edit-form\">"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">attribute</span><select data-field=\"attr\">"
-                           (apply str (for [a attributes] (str "<option value=\"" (esc a) "\">" (esc a) "</option>")))
-                           "</select></label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">value</span><input type=\"text\" data-field=\"value\" autocomplete=\"off\"></label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">read as</span><select data-field=\"as\">"
-                           "<option value=\"auto\">what the attribute holds</option><option value=\"string\">text</option><option value=\"long\">a whole number</option>"
-                           "<option value=\"double\">a number</option><option value=\"bool\">true or false</option></select></label>"
-                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["fact-assert" ref]) "\">Assert</button>"
-                           "</div>"))))
-                    "</div>")))
-   ;; for a port: the object, its facts as rows (each that can be retracted with its
-   ;; button), and the form that asserts another
-   :pane (fn [{:keys [facts]} {:keys [slot object]} _]
-           (let [held (or (when (string? object) object)
-                          (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
-                 {:strs [ref exists attributes editable] rows "facts" :as found} (when (seq held) (facts held))]
-             (cond
-               (not (seq held)) {}
-               (nil? found) {"empty" "facts are not shown here"}
-               :else
-               (cond-> {"ref" ref "exists" (boolean exists)
-                        "columns" ["attribute" "value"]
-                        "rows" (vec (for [{:strs [attr value json fixed]} rows]
-                                      (cond-> {"cells" [attr (str value)]}
-                                        (and editable (not fixed))
-                                        (assoc "remove" (gadget "push-button" :label "retract"
-                                                                :activate ["fact-retract" ref attr json])))))}
-                 editable
-                 (assoc "forms"
-                        [(assoc (form (str "fact-assert:" ref) ["fact-assert" ref] "Assert"
-                                      [["attr" "option-pane" :label "attribute" :value (first attributes)
-                                        :options (mapv (fn [a] {"value" a "text" a}) attributes)]
-                                       ["value" "text-field" :label "value"]
-                                       ["as" "option-pane" :label "read as" :value "auto"
-                                        :options [{"value" "auto" "text" "what the attribute holds"} {"value" "string" "text" "text"}
-                                                  {"value" "long" "text" "a whole number"} {"value" "double" "text" "a number"}
-                                                  {"value" "bool" "text" "true or false"}]]])
-                                "title" "Assert a fact")])))))})
+   :prepare (fn [{:keys [facts]} {:keys [slot object]} _]
+              (let [held (or (when (string? object) object)
+                             (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+                    {:strs [ref exists attributes editable] rows "facts" :as found} (when (seq held) (facts held))]
+                (cond
+                  (not (seq held)) {}
+                  (nil? found) {"empty" "facts are not shown here"}
+                  :else
+                  (cond-> {"ref" ref "exists" (boolean exists)
+                           "columns" ["attribute" "value"]
+                           "rows" (vec (for [{:strs [attr value json fixed]} rows]
+                                         (cond-> {"cells" [attr (str value)]}
+                                           (and editable (not fixed))
+                                           (assoc "remove" (gadget "push-button" :label "retract"
+                                                                   :activate ["fact-retract" ref attr json])))))}
+                    editable
+                    (assoc "forms"
+                           [(assoc (form (str "fact-assert:" ref) ["fact-assert" ref] "Assert"
+                                         [["attr" "option-pane" :label "attribute" :value (first attributes)
+                                           :options (mapv (fn [a] {"value" a "text" a}) attributes)]
+                                          ["value" "text-field" :label "value"]
+                                          ["as" "option-pane" :label "read as" :value "auto"
+                                           :options [{"value" "auto" "text" "what the attribute holds"} {"value" "string" "text" "text"}
+                                                     {"value" "long" "text" "a whole number"} {"value" "double" "text" "a number"}
+                                                     {"value" "bool" "text" "true or false"}]]])
+                                   "title" "Assert a fact")])))))
+   :html (fn [{:strs [empty ref exists columns rows forms]} _ _ _]
+           (str "<div class=\"ui-facts ui-part\">"
+                (cond
+                  empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
+                  (nil? ref) ""
+                  :else
+                  (str "<p class=\"ui-import-what mono\">" (esc ref) (when-not exists " · nothing is said of it yet") "</p>"
+                       (when (seq rows)
+                         (str "<table class=\"ui-edit-table\"><thead><tr>"
+                              (apply str (for [c columns] (str "<th>" (esc c) "</th>")))
+                              "<th></th></tr></thead><tbody>"
+                              (apply str
+                                     (for [{:strs [cells remove]} rows]
+                                       (str "<tr><td class=\"mono\">" (esc (first cells)) "</td><td>" (esc (second cells)) "</td><td>"
+                                            (when remove
+                                              (str "<button class=\"ui-clear\" title=\"" (esc (get remove "label")) "\" data-command=\""
+                                                   (attr-json (get remove "activate")) "\">✕</button>"))
+                                            "</td></tr>")))
+                              "</tbody></table>"))
+                       (apply str (map form-html forms))))
+                "</div>"))})
 
 ;; Importing data. The file is the application's to keep and read (the :import
 ;; capability: co.fwoar.moldable.import on the server); the component draws the
@@ -2097,7 +2267,7 @@
   (fn [env] (fn [file] (if-let [f (:import (:given env))] (f file) {"unsupported" true}))))
 
 (register! :import
-  {:kind :control
+  {:kind :island
    :doc "import data: takes a file — CSV, JSON, or a kind a plugin reads — and, for the file its slot holds, shows the mapping of its columns to attributes — a value, or a link to a thing of a type of its own; one or several — to correct and import. The mapping is the schema: what it names is declared with it"
    :props {:slot {:type :slot :required true :doc "the slot that holds the file being mapped (its name, as it was kept)"}}
    :needs #{:import}
@@ -2155,13 +2325,14 @@
    :doc "a row of links, as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked"
    :props {:items   {:type :value :required true :doc "the links: [[label address key] ...]; a key is what the followed source calls it (\"route:index\")"}
            :follows {:type :source :doc "a live source of what is being shown: the :router's :current"}}
-   :render (fn [_ {:keys [items follows]} _]
-             (apply str (for [[label address k] items]
-                          (str "<a href=\"" (esc address) "\""
-                               (when-let [live (:live follows)] (str " data-follows=\"" (esc live) "\""))
-                               (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>"))))
    ;; its items are in its props: a port draws each as a link it follows
-   :pane (fn [_ _ _] {})})
+   :prepare (fn [_ {:keys [follows]} _]
+              (cond-> {} (:live follows) (assoc "follows" (:live follows))))
+   :html (fn [{:strs [follows]} _ {:keys [items]} _]
+           (apply str (for [[label address k] items]
+                        (str "<a href=\"" (esc address) "\""
+                             (when follows (str " data-follows=\"" (esc follows) "\""))
+                             (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>"))))})
 
 (def ^:private el-tags
   "The elements an :el may be: those a page's frame is made of."
@@ -2217,7 +2388,15 @@
                     ;; where what a click would do is said while the sheet is open: its place
                     ;; is kept, so nothing moves when it is written
                     "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"
-                    "</dialog>")))})
+                    "</dialog>")))
+   :pane (fn [_ {:keys [slot title]} _]
+           (let [slot-name (name (:name slot))
+                 v         (:value slot)
+                 open?     (not (or (nil? v) (= "" v) (false? v)))]
+             (cond-> {"slot" slot-name
+                      "open" open?
+                      "close" (gadget "push-button" :label "close" :activate ["clear-slot" slot-name])}
+               title (assoc "title" title))))})
 
 
 (register! :field
@@ -2229,26 +2408,20 @@
            :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
-   :render (fn [_ {:keys [label placeholder value as lines]} _]
-             (let [live (when as (str " data-live=\"" (esc (live-name as :value)) "\""))
-                   hint (when placeholder (str " placeholder=\"" (esc placeholder) "\""))]
-               (str "<label class=\"ui-input ui-field\">"
-                    (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
-                    (if (and (number? lines) (> lines 1))
-                      (str "<textarea rows=\"" (long lines) "\"" live hint ">" (esc (str value)) "</textarea>")
-                      (str "<input type=\"text\"" live
-                           (when (seq value) (str " value=\"" (esc value) "\""))
-                           hint " spellcheck=\"false\" autocomplete=\"off\" />"))
-                    "</label>")))
    ;; a field holding its text, provided under its live name
-   :pane (fn [_ {:keys [label placeholder value as lines]} _]
-           (let [area? (and (number? lines) (> lines 1))]
-             (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
-                                               :value (str (or value ""))
-                                               :placeholder placeholder
-                                               :live (when as (live-name as :value)))
-                                 area? (assoc "lines" (long lines)))}
-               label (assoc "label" label))))})
+   :prepare (fn [_ {:keys [label placeholder value as lines]} _]
+              (let [area? (and (number? lines) (> lines 1))]
+                (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
+                                                  :value (str (or value ""))
+                                                  :placeholder placeholder
+                                                  :live (when as (live-name as :value)))
+                                    area? (assoc "lines" (long lines)))}
+                  label (assoc "label" label))))
+   :html (fn [{:strs [label gadget]} _ _ _]
+           (str "<label class=\"ui-input ui-field\">"
+                (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                (gadget-html gadget)
+                "</label>"))})
 
 (defn- read-rows
   "Rows as written (EDN: a vector of vectors) -> the rows, or [] where the text
@@ -2258,7 +2431,7 @@
     (if (and (sequential? v) (every? sequential? v)) (mapv vec v) [])))
 
 (register! :grid
-  {:kind :control
+  {:kind :island
    :doc "rows to edit: a table with a box in every cell, a ✕ to take a row out and a button to add one. Its rows stay in the browser: it provides them as written (:value, EDN: a vector of rows) to whatever reads it — a view that :edits a kind of value. A column is a name, or [name :edn] for one whose cells hold data and not text; a row's empty cells at its end are left out"
    :props {:columns {:type :value :required true :doc "the columns: [name ...], a column whose cells are data as [name :edn]"}
            :rows    {:type :string :doc "the rows to begin with, as written: [[cell ...] ...]"}}
@@ -2289,24 +2462,22 @@
            :label  {:type :string :doc "a label before it"}}
    :provides {:value {:doc "the value chosen (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [source]} _] (if-let [v (ffirst (rows-of source))] [[v]] []))}}
-   :render (fn [_ {:keys [source label as]} _]
-             (str "<label class=\"ui-input ui-select\">"
-                  (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
-                  "<select" (when as (str " data-live=\"" (esc (live-name as :value)) "\"")) ">"
-                  (apply str (for [[value shown] (rows-of source)]
-                               (str "<option value=\"" (esc (str value)) "\">" (esc (str (if (some? shown) shown value))) "</option>")))
-                  "</select></label>"))
    ;; a menu holding its choice (the first row's to begin with), provided under its live name
-   :pane (fn [_ {:keys [source label as]} _]
-           (cond-> (view-pane source
-                              (fn [source]
-                                (let [options (vec (for [[value shown] (rows-of source)]
-                                                     {"value" (str value) "text" (str (if (some? shown) shown value))}))]
-                                  {"gadget" (gadget "option-pane"
-                                                    :options options
-                                                    :value (get (first options) "value")
-                                                    :live (when as (live-name as :value)))})))
-             label (assoc "label" label)))})
+   :prepare (fn [_ {:keys [source label as]} _]
+              (cond-> (view-pane source
+                                 (fn [source]
+                                   (let [options (vec (for [[value shown] (rows-of source)]
+                                                        {"value" (str value) "text" (str (if (some? shown) shown value))}))]
+                                     {"gadget" (gadget "option-pane"
+                                                       :options options
+                                                       :value (get (first options) "value")
+                                                       :live (when as (live-name as :value)))})))
+                label (assoc "label" label)))
+   :html (fn [{:strs [label] g "gadget"} _ {:keys [as]} _]
+           (str "<label class=\"ui-input ui-select\">"
+                (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                (gadget-html (or g (gadget "option-pane" :options [] :live (when as (live-name as :value)))))
+                "</label>"))})
 
 (defn editing
   "The composite that edits a kind of value (it :edits that kind) -> [tag
@@ -2506,74 +2677,29 @@
              title (assoc "title" title)
              label (assoc "label" label)))})
 
-;; gadgets: the state shown and set through controls
-
-(defn gadget
-  "A gadget as a port is told it, after CLIM: its class and its callbacks, each a
-  command, as the browser's markup names them —
-
-    \"push-button\"   \"activate\" runs as it is              (data-command)
-    \"text-field\", \"text-area\", \"option-pane\"
-                    \"value-changed\" runs with the new value last (data-value-command),
-                    marked as a plain value (\"=…\") where \"plain\" says so
-                    (data-value-plain), as the browser's command loop marks it
-
-  or, instead of a callback, \"live\": the name it provides what it holds under (a
-  `live-name`), kept by the port while the gadget is shown and read when a command is
-  issued — a view that :accepts a command, in a sheet (the browser's data-live)
-
-  with what it shows (\"label\", \"value\", \"options\" …). A port draws each class once
-  with its own control and runs the callbacks through the one command loop: no pane
-  of it knows its command but by this."
-  [class & {:as more}]
-  (into {"class" class} (for [[k v] more :when (some? v)] [(name k) v])))
-
-(defn form
-  "A form as a port is told it, as the browser's data-form-command sends one: its
-  fields — gadgets that hold what they are given (\"live\"), each named for the
-  form — and the button that sends them, its command with {field value} last (as
-  JSON, a plain value: \"=…\"); a check box's value is true or false. `id` names the
-  form (the fields' live names are \"form:<id>/<field>\"), `fields` are [field class
-  & {:keys [label value options placeholder lines]}] — class \"text-field\",
-  \"text-area\", \"option-pane\" or \"toggle-button\" -> {\"fields\" [gadget ...]
-  \"send\" gadget}."
-  [id command label fields]
-  (let [live (fn [field] (str "form:" id "/" field))
-        made (vec (for [[field class & {:as more}] fields]
-                    (into (gadget class :live (live field) :field field)
-                          (for [[k v] more :when (some? v)] [(name k) v]))))]
-    {"fields" made
-     "send"   (gadget "push-button" :label label :activate (plain command)
-                      :form (vec (for [g made]
-                                   (cond-> {"field" (get g "field") "live" (get g "live")
-                                            "value" (get g "value" (if (= "toggle-button" (get g "class")) false ""))}
-                                     (= "toggle-button" (get g "class")) (assoc "toggle" true)))))}))
-
 (register! :value
   {:kind :control :doc "what a slot of the state holds, as a presentation"
    :props {:slot  {:type :slot :required true :doc "the slot to show"}
            :label {:type :string :doc "a label before it"}
            :empty {:type :string :doc "what to say while the slot is empty"}}
-   :render (fn [_ {:keys [slot label empty]} _]
-             (let [{:keys [value present]} slot
-                   slot-name (name (:name slot))]
-               (str "<div class=\"ui-value\" data-slot=\"" (esc slot-name) "\">"
-                    (when label (str "<span class=\"ui-label\">" (esc label) "</span> "))
-                    (if (nil? value)
-                      (str "<span class=\"g-empty\">" (esc (or empty "nothing chosen")) "</span>")
-                      (or (present) (esc (str (slot-value value)))))
-                    (when (some? value)
-                      (str " <button class=\"ui-clear\" data-command=\"" (attr-json ["clear-slot" slot-name]) "\" title=\"clear\">✕</button>"))
-                    "</div>")))
-   :pane (fn [_ {:keys [slot label empty]} _]
-           (let [{:keys [value presentation]} slot
-                 shown (presentation)]
-             (cond-> {"slot" (name (:name slot)) "empty" (or empty "nothing chosen")}
-               label           (assoc "label" label)
-               (some? value)   (assoc "value" (plain value)
-                                      "text" (str (slot-value value))
-                                      "clear" (gadget "push-button" :label "clear" :activate ["clear-slot" (name (:name slot))]))
-               shown           (assoc "presentation" shown))))})
+   :prepare (fn [_ {:keys [slot label empty]} _]
+              (let [{:keys [value presentation]} slot
+                    shown (presentation)]
+                (cond-> {"slot" (name (:name slot)) "empty" (or empty "nothing chosen")}
+                  label         (assoc "label" label)
+                  (some? value) (assoc "value" (plain value)
+                                       "text" (str (slot-value value))
+                                       "clear" (gadget "push-button" :label "clear" :activate ["clear-slot" (name (:name slot))]))
+                  shown         (assoc "presentation" shown))))
+   :html (fn [{:strs [slot empty label text clear] :as data} _ {slot-handle :slot} _]
+           (str "<div class=\"ui-value\" data-slot=\"" (esc slot) "\">"
+                (when label (str "<span class=\"ui-label\">" (esc label) "</span> "))
+                (if-not (contains? data "value")
+                  (str "<span class=\"g-empty\">" (esc empty) "</span>")
+                  (or ((:present slot-handle)) (esc text)))
+                (when clear
+                  (str " <button class=\"ui-clear\" data-command=\"" (attr-json (get clear "activate")) "\" title=\"" (esc (get clear "label")) "\">✕</button>"))
+                "</div>"))})
 
 (register! :input
   {:kind :control
@@ -2582,91 +2708,69 @@
            :label       {:type :string :doc "a label before it"}
            :placeholder {:type :string :doc "what to show while it is empty"}
            :rows        {:type :number :doc "lines of text; more than one makes it a text area"}}
-   :render (fn [_ {:keys [slot label placeholder rows]} _]
-             (let [slot-name (name (:name slot))
-                   text      (let [v (:value slot)] (if (nil? v) "" (str (slot-value v))))
-                   ;; a gadget: its change is the set-slot command, the text its last
-                   ;; argument, marked as a plain value by the command loop
-                   common    (str " data-value-command=\"" (attr-json ["set-slot" slot-name]) "\" data-value-plain=\"1\""
-                                  " spellcheck=\"false\" autocomplete=\"off\""
-                                  (when placeholder (str " placeholder=\"" (esc placeholder) "\"")))]
-               (str "<label class=\"ui-input\" data-slot=\"" (esc slot-name) "\">"
-                    (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
-                    (if (and (number? rows) (> rows 1))
-                      (str "<textarea class=\"mono\" rows=\"" (long rows) "\"" common ">" (esc text) "</textarea>")
-                      (str "<input type=\"text\" value=\"" (esc text) "\"" common " />"))
-                    "</label>")))
    ;; what is typed is the command's last argument, a plain value
-   :pane (fn [_ {:keys [slot label placeholder rows]} _]
-           (let [v     (:value slot)
-                 lines (if (number? rows) (max 1 (long rows)) 1)]
-             (cond-> {"slot"   (name (:name slot))
-                      "gadget" (gadget (if (> lines 1) "text-area" "text-field")
-                                       :value (if (nil? v) "" (str (slot-value v)))
-                                       :value-changed ["set-slot" (name (:name slot))]
-                                       :plain true
-                                       :lines lines
-                                       :placeholder placeholder)}
-               label (assoc "label" label))))})
+   :prepare (fn [_ {:keys [slot label placeholder rows]} _]
+              (let [v     (:value slot)
+                    lines (if (number? rows) (max 1 (long rows)) 1)]
+                (cond-> {"slot"   (name (:name slot))
+                         "gadget" (gadget (if (> lines 1) "text-area" "text-field")
+                                          :value (if (nil? v) "" (str (slot-value v)))
+                                          :value-changed ["set-slot" (name (:name slot))]
+                                          :plain true
+                                          :lines lines
+                                          :placeholder placeholder)}
+                  label (assoc "label" label))))
+   :html (fn [{:strs [slot label gadget]} _ _ _]
+           (str "<label class=\"ui-input\" data-slot=\"" (esc slot) "\">"
+                (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                (gadget-html gadget)
+                "</label>"))})
 
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
            :label   {:type :string :doc "the button's text (default: the command's name)"}}
-   :render (fn [_ {:keys [command label]} _]
-             (str "<button class=\"ui-button\" data-command=\"" (attr-json (plain command)) "\">"
-                  (esc (or label (name (first command)))) "</button>"))
-   :pane (fn [_ {:keys [command label]} _]
-           {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})})
+   :prepare (fn [_ {:keys [command label]} _]
+              {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})
+   :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose
   {:kind :view :doc "a menu of what is in a source's first column — entities, or plain values; choosing one puts it in a slot"
    :props {:source {:type :source :required true :doc "the data source whose first column is offered"}
            :slot   {:type :slot :required true :doc "the slot the choice goes in"}
            :label  {:type :string :doc "a label before the menu"}}
-   :render (fn [ctx {:keys [source slot label]} _]
-             (view-figure ctx source {}
-                          (fn [source]
-                            (let [slot-name (name (:name slot))
-                                  option (fn [value text]
-                                           (str "<option value=\"" (esc value) "\"" (when (= value (:value slot)) " selected") ">"
-                                                (esc text) "</option>"))
-                                  found  (entities source)]
-                              (str "<label class=\"ui-choose\">"
-                                   (when label (str "<span class=\"ui-label\">" (esc label) "</span> "))
-                                   ;; a gadget whose value changes: the command gets the new value
-                                   "<select data-value-command=\"" (attr-json ["set-slot" slot-name]) "\"><option value=\"\">—</option>"
-                                   (if (seq found)
-                                     (apply str (for [{:keys [ref title]} (sort-by (comp str/lower-case str :title) found)
-                                                      :when ref]
-                                                  (option ref (or title ref))))
-                                     ;; no entities there: its plain values, marked as values
-                                     (apply str (for [v (sort-by (comp str/lower-case str) (first-values source))]
-                                                  (option (str value-mark v) (str v)))))
-                                   "</select></label>")))))
    ;; the options as the menu offers them: what choosing one gives the command, and
-   ;; its text; "selected" is the slot's value when an option has it
-   :pane (fn [_ {:keys [source slot label]} _]
-           (let [slot-name (name (:name slot))]
-             (cond-> (view-pane source
-                                (fn [source]
-                                  (let [found   (entities source)
-                                        options (if (seq found)
-                                                  (for [{:keys [ref title]} (sort-by (comp str/lower-case str :title) found)
-                                                        :when ref]
-                                                    {"value" ref "text" (str (or title ref))})
-                                                  (for [v (sort-by (comp str/lower-case str) (first-values source))]
-                                                    {"value" (str value-mark v) "text" (str v)}))
-                                        options (vec options)]
-                                    ;; "none": the value of choosing nothing (the menu's "—")
-                                    {"slot"   slot-name
-                                     "gadget" (gadget "option-pane"
-                                                      :value-changed ["set-slot" slot-name]
-                                                      :options options
-                                                      :none ""
-                                                      :value (when (some #(= (:value slot) (get % "value")) options)
-                                                               (:value slot)))})))
-               label (assoc "label" label))))})
+   ;; its text; "value" is the slot's value when an option has it
+   :prepare (fn [_ {:keys [source slot label]} _]
+              (let [slot-name (name (:name slot))]
+                (cond-> (view-pane source
+                                   (fn [source]
+                                     (let [found   (entities source)
+                                           options (if (seq found)
+                                                     (for [{:keys [ref title]} (sort-by (comp str/lower-case str :title) found)
+                                                           :when ref]
+                                                       {"value" ref "text" (str (or title ref))})
+                                                     (for [v (sort-by (comp str/lower-case str) (first-values source))]
+                                                       {"value" (str value-mark v) "text" (str v)}))
+                                           options (vec options)]
+                                       ;; "none": the value of choosing nothing (the menu's "—")
+                                       {"slot"   slot-name
+                                        "gadget" (gadget "option-pane"
+                                                         :value-changed ["set-slot" slot-name]
+                                                         :options options
+                                                         :none ""
+                                                         :value (when (some #(= (:value slot) (get % "value")) options)
+                                                                  (:value slot)))})))
+                  label (assoc "label" label))))
+   :html (fn [{:strs [label error] g "gadget"} ctx {:keys [source]} _]
+           (view-figure ctx source {}
+                        (fn [_]
+                          (if error
+                            (throw (ex-info error {}))
+                            (str "<label class=\"ui-choose\">"
+                                 (when label (str "<span class=\"ui-label\">" (esc label) "</span> "))
+                                 (when g (gadget-html g))
+                                 "</label>")))))})
 
 ;; the molded inspector: an object's views, found by its type (after the GTInspector)
 

@@ -102,7 +102,7 @@
   (dom/html!
    ($ "#ud-palette")
    (str/join
-    (for [kind ["container" "view" "text" "control" "behaviour" "composite"]
+    (for [kind ["container" "view" "text" "control" "island" "behaviour" "composite"]
           :let [cs (filter #(and (= (str ":" kind) (get % "kind")) (not (get % "presents"))) (:vocab @ud))]
           :when (seq cs)]
       (str "<div class=\"ud-kind mono\">" kind "</div>"

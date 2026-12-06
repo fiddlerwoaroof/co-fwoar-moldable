@@ -10,7 +10,7 @@
     :moldable/name       its name, as a document or a tag has it
     :moldable/title      a document's or a view's title
     :moldable/doc        what it is for
-    :moldable/component-kind  of a component: container, view, text, control, behaviour
+    :moldable/component-kind  of a component: container, view, text, control, island, behaviour
     :moldable/presents   of a view: the type whose objects it shows
     :moldable/builtin    true of a document or view the application comes with
     :moldable/uses       of a document or view: the components its layout is made of
@@ -36,7 +36,7 @@
      ":moldable/name"  (a "Its name: a document's, or a tag.")
      ":moldable/title" (a "A UI document's or a view's title.")
      ":moldable/doc"   (a "What it is for.")
-     ":moldable/component-kind" (a "Of a component: container, view, text, control or behaviour.")
+     ":moldable/component-kind" (a "Of a component: container, view, text, control, island or behaviour.")
      ":moldable/presents" (a "Of a view: the type whose objects it shows.")
      ":moldable/builtin"  (a "true of a document or a view the application comes with, where it has not made its own.")
      ":moldable/uses"  (a "Of a document or a view: the components its layout is made of."

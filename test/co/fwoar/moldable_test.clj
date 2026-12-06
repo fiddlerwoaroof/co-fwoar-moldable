@@ -612,4 +612,47 @@
     (is (= [["moldable/explore" "object"]]
            (get-in (ui/table {}) ["commands" "explore" "do"])))))
 
+(deftest components-require-pane-data-unless-marked-island-and-share-prepare-model
+  (is (empty? (ui/check-components)) "every framework component has pane data or is :kind :island")
+  (is (= #{:import :grid}
+         (set (for [[tag {:keys [kind]}] @ui/registry :when (= :island kind)] tag))))
+  (testing "register! derives :render and :pane from one :prepare model, and check-components catches missing pane data"
+    (try
+      (ui/register! :zz-missing-pane {:kind :control :doc "bad" :props {} :render (fn [_ _ _] "<div/>")})
+      (is (some #(and (= [:zz-missing-pane] (:path %))
+                      (str/includes? (:message %) "mark :kind :island"))
+                (ui/check-components)))
+      (ui/register! :zz-island {:kind :island :doc "ok" :props {} :render (fn [_ _ _] "<div class=\"zz\"/>")})
+      (swap! ui/registry dissoc :zz-missing-pane)
+      (is (empty? (ui/check-components)))
+      (let [calls (atom 0)]
+        (ui/register! :zz-prepared
+          {:kind :control
+           :doc "shared model"
+           :props {:label {:type :string}}
+           :prepare (fn [_ {:keys [label]} _]
+                      (swap! calls inc)
+                      {"heading" (str/upper-case (or label "none"))})
+           :html (fn [{:strs [heading]} _ _ _]
+                   (str "<h4>" heading "</h4>"))})
+        (let [doc {:ui/title "t" :ui/layout [:zz-prepared {:label "hi"}]}
+              snap {:db (d/empty-db) :schema {}}
+              rendered (ui/render snap doc {})
+              paned    (ui/panes snap doc {})]
+          (is (str/includes? (:html rendered) "<h4>HI</h4>"))
+          (is (= "HI" (get-in paned ["root" "heading"])))
+          (is (nil? (get-in paned ["root" "html"])))
+          (is (= 2 @calls) "once for render, once for panes")))
+      (finally
+        (swap! ui/registry dissoc :zz-missing-pane :zz-island :zz-prepared))))
+  (testing ":dialog emits native sheet pane data"
+    (let [doc  {:ui/title "t" :ui/state {:open "yes"}
+                :ui/layout [:dialog {:slot :open :title "Details"} [:text "inside"]]}
+          root (get (ui/panes {:db (d/empty-db) :schema {}} doc {}) "root")]
+      (is (= true (get root "open")))
+      (is (= "Details" (get root "title")))
+      (is (= ["clear-slot" "open"] (get-in root ["close" "activate"])))
+      (is (= ["inside"] (get-in root ["children" 0 "text"]))))))
+
+
 
