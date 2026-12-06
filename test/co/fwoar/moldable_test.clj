@@ -660,6 +660,7 @@
 (deftest text-is-written-or-read-from-a-source
   (adapt!)
   (let [doc      (fn [layout] {:ui/title "t"
+                               :ui/state {:s nil}
                                :ui/sources {:names  {:query '[:find [?n ...] :where [_ :person/name ?n]]}
                                             :people {:query '[:find ?p :where [?p :person/name]]}
                                             :none   {:query '[:find ?n :where [_ :person/nothing ?n]]}
@@ -682,7 +683,19 @@
       (is (str/includes? (draw [:markdown {:source :names}]) "<p>Ada</p>\n<p>Grace</p>"))
       (is (str/includes? (draw [:markdown {:text "# Hi" :source :names}]) "Grace"))
       (is (some? (get (pane [:markdown {:source :names}]) "doc")) "a port is given the document")
-      (is (str/includes? (draw [:markdown {:text "only *this*"}]) "<p>only <em>this</em></p>")))))
+      (is (str/includes? (draw [:markdown {:text "only *this*"}]) "<p>only <em>this</em></p>")))
+    (testing "a text or menu component runs its source's query once per draw"
+      (let [orig co.fwoar.moldable.graph/execute
+            runs (atom 0)]
+        (with-redefs [co.fwoar.moldable.graph/execute (fn [& args] (swap! runs inc) (apply orig args))]
+          (draw [:heading {:source :people}])
+          (is (= 1 @runs))
+          (reset! runs 0)
+          (pane [:text {:source :names}])
+          (is (= 1 @runs))
+          (reset! runs 0)
+          (draw [:choose {:source :names :slot :s}])
+          (is (= 1 @runs)))))))
 
 (deftest a-label-is-a-short-text-written-or-read
   (adapt!)

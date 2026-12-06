@@ -1234,7 +1234,8 @@
      :entities (fn [] [])
      :records  (fn [] {:columns (:columns (data)) :rows (rows)})
      :data     (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
-     :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))}))
+     :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))
+     :strings  (fn [] (mapv str (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows)))))))}))
 
 (defn- source-handle
   "The capability to read one data source: its name and query (for showing), and
@@ -1244,20 +1245,22 @@
   (if from
     (component-source env source-name src)
   (let [text   (g/print-form query)
-        inputs (vec inputs)]
-    {:name     source-name
-     :query    query
-     :text     text
-     :inputs   inputs
-     :slots    (:slots src)
-     :waiting  waiting
-     :render   (fn [view opts] (views/render snapshot text inputs view opts))
-     :cells    (fn [types] (views/cells snapshot text inputs types))
-     :entities (fn [] (views/entities snapshot text inputs))
-     :records  (fn [] (views/records snapshot text inputs))
-     :data     (fn [types] (views/data-cells snapshot text inputs types))
+        inputs (vec inputs)
+        col    (delay (views/first-column snapshot text inputs))]
+    {:name      source-name
+     :query     query
+     :text      text
+     :inputs    inputs
+     :slots     (:slots src)
+     :waiting   waiting
+     :render    (fn [view opts] (views/render snapshot text inputs view opts))
+     :cells     (fn [types] (views/cells snapshot text inputs types))
+     :entities  (fn [] (:entities @col))
+     :records   (fn [] (views/records snapshot text inputs))
+     :data      (fn [types] (views/data-cells snapshot text inputs types))
      :view-data (fn [view opts] (views/view-data snapshot text inputs view opts))
-     :values   (fn [] (views/first-values snapshot text inputs))})))
+     :values    (fn [] (:values @col))
+     :strings   (fn [] (:strings @col))})))
 
 (defn render-view
   "A source drawn in one of co.fwoar.moldable.views' views (\"table\" \"graph\" \"timeline\"
@@ -1818,11 +1821,12 @@
   cannot run."
   [source]
   (when (and source (not (:waiting source)))
-    (try (let [titles (into {} (for [{:keys [eid ref title]} (entities source) :when eid]
-                                 [eid (or title ref)]))]
-           ;; the first column as the query gave it: an entity bound as its id
-           (vec (distinct (for [v (first-values source)]
-                            (str (if (integer? v) (get titles v v) v))))))
+    (try (if-let [f (:strings source)]
+           (f)
+           (let [titles (into {} (for [{:keys [eid ref title]} (entities source) :when eid]
+                                   [eid (or title ref)]))]
+             (vec (distinct (for [v (first-values source)]
+                              (str (if (integer? v) (get titles v v) v)))))))
          (catch #?(:clj Exception :cljs :default) _ nil))))
 
 (defn- strings-with
@@ -2601,7 +2605,8 @@
   document (`draw-component`)."
   [source-name columns rows]
   {:name source-name :text "" :inputs []
-   :records (fn [] {:columns columns :rows rows})})
+   :records (fn [] {:columns columns :rows rows})
+   :strings (fn [] (mapv str (vec (distinct (remove #(or (nil? %) (coll? %)) (map first rows))))))})
 
 (defn draw-component
   "Draw one code component by itself: `props` as it would be handed them (a

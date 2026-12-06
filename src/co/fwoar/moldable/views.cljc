@@ -486,17 +486,34 @@
   (when-let [eid (if (integer? x) x (g/entid db x))]
     (entity-link (context db schema) eid)))
 
+(defn first-column
+  "Run a query once and read its first column -> {:values [v ...] :entities
+  [{:eid :ref :title :pt} ...] :strings [text ...]}:
+  - `:values`: distinct non-nil scalar values in column 0, in order;
+  - `:entities`: distinct entities in column 0 (bound as entity ids or node refs);
+  - `:strings`: distinct strings for text components — an entity bound by id
+    (`:eid`) as its title (or ref), any other value (including a ref string asked
+    for explicitly) as itself."
+  [{:keys [db schema]} src inputs]
+  (let [{:keys [info rows]} (g/execute db src (or inputs []))
+        ctx    (context db schema)
+        kind   (first (node-columns ctx info rows))
+        vals   (vec (distinct (remove #(or (nil? %) (coll? %)) (map first rows))))
+        ents   (vec (distinct (for [r rows
+                                    :let [eid (when kind (as-eid ctx (first r) kind))]
+                                    :when eid]
+                                (select-keys ((:info ctx) eid) [:eid :ref :title :pt]))))
+        by-eid (when (= :eid kind)
+                 (into {} (for [{:keys [eid ref title]} ents :when eid] [eid (or title ref)])))]
+    {:values   vals
+     :entities ents
+     :strings  (vec (distinct (for [v vals] (str (if (and by-eid (integer? v)) (get by-eid v v) v)))))}))
+
 (defn entities
   "The entities in a result's first column, in order, each once -> [{:eid :ref
   :title :pt} ...] (for components that offer a choice among them)."
-  [{:keys [db schema]} src inputs]
-  (let [{:keys [info rows]} (g/execute db src (or inputs []))
-        ctx  (context db schema)
-        kind (first (node-columns ctx info rows))]
-    (vec (distinct (for [r rows
-                         :let [eid (when kind (as-eid ctx (first r) kind))]
-                         :when eid]
-                     (select-keys ((:info ctx) eid) [:eid :ref :title :pt]))))))
+  [snapshot src inputs]
+  (:entities (first-column snapshot src inputs)))
 
 (defn cells
   "A query's result as HTML cells -> {:columns [name ...] :rows [[html ...] ...]},
@@ -620,8 +637,8 @@
 (defn first-values
   "The plain values in a result's first column, in order, each once (for
   components that offer a choice among values that are not entities)."
-  [{:keys [db]} src inputs]
-  (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (:rows (g/execute db src (or inputs []))))))))
+  [snapshot src inputs]
+  (:values (first-column snapshot src inputs)))
 
 (defn render
   "A query's result in `view` -> {:html :status :rows}. `opts`: :sort (column),
