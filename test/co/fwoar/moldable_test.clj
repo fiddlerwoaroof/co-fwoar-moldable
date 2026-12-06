@@ -613,3 +613,42 @@
            (get-in (ui/table {}) ["commands" "explore" "do"])))))
 
 
+
+(deftest text-is-written-or-read-from-a-source
+  (adapt!)
+  (let [doc      (fn [layout] {:ui/title "t"
+                               :ui/sources {:names  {:query '[:find [?n ...] :where [_ :person/name ?n]]}
+                                            :people {:query '[:find ?p :where [?p :person/name]]}
+                                            :none   {:query '[:find ?n :where [_ :person/nothing ?n]]}
+                                            :ids    {:query '[:find ?v :in $ ?x :where [?x :person/id ?v]] :inputs ["ada"]}}
+                               :ui/layout layout})
+        snapshot {:db db :schema {}}
+        draw     (fn [layout] (:html (ui/render snapshot (doc layout) {})))
+        pane     (fn [layout] (get (ui/panes snapshot (doc layout) {}) "root"))]
+    (testing "a heading: what is written, then the source's first column"
+      (is (str/includes? (draw [:heading {:source :people}]) "<h2>Ada Grace</h2>") "an entity as its title")
+      (is (str/includes? (draw [:heading {:level 3 :source :people} "Who:"]) "<h3>Who: Ada Grace</h3>"))
+      (is (= ["Who:" "Ada" "Grace"] (get (pane [:heading {:source :people} "Who:"]) "text")) "a port is given the same text")
+      (is (str/includes? (draw [:heading {:source :ids}]) "<h2>ada</h2>") "a string is itself, though it names an entity")
+      (is (str/includes? (draw [:heading {:source :none} "Nobody"]) "<h2>Nobody</h2>") "an empty source adds nothing"))
+    (testing "text: a paragraph per value"
+      (is (str/includes? (draw [:text {:source :names}]) "<p>Ada</p><p>Grace</p>"))
+      (is (= ["Ada" "Grace"] (get (pane [:text {:source :names}]) "text")))
+      (is (= ["plain"] (get (pane [:text "plain"]) "text")) "written alone, as it was"))
+    (testing "Markdown: the source's values drawn, after any text written"
+      (is (str/includes? (draw [:markdown {:source :names}]) "<p>Ada</p>\n<p>Grace</p>"))
+      (is (str/includes? (draw [:markdown {:text "# Hi" :source :names}]) "Grace"))
+      (is (some? (get (pane [:markdown {:source :names}]) "doc")) "a port is given the document")
+      (is (str/includes? (draw [:markdown {:text "only *this*"}]) "<p>only <em>this</em></p>")))))
+
+(deftest a-label-is-a-short-text-written-or-read
+  (adapt!)
+  (let [doc  (fn [layout] {:ui/title "t"
+                           :ui/sources {:people {:query '[:find ?p :where [?p :person/name]]}}
+                           :ui/layout layout})
+        snap {:db db :schema {}}]
+    (is (str/includes? (:html (ui/render snap (doc [:label "Who"]) {})) "<span class=\"ui-label\">Who</span>"))
+    (is (str/includes? (:html (ui/render snap (doc [:label {:source :people} "Who:"]) {}))
+                       "<span class=\"ui-label\">Who: Ada Grace</span>"))
+    (is (= {"tag" "label" "kind" "text" "text" ["Who:" "Ada" "Grace"]}
+           (select-keys (get (ui/panes snap (doc [:label {:source :people} "Who:"]) {}) "root") ["tag" "kind" "text"])))))

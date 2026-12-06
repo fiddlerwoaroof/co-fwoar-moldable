@@ -1760,18 +1760,55 @@
              (str "<section class=\"ui-section\"><h2>" (esc title) "</h2>" (apply str (map draw children)) "</section>"))
    :pane (fn [_ {:keys [title]} _] {"title" (str title)})})
 
+(defn source-strings
+  "What a text component reads from a source: the values in its first column, in
+  order and each once — an entity the query binds (an entity id) as its title, any
+  other value as itself: a string is its own text even where it names an entity (a
+  ref asked for is the ref). None while the source waits, and none where its query
+  cannot run."
+  [source]
+  (when (and source (not (:waiting source)))
+    (try (let [titles (into {} (for [{:keys [eid ref title]} (entities source) :when eid]
+                                 [eid (or title ref)]))]
+           ;; the first column as the query gave it: an entity bound as its id
+           (vec (distinct (for [v (first-values source)]
+                            (str (if (integer? v) (get titles v v) v))))))
+         (catch #?(:clj Exception :cljs :default) _ nil))))
+
+(defn- strings-with
+  "A text component's strings: those written in the layout, then its source's."
+  [strings source]
+  (into (mapv str strings) (source-strings source)))
+
+(def ^:private text-source
+  {:type :source :doc "a source whose first column gives the text, after any written: an entity the query binds as its title, a value (a ref asked for) as itself"})
+
 (register! :heading
-  {:kind :text :doc "a heading"
-   :props {:level {:type :number :doc "2 (default), 3 or 4"}}
-   :render (fn [_ {:keys [level]} strings]
+  {:kind :text :doc "a heading: its text written, or read from a source"
+   :props {:level  {:type :number :doc "2 (default), 3 or 4"}
+           :source text-source}
+   :render (fn [_ {:keys [level source]} strings]
              (let [h (str "h" (min 4 (max 2 (long (or level 2)))))]
-               (str "<" h ">" (esc (str/join " " strings)) "</" h ">")))
-   :pane (fn [_ {:keys [level]} _] {"level" (min 4 (max 2 (long (or level 2))))})})
+               (str "<" h ">" (esc (str/join " " (strings-with strings source))) "</" h ">")))
+   :pane (fn [_ {:keys [level source]} strings]
+           (cond-> {"level" (min 4 (max 2 (long (or level 2))))}
+             source (assoc "text" (strings-with strings source))))})
 
 (register! :text
-  {:kind :text :doc "a paragraph of plain text per string" :props {}
-   :render (fn [_ _ strings] (apply str (map #(str "<p>" (esc %) "</p>") strings)))
-   :pane (fn [_ _ _] {})})
+  {:kind :text :doc "a paragraph of plain text per string: written, or one per value of a source"
+   :props {:source text-source}
+   :render (fn [_ {:keys [source]} strings]
+             (apply str (map #(str "<p>" (esc %) "</p>") (strings-with strings source))))
+   :pane (fn [_ {:keys [source]} strings]
+           (cond-> {} source (assoc "text" (strings-with strings source))))})
+
+(register! :label
+  {:kind :text :doc "a short text, set small beside what it names: written, or read from a source"
+   :props {:source text-source}
+   :render (fn [_ {:keys [source]} strings]
+             (str "<span class=\"ui-label\">" (esc (str/join " " (strings-with strings source))) "</span>"))
+   :pane (fn [_ {:keys [source]} strings]
+           (cond-> {} source (assoc "text" (strings-with strings source))))})
 
 (defn behaviour-mark
   "What an invisible component draws: an element no reader sees, naming the
@@ -1830,10 +1867,17 @@
                                {:live (when as (live-name as :reading))
                                 :ids  (str/join " " (keep #(nth % at nil) rows))})))})
 
+(defn- markdown-text
+  "The Markdown a :markdown block draws where it is given no object: its :text, then
+  each value its source reads, as blocks of their own."
+  [text source]
+  (str/join "\n\n" (cond->> (source-strings source) (some? text) (cons (str text)))))
+
 (register! :markdown
-  {:kind :control :doc "Markdown, drawn: the text an object's ref names (a page), or a piece of text given as it is"
+  {:kind :control :doc "Markdown, drawn: the text an object's ref names (a page), or a piece of text given as it is or read from a source"
    :props {:object {:type :object :doc "the object whose text it is: a ref, or [:state slot] for the one a slot holds"}
            :text   {:type :string :doc "a piece of Markdown to draw as it is (where there is no :object)"}
+           :source {:type :source :doc "a source whose first column is Markdown to draw, each value a block of its own, after any :text (where there is no :object)"}
            :plain  {:type :value :doc "true for the drawing alone, with no element of the component's own around it: for a region that is itself the page's article"}}
    :needs #{:page :markdown :markdown-doc}
    ;; a Markdown block is a data source: what it says of itself, as rows
@@ -1850,10 +1894,10 @@
                :rows (fn [{:keys [page]} {:keys [object]} _]
                        (for [{:keys [id kind text]} (:mark-texts (when object (page object)))]
                          [id (or kind "annotation") text]))}}
-   :render (fn [{:keys [page markdown]} {:keys [object text plain]} _]
+   :render (fn [{:keys [page markdown]} {:keys [object text plain source]} _]
              (cond
-               (and (nil? object) (some? text))
-               (let [html (markdown text)] (if plain html (str "<div class=\"ui-markdown\">" html "</div>")))
+               (and (nil? object) (or (some? text) source))
+               (let [html (markdown (markdown-text text source))] (if plain html (str "<div class=\"ui-markdown\">" html "</div>")))
                (nil? object) "<p class=\"g-empty\">no page chosen</p>"
                :else (if-let [{:keys [html]} (page object)]
                        (if plain
@@ -1863,9 +1907,9 @@
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))
    ;; a native port draws the document itself, from its tree as data; what is not a
    ;; Markdown document (a piece of text, a plain file) is its drawing, an island
-   :pane (fn [{:keys [page markdown-doc]} {:keys [object text]} _]
+   :pane (fn [{:keys [page markdown-doc]} {:keys [object text source]} _]
            (cond
-             (and (nil? object) (some? text)) {"doc" (markdown-doc text)}
+             (and (nil? object) (or (some? text) source)) {"doc" (markdown-doc (markdown-text text source))}
              (nil? object)                    {"empty" "no page chosen"}
              :else (let [{:keys [doc html]} (page object)]
                      (cond doc  {"object" object "doc" doc}
