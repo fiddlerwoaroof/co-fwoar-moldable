@@ -42,6 +42,11 @@
   (str/join "\n" (for [[n {:keys [args doc]}] (sort-by key ui/edit-commands)]
                    (str "- " n " " (str/join ", " (map #(str "<" % ">") args)) " — " doc))))
 
+(defn- effects-text []
+  (str/join "\n"
+            (for [[eff {:keys [doc arity]}] (sort-by (comp str key) (ui/effect-specs))]
+              (str "- [" eff (apply str (for [i (range (or arity 0))] (str " arg" (inc i)))) "] — " doc))))
+
 (defn schema-text
   "The graph's attributes — each an entity of the graph, with what it is for —
   and how many objects there are of each kind: what a query may be written
@@ -78,6 +83,7 @@
      (remove nil?
              [(str "## Components\n" (components-text (ui/vocabulary library)))
               (str "## Designer commands\n" (commands-text))
+              (str "## Command effects (for :do in :ui/commands)\n" (effects-text))
               (str "## Graph schema (attributes a query may use)\n" ((or describe schema-text) snapshot))
               (str "## The document now\n" (pr-str doc))
               (when-let [o (ui/outline doc library)]

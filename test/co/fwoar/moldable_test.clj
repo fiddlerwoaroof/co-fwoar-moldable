@@ -10,6 +10,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]
+            [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.ui :as ui]
             [datascript.core :as d]))
 
@@ -595,19 +596,28 @@
 
 (deftest command-table-validates-effect-arities-toolbar-symbols-and-shortcut-uniqueness
   (is (empty? (ui/check-global-table)) "the global command table has no arity or shortcut collisions")
-  (testing "effect arity mismatches and missing :toolbar :symbol are reported"
+  (testing "effect arity mismatches, renamed :explore, and missing :toolbar :symbol are reported"
     (let [ps (ui/check {:ui/title "t"
                         :ui/state {:x nil}
                         :ui/commands {:bad-arity {:doc "Bad" :args [[:x :any]]
                                                   :do [[:moldable/explore :x :x]]}
+                                      :old-exp   {:doc "Old" :args [[:x :any]]
+                                                  :do [[:explore :x]]}
                                       :no-symbol {:doc "Bar" :args [] :toolbar "primary"
                                                   :do [[:explain]]}
                                       :dup-keys  {:doc "Dup" :args [] :keys "Shift+Cmd+H"
                                                   :do [[:explain]]}}
                         :ui/layout [:stack]})]
       (is (some #(str/includes? (:message %) "effect :moldable/explore takes 1 argument(s), got 2") ps))
+      (is (some #(str/includes? (:message %) "effect :explore was renamed to :moldable/explore") ps))
       (is (some #(str/includes? (:message %) "a :toolbar command must name an SF Symbol in :symbol") ps))
       (is (some #(str/includes? (:message %) "duplicate shortcut cmd+shift+h") ps))))
+  (testing "designer prompts list effects from effect-specs and do not name [:explore"
+    (let [msgs (prompt/messages {:db db :schema {}} {:ui/title "t" :ui/layout [:stack]} {} {:request "hi"})
+          all  (str/join "\n" (map #(get % "content") msgs))]
+      (is (str/includes? all "## Command effects (for :do in :ui/commands)"))
+      (is (str/includes? all "[:moldable/explore arg1]"))
+      (is (not (str/includes? all "[:explore ")))))
   (testing "namespaced effect keywords survive ui/table serialization"
     (is (= [["moldable/explore" "object"]]
            (get-in (ui/table {}) ["commands" "explore" "do"])))))

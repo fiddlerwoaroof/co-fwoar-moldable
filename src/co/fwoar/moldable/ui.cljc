@@ -535,6 +535,9 @@
           (when (= (count canon) (count mods))
             (str (str/join "+" canon) "+" k)))))))
 
+(def ^:private renamed-effects
+  {:explore :moldable/explore})
+
 (defn- check-command
   "Problems in one command definition `c` at `path`. `slots` is the document's
   `:ui/state` map, or nil when checking the global table."
@@ -582,7 +585,10 @@
                                         x)))
                      msg   (cond
                              (not (and (vector? e) spec))
-                             (str "unknown effect (known: " (str/join " " (sort (keys specs))) ")")
+                             (if-let [replacement (and (vector? e) (renamed-effects eff))]
+                               (str "effect " eff " was renamed to " replacement)
+                               (str "unknown effect" (when (vector? e) (str " " eff))
+                                    " (known: " (str/join " " (sort (keys specs))) ")"))
                              (and (some? arity) (not= arity given))
                              (str "effect " eff " takes " arity " argument(s), got " given)
                              (and slots slot? (not (contains? slots (second e))))
