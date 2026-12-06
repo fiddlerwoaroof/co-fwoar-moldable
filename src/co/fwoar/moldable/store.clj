@@ -211,8 +211,11 @@
   [snapshot command supplied]
   (let [{:keys [components]} (library)]
     (when-let [[tag d] (ui/accepting components command)]
-      (let [;; a value arrives marked as one ("=…"): the view is given what it says
-            plain (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+      (let [;; a value arrives tagged ({"value" text}) or marked ("=…"): the view is given what it says
+            plain (fn [v]
+                    (cond (and (map? v) (contains? v "value")) (str (get v "value"))
+                          (and (string? v) (str/starts-with? v "=")) (subs v 1)
+                          :else v))
             {:keys [title doc args]} (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (plain v)])))
             {:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]

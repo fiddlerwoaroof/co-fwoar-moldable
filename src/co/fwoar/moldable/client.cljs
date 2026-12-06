@@ -58,7 +58,9 @@
   (if (map? x) (:object x) x))
 
 (defn value-text "An effect's argument that is a value, as its text (without the mark of one)." [x]
-  (let [v (str (plain x))] (if (str/starts-with? v "=") (subs v 1) v)))
+  (if (and (map? x) (:value? x))
+    (str (:object x))
+    (let [v (str (plain x))] (if (str/starts-with? v "=") (subs v 1) v))))
 
 ;; What an application (or a plugin) adds to a drawing, and to a root's listeners.
 ;; A hook may be given a key: registering under the same key again replaces it —
@@ -523,17 +525,20 @@
   any gadget is; an object comes back as its ref."
   [name cmd supplied at]
   (let [specs  (vec (get cmd "args"))
-        bare   (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+        bare   (fn [v]
+                 (cond (and (map? v) (contains? v "value")) (str (get v "value"))
+                       (and (string? v) (str/starts-with? v "=")) (subs v 1)
+                       :else v))
         given  (into {} (for [[i [arg _]] (map-indexed vector specs)
                               :let [v (nth supplied i nil)]
-                              :when (string? v)]
+                              :when (or (string? v) (and (map? v) (contains? v "value")))]
                           [arg v]))
         title  (or (get cmd "doc") name)
         values (fn [el sources]
                  (into {} (for [[arg type] specs
                                 :let [v (sheet/live-value el (get sources arg arg))]
                                 :when (some? v)]
-                            [arg (if (= "any" type) (str "=" v) (not-empty (str/trim v)))])))]
+                            [arg (if (= "any" type) {"value" v} (not-empty (str/trim v)))])))]
     (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))))
         (.then (fn [view]
                  (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
@@ -583,7 +588,7 @@
                      (run-command! (into [name] (map-indexed (fn [i [arg type]]
                                                                (if (contains? values arg)
                                                                  (get values arg)
-                                                                 (or (nth supplied i nil) (when (= "any" type) "="))))
+                                                                 (or (nth supplied i nil) (when (= "any" type) {"value" ""}))))
                                                              specs))
                                    (assoc given ::accepted true) at)))
             (.catch (fn [_] nil))) ; the sheet was cancelled
@@ -595,9 +600,13 @@
                         (if (nil? v)
                           (js-await [p (accept! type (str (or (get cmd "doc") name) ": " arg))]
                             (gather (inc i) (assoc args arg p)))
-                          (gather (inc i) (assoc args arg (if (and (string? v) (contains? given v))
-                                                            (get given v)
-                                                            {:object v :eid nil})))))))
+                          (gather (inc i)
+                                  (assoc args arg
+                                         (cond
+                                           (and (string? v) (contains? given v)) (get given v)
+                                           (and (map? v) (contains? v "value"))  {:object (str (get v "value")) :value? true :eid nil}
+                                           (and (string? v) (str/starts-with? v "=")) {:object (subs v 1) :value? true :eid nil}
+                                           :else {:object v :eid nil})))))))
            effects (fn effects [todo args changed?]
                      (if (empty? todo)
                        (js/Promise.resolve changed?)
@@ -956,7 +965,7 @@
                                 (when-not (:accepting @rt)
                                   (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
                                     (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
-                                                        (str "=" (when area (.-value area))))
+                                                        {"value" (str (when area (.-value area)))})
                                                   {} send)))
                                 true)))
                      nil
@@ -971,7 +980,7 @@
                                                           [(dom/data el "field")
                                                            (if (= "checkbox" (.-type el)) (.-checked el) (.-value el))]))]
                                     (run-command! (conj (js->clj (js/JSON.parse (dom/data send "form-command")))
-                                                        (str "=" (js/JSON.stringify (clj->js fields))))
+                                                        {"value" (js/JSON.stringify (clj->js fields))})
                                                   {} send)))
                                 true)))
                      nil
@@ -1016,15 +1025,15 @@
                                          {:method "POST" :body file})
                          (.then (fn [{:strs [file]}]
                                   (run-command! (conj (js->clj (js/JSON.parse (dom/data picker "file-command")))
-                                                      (str "=" file))
+                                                      {"value" (str file)})
                                                 {} picker)))
                          (.catch (fn [e] (pointer-doc! (str "not kept: " (.-message e))))))))
                  (when-let [control (dom/closest (.-target ev) "[data-value-command]")]
                    (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
-                                       ;; text typed into a field is a plain value, marked as one
+                                       ;; text typed into a field is a plain value, tagged as one
                                        ;; (a menu's options carry their own marks)
                                        (let [v (.-value control)]
-                                         (if (and (dom/data control "value-plain") (not (str/blank? v))) (str "=" v) v)))
+                                         (if (and (dom/data control "value-plain") (not (str/blank? v))) {"value" v} v)))
                                  {} control))))
       (dom/on! root "contextmenu"
                (fn [ev]

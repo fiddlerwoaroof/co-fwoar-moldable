@@ -1076,6 +1076,22 @@
                 :when (and (state-ref? (:query src)) (not (contains? slots (second (:query src)))))]
             {:path [:ui/sources k :query] :message (str "no slot " (second (:query src)) " in :ui/state")}))))))))
 
+(defn load-library
+  "Read composite component sources ({tag-name EDN-text}, or JSON text / a JS
+  object in ClojureScript) -> {tag definition}, leaving out any that fail to
+  parse or check (as the server's store does)."
+  [sources]
+  (let [entries #?(:cljs (if (map? sources)
+                           sources
+                           (js->clj (if (string? sources) (js/JSON.parse sources) (or sources #js {}))))
+                   :clj  sources)]
+    (into {}
+          (for [[n text] entries
+                :let [tag (keyword n)
+                      d   (try (parse text) (catch #?(:clj Exception :cljs :default) _ nil))]
+                :when (and d (empty? (check-composite [:ui/components tag] tag d)))]
+            [tag d]))))
+
 ;; -------------------------------------------------------------------- drawing
 
 (def esc "HTML-escape text." views/esc)
@@ -2567,11 +2583,14 @@
   draws where the browser draws `accept-view`'s HTML) -> the tree (`panes`) with
   \"title\" and \"args\" ({argument live-name}: where each argument the view supplies
   is read once the sheet is accepted), or nil when no view accepts it. `supplied`
-  is {argument value} as the command has them; a value arrives marked as one
-  (\"=…\") and the view is given what it says. `opts` are `panes`' (:state)."
+  is {argument value} as the command has them (tagged `{\"value\" text}`, or a
+  marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state)."
   [snapshot library command supplied opts]
   (when-let [[tag d] (accepting library command)]
-    (let [bare (fn [v] (if (and (string? v) (str/starts-with? v "=")) (subs v 1) v))
+    (let [bare (fn [v]
+                 (cond (and (map? v) (contains? v "value")) (str (get v "value"))
+                       (and (string? v) (str/starts-with? v "=")) (subs v 1)
+                       :else v))
           {:keys [title doc args]} (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (bare v)])))]
       (assoc (panes snapshot doc (assoc opts :library library))
              "title" title

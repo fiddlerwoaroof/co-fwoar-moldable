@@ -710,3 +710,17 @@
      :tx (vec (for [[eid] (when ident (d/q '[:find ?e :in $ ?a :where [?e ?a]] db ident))
                     :let [types (distinct (mapcat closure (cons (primary-type db eid) (get computed eid))))]]
                 {:db/id eid :entity/isa (vec types)}))})))
+
+(defn load-snapshot
+  "Read a serialized graph snapshot ({db, built, stats, schema}, or JSON text / a
+  JS object in ClojureScript) -> {:db :built :stats :schema}."
+  [snap]
+  #?(:cljs (let [^js s (if (string? snap) (js/JSON.parse snap) snap)]
+             {:db     (d/from-serializable (.-db s))
+              :built  (.-built s)
+              :stats  (or (js->clj (.-stats s)) {})
+              :schema (js->clj (or (.-schema s) #js {}))})
+     :clj  {:db     (d/from-serializable (or (:db snap) (get snap "db")))
+            :built  (or (:built snap) (get snap "built"))
+            :stats  (or (:stats snap) (get snap "stats") {})
+            :schema (or (:schema snap) (get snap "schema") {})}))
