@@ -152,6 +152,18 @@
   (when-let [text (source name)]
     (try (ui/parse text) (catch Exception e e))))
 
+(defn stylesheet
+  "The stylesheet the UI documents and composite components need (each width a
+  :measure in them gives: co.fwoar.moldable.ui/stylesheet) -> CSS text. Served
+  beside the program's own; made again from the files each time it is asked for,
+  so a document saved in the designer is drawn by it at once."
+  []
+  (ui/stylesheet (concat (for [n (names) :let [d (read-doc n)] :when (map? d)] d)
+                         (for [[_ text] (component-texts)
+                               :let [d (try (ui/parse text) (catch Exception _ nil))]
+                               :when (map? d)]
+                           d))))
+
 (defn page
   "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
   \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table

@@ -459,7 +459,9 @@
     (str "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
          "<title>" (esc (.getName (.getCanonicalFile root))) "</title>"
-         "<link rel=\"stylesheet\" href=\"/moldable.css\"></head>\n"
+         "<link rel=\"stylesheet\" href=\"/moldable.css\">"
+         ;; what the documents say of their own layout (each :measure's width)
+         "<link rel=\"stylesheet\" href=\"/measures.css\"></head>\n"
          "<body class=\"moldable-app\"><div id=\"shell\">" html "</div>\n"
          "<script type=\"application/json\" id=\"shell-ui\">"
          (str/replace (json/write-str {"table" table}) "</" "<\\/")
@@ -611,6 +613,9 @@
           (cond
             (= uri "/moldable.js")  (asset "moldable.js" "text/javascript; charset=utf-8")
             (= uri "/moldable.css") (asset "moldable.css" "text/css; charset=utf-8")
+            (= uri "/measures.css") {:status 200
+                                     :headers {"Content-Type" "text/css; charset=utf-8" "Cache-Control" "no-cache"}
+                                     :body (store/stylesheet)}
             ;; whoever can reach the application designs it — and may ask a model, where
             ;; there is one to choose (a provider the environment activated)
             (= uri "/api/session")  (respond-json 200 (session-info access request))

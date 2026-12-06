@@ -101,8 +101,9 @@
   :object (an entity: a node's ref, or `[:state slot]` for the one a slot holds —
   bound as the entity where a composite's sources take it as an input), :type (a
   presentation type: a keyword), :types (one per column: a vector of keywords
-  and nils), :value (anything)."
-  #{:string :number :numbers :source :slot :command :object :type :types :value})
+  and nils), :length (a CSS length: a number and one of the units of
+  `length-units`, \"56rem\"), :value (anything)."
+  #{:string :number :numbers :source :slot :command :object :type :types :length :value})
 
 (def component-kinds
   "The kinds of code component: :island marks an intentional HTML-only component
@@ -793,6 +794,55 @@
             (contains? doc :ui/layout) (assoc :ui/layout layout))
      :problems @problems}))
 
+;; ------------------------------------------------------------------- lengths
+;; A width a document gives its structure (:measure) is a length: what it says is
+;; drawn by a stylesheet made from the documents (`stylesheet`), a rule per length,
+;; never by a style on an element or by a script.
+
+(def length-units "The units a :length prop may be in." #{"rem" "em" "ch" "px" "%"})
+
+(defn length-parts
+  "A length's [number-text unit], or nil when `v` is not one: a positive decimal
+  number (digits, at most one point) and a unit of `length-units`."
+  [v]
+  (when (string? v)
+    ;; (a set of characters: a character is a string in JavaScript, so no arithmetic on it)
+    (let [n    (count (take-while (set "0123456789.") v))
+          num  (subs v 0 n)
+          unit (subs v n)
+          pts  (count (filter #{\.} num))]
+      (when (and (pos? n) (<= pts 1) (not= "." num)
+                 (some #(not= \0 %) (remove #{\.} num))
+                 (length-units unit))
+        [num unit]))))
+
+(defn measure-class
+  "The class that gives a :measure of length `v` its width (\"56rem\" ->
+  \"ui-measure-56rem\", \"62.5%\" -> \"ui-measure-62_5pc\"), or nil for no length."
+  [v]
+  (when-let [[num unit] (length-parts v)]
+    (str "ui-measure-" (str/replace num "." "_") (if (= "%" unit) "pc" unit))))
+
+(defn- layout-measures
+  "The lengths the :measure nodes of a layout give, in a set."
+  [node]
+  (if (and (vector? node) (keyword? (first node)))
+    (let [[tag props children] (node-parts node)]
+      (into (if (and (= :measure tag) (length-parts (:width props))) #{(:width props)} #{})
+            (mapcat layout-measures children)))
+    #{}))
+
+(defn stylesheet
+  "The stylesheet the given documents and composite components need -> CSS text:
+  a rule for each length a :measure in them gives, sorted, so it reads the same
+  however the documents came."
+  [docs]
+  (let [lengths (into #{} (mapcat #(when (map? %) (concat (layout-measures (:ui/layout %)) (layout-measures (:layout %))))) docs)]
+    (apply str
+           "/* made from the UI documents: each width a :measure gives (co.fwoar.moldable.ui/stylesheet) */\n"
+           (for [w (sort-by measure-class lengths)]
+             (str "." (measure-class w) " { max-width: " w "; }\n")))))
+
 ;; ------------------------------------------------------------------- checking
 
 (defn- prop-problem [type v]
@@ -807,6 +857,8 @@
     :type    (when-not (keyword? v) "must be a presentation type (a keyword)")
     :types   (when-not (and (vector? v) (every? #(or (nil? %) (keyword? %)) v))
                "must be a vector of presentation types (keywords), nil for a column with none")
+    :length  (when-not (length-parts v)
+               (str "must be a length: a number and a unit, one of " (str/join " " (sort length-units)) " (\"56rem\")"))
     nil))
 
 (defn- named-node
@@ -1791,6 +1843,20 @@
    :render (fn [{:keys [draw]} {:keys [fill]} children]
              (str "<div class=\"ui-stack" (when fill " ui-fill") "\">" (apply str (map draw children)) "</div>"))
    :pane (fn [_ {:keys [fill]} _] (cond-> {} fill (assoc "fill" true)))})
+
+(register! :measure
+  {:kind :container
+   :doc "its children no wider than a width the document gives (a page's measure: the lines of its text); narrower where its box is. What is in it fills it"
+   :props {:width {:type :length :required true :doc "the widest it is: a length, \"56rem\" (rem em ch px %)"}}
+   ;; the width is a class, its rule in the stylesheet made from the documents (`stylesheet`)
+   :render (fn [{:keys [draw]} {:keys [width]} children]
+             (str "<div class=\"ui-measure" (when-let [c (measure-class width)] (str " " c)) "\">"
+                  (apply str (map draw children)) "</div>"))
+   ;; a port is given the length taken apart: how much, and in what unit
+   :pane (fn [_ {:keys [width]} _]
+           (if-let [[amount unit] (length-parts width)]
+             {"width" width "amount" amount "unit" unit}
+             {}))})
 
 (register! :row
   {:kind :container :doc "children side by side where there is room (they wrap, then stack, as the box narrows)"
