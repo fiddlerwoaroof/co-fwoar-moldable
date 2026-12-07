@@ -571,6 +571,12 @@
   (when-let [eid (if (integer? x) x (g/entid db x))]
     (entity-presentation (context db schema) eid)))
 
+(defn presentation-in
+  "An entity's presentation (see `presentation`) in a `context` already made: what
+  the context has found of the entity (for its title, say) is not found again."
+  [ctx eid]
+  (entity-presentation ctx eid))
+
 (defn data-cells
   "A query's result as data for a port -> {:columns [name ...] :rows [[cell ...] ...]},
   in the order `cells` draws it. A cell is an entity's presentation (see
