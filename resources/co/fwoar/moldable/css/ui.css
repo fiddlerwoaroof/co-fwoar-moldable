@@ -332,23 +332,79 @@ body.is-ui #margin-notes {
 }
 
 /* ---------------- the designer (viewer/ui-design.js) ---------------- */
+/* The designer wraps the whole page: it takes the window, a bar on top and the UI
+   being designed under it at the width it will be read at; its two sides — the
+   outline and the components, and what is selected — fold away. */
+html:has(> body .ud) {
+  overflow: hidden;
+}
 .ud {
-  font-size: 0.9rem;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--paper, #f4eee0);
+  font-size: 0.85rem;
+  container: ud / inline-size;
+  /* it is the window's, whatever the place it was put in does to what arrives there */
+  animation: none !important;
+  transform: none !important;
+  opacity: 1 !important;
 }
 .ud-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem 0;
+  gap: 0.35rem 0.6rem;
+  padding: 0.35rem 0.8rem;
   border-bottom: 1px solid var(--rule);
-  margin-bottom: 0.8rem;
+  background: var(--paper-card, #faf6ec);
 }
 .ud-name {
   font-family: var(--display);
-  font-size: 1.2rem;
+  font-size: 1.05rem;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ud-spacer {
   flex: 1;
+}
+.ud-group {
+  display: inline-flex;
+}
+.ud .ud-group button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+.ud .ud-group button:first-child {
+  border-radius: 3px 0 0 3px;
+  margin-left: 0;
+}
+.ud .ud-group button:last-child {
+  border-radius: 0 3px 3px 0;
+}
+.ud .ud-sides button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brass) 22%, var(--paper-card, #faf6ec));
+  border-color: var(--brass);
+  position: relative;
+}
+.ud-try {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+#ud-status {
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+#ud-close {
+  font-size: 0.82rem;
 }
 .ud-bad {
   color: var(--oxblood);
@@ -379,17 +435,48 @@ body.is-ui #margin-notes {
   color: var(--oxblood);
 }
 .ud-body {
-  display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 21rem;
-  gap: 1.2rem;
-  align-items: start;
+  display: flex;
+  min-height: 0;
+  position: relative;
 }
 .ud-left,
 .ud-right {
-  position: sticky;
-  top: 1rem;
-  max-height: calc(100vh - 2rem);
+  flex: 0 0 auto;
+  box-sizing: border-box;
   overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0.2rem 0.7rem 1rem;
+  background: var(--paper-card, #faf6ec);
+}
+.ud-left {
+  width: 13rem;
+  border-right: 1px solid var(--rule);
+}
+.ud-right {
+  width: 19rem;
+  border-left: 1px solid var(--rule);
+}
+.ud.ud-no-left .ud-left,
+.ud.ud-no-right .ud-right {
+  display: none;
+}
+/* where the window is narrow the sides lie over the canvas, not beside it */
+@container ud (max-width: 52rem) {
+  .ud-left,
+  .ud-right {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 3;
+    max-width: 86%;
+    box-shadow: 0 0 22px rgba(40, 30, 10, 0.22);
+  }
+  .ud-left {
+    left: 0;
+  }
+  .ud-right {
+    right: 0;
+  }
 }
 .ud-left h3,
 .ud-right h4 {
@@ -441,10 +528,11 @@ body.is-ui #margin-notes {
   font-size: 0.72rem !important;
 }
 .ud-canvas {
-  min-height: 60vh;
-  padding: 1rem;
-  background: var(--paper-card);
-  border: 1px solid var(--rule-soft);
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1rem 1.2rem 3rem;
 }
 /* Designing: nothing inside a node takes the pointer — not a link, a column
    header, a menu, a graph, a query's disclosure triangle — so every click and
@@ -693,15 +781,20 @@ body.is-ui #margin-notes {
 /* asking a model for a change, and its proposal */
 .ud-ask {
   display: flex;
-  gap: 0.5rem;
-  margin-bottom: 0.8rem;
+  flex: 1 1 24rem;
+  min-width: 0;
+  gap: 0.3rem;
 }
 .ud-ask input {
-  flex: 1;
-  padding: 0.35rem 0.6rem;
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+}
+.ud-ask select {
+  max-width: 11rem;
 }
 .ud-proposal {
-  margin-bottom: 0.8rem;
+  margin: 0.5rem 0.8rem 0;
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--brass);
   border-left-width: 4px;
@@ -797,17 +890,77 @@ body.is-ui #margin-notes {
    palette and panes come back with "show the designer" */
 .ud.ud-prompt-first .ud-left,
 .ud.ud-prompt-first .ud-right,
-.ud.ud-prompt-first #ud-undo,
-.ud.ud-prompt-first #ud-redo,
+.ud.ud-prompt-first .ud-group,
 .ud.ud-prompt-first .ud-try {
   display: none;
 }
-.ud.ud-prompt-first .ud-body {
-  display: block;
+.ud.ud-prompt-first .ud-ask {
+  flex-basis: 100%;
+  order: 9;
 }
 .ud.ud-prompt-first .ud-ask input {
   font-size: 1.05rem;
-  padding-block: 0.7rem;
+  padding-block: 0.6rem;
+}
+/* compact: the outline's rows and the palette's chips are small, the tabs fit their side */
+.ud .ud-tree li {
+  margin: 0;
+  padding: 0;
+}
+.ud .ud-row {
+  line-height: 1.5;
+}
+.ud .ud-row code {
+  font-size: 0.72rem;
+  padding: 0 0.25rem;
+}
+.ud-kinds {
+  margin: 0.15rem 0 0.35rem;
+}
+.ud-kinds > summary {
+  cursor: pointer;
+  margin: 0 0 0.25rem;
+}
+.ud-kinds > summary span {
+  opacity: 0.6;
+}
+.ud .ud-comp {
+  margin: 0 0.2rem 0.2rem 0;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.68rem !important;
+  line-height: 1.5;
+  cursor: grab;
+}
+.ud .ud-comp:hover {
+  border-color: var(--brass);
+}
+.ud .ud-tabs {
+  flex-wrap: wrap;
+}
+.ud .ud-tabs button {
+  padding: 0.3rem 0.45rem;
+  font-size: 0.78rem;
+}
+.ud-common {
+  margin-top: 0.8rem;
+  border-top: 1px solid var(--rule-soft);
+  padding-top: 0.3rem;
+}
+.ud-common > summary {
+  cursor: pointer;
+  color: var(--ink-faint);
+  font-size: 0.75rem;
+}
+#ud-outline {
+  max-height: 38%;
+  overflow: auto;
+}
+@media (pointer: coarse) {
+  .ud button,
+  .ud-row,
+  .ud .ud-tabs button {
+    min-height: 2.5rem;
+  }
 }
 .ud:not(.ud-prompt-first) #ud-full {
   display: none;

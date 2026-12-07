@@ -83,6 +83,30 @@
 
 ;; --------------------------------------------------------------------- drawing
 
+(defn- side-key [side] (str "moldable.designer." side))
+
+(defn- side!
+  "Show or fold away a side of the designer (\"left\": the outline and the
+  components; \"right\": the selected component, the sources, the state) —
+  `shown?` nil turns it over. It is remembered, here, for the next time."
+  [side shown?]
+  (when-let [el (dom/mount ".ud")]
+    (let [off    (str "ud-no-" side)
+          shown? (if (nil? shown?) (dom/matches? el (str "." off)) shown?)]
+      (dom/class! el off (not shown?))
+      (some-> ($ (str "[data-side=\"" side "\"]")) (.setAttribute "aria-pressed" (str (boolean shown?))))
+      (try (.setItem js/localStorage (side-key side) (if shown? "1" "0")) (catch :default _ nil)))))
+
+(defn- side-shown?
+  "Whether a side starts shown: as it was left, else where the window has room
+  for it beside the canvas."
+  [side]
+  (let [kept (try (.getItem js/localStorage (side-key side)) (catch :default _ nil))]
+    (case kept
+      "1" true
+      "0" false
+      (>= (.-innerWidth js/window) 1000))))
+
 (defn- draw-outline! []
   (let [selected (:selected @ud)
         row (fn row [n]
@@ -98,17 +122,29 @@
                  (str "<ul class=\"ud-tree\">" (row o) "</ul>")
                  "<p class=\"g-empty\">no layout</p>"))))
 
-(defn- draw-palette! []
-  (dom/html!
-   ($ "#ud-palette")
-   (str/join
-    (for [kind ["container" "view" "text" "control" "island" "behaviour" "composite"]
-          :let [cs (filter #(and (= (str ":" kind) (get % "kind")) (not (get % "presents"))) (:vocab @ud))]
-          :when (seq cs)]
-      (str "<div class=\"ud-kind mono\">" kind "</div>"
-           (str/join (for [{:strs [tag doc]} cs]
-                       (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"" (esc (bare tag)) "\" title=\"" (esc (or doc "")) "\">"
-                            (esc (bare tag)) "</button>"))))))))
+(def ^:private kinds-open
+  "The kinds of component the palette shows opened: what a document is mostly made of."
+  #{"container" "view" "text" "control"})
+
+(defn- draw-palette!
+  "The components there are, by kind, each kind folding. Drawn once: what there is
+  does not change while designing, and a kind opened stays open. A view of a type
+  is not listed: it is what an :object-view shows (its :view)."
+  []
+  (when-let [el ($ "#ud-palette")]
+    (when-not (.-firstElementChild el)
+      (dom/html!
+       el
+       (str/join
+        (for [kind ["container" "view" "text" "control" "island" "behaviour" "composite"]
+              :let [cs (filter #(and (= (str ":" kind) (get % "kind")) (not (get % "presents"))) (:vocab @ud))]
+              :when (seq cs)]
+          (str "<details class=\"ud-kinds\"" (when (kinds-open kind) " open") ">"
+               "<summary class=\"ud-kind mono\">" kind " <span>" (count cs) "</span></summary>"
+               (str/join (for [{:strs [tag doc]} cs]
+                           (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"" (esc (bare tag)) "\" title=\"" (esc (or doc "")) "\">"
+                                (esc (bare tag)) "</button>")))
+               "</details>")))))))
 
 (defn- field
   "One published prop as a form field: a menu of the sources or slots there are,
@@ -132,6 +168,14 @@
            (and kind (some #(= kind (get % "edits")) (:vocab @ud)))
            (str "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\" data-value=\"" (esc (or value "")) "\">"
                 "<span class=\"ud-doc\">…</span></div>")
+           ;; a view of an object's type, by its component's name: the views there are
+           (= kind "view")
+           (str "<select id=\"" id "\" data-prop=\"" n "\"><option value=\"\">— the first of its type's —</option>"
+                (str/join (for [{:strs [tag presents]} (:vocab @ud) :when presents
+                                :let [x (bare tag)]]
+                            (str "<option value=\"" (esc x) "\"" (when (= x (bare value)) " selected") ">"
+                                 (esc x) " · " (esc (bare presents)) "</option>")))
+                "</select>")
            :else
            (case type
            ":source" (menu sources)
@@ -281,8 +325,16 @@
                 (when (= kind "text")
                   (str "<label for=\"ud-text\">text <span class=\"ud-doc\">one string per line</span></label>"
                        "<textarea id=\"ud-text\" rows=\"4\">" (esc (str/join "\n" text)) "</textarea>"))
-                (str/join (for [p (get spec "props")]
+                (str/join (for [p (remove #(get % "common") (get spec "props"))]
                             (field p (get props (bare (get p "name"))) source-names slot-names)))
+                ;; what every component takes: out of the way until wanted, open where set
+                (let [common (filter #(get % "common") (get spec "props"))]
+                  (when (seq common)
+                    (str "<details class=\"ud-common\"" (when (some #(get props (bare (get % "name"))) common) " open") ">"
+                         "<summary>id and class</summary>"
+                         (str/join (for [p common]
+                                     (field p (get props (bare (get p "name"))) source-names slot-names)))
+                         "</details>")))
                 "<div class=\"ud-actions\">"
                 "<button data-move=\"-1\"" (when root? " disabled") " title=\"Move earlier\">↑</button>"
                 "<button data-move=\"1\"" (when root? " disabled") " title=\"Move later\">↓</button>"
@@ -581,6 +633,10 @@
       (do (swap! ud assoc :prompt-first? false)
           (dom/class! (dom/mount ".ud") "ud-prompt-first" false))
 
+      ;; a side of the designer folded away, or brought back: the canvas has the room
+      (on "[data-side]")
+      (side! (dom/data (on "[data-side]") "side") nil)
+
       (on "[data-slot-add]") (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]])
       (on "[data-slot-remove]") (apply! [["remove-slot" (dom/data (on "[data-slot-remove]") "slot-remove")]])
       (on "[data-edn-apply]") (apply! [["replace" (.-value ($ "#ud-edn"))]])
@@ -762,26 +818,36 @@
                        ;; and the result, the rest a click away
                        :prompt-first? (= "prompt" (get (dom/search-params) "first"))})
            (dom/set-content!
-            (str "<div class=\"ud" (when (:prompt-first? @ud) " ud-prompt-first") "\"><div class=\"ud-bar\">"
+            (str "<div class=\"ud" (when (:prompt-first? @ud) " ud-prompt-first")
+                 (when-not (side-shown? "left") " ud-no-left") (when-not (side-shown? "right") " ud-no-right") "\">"
+                 ;; one bar: what is designed, the working copy, a request to a model, the sides, saving
+                 "<div class=\"ud-bar\">"
                  "<strong class=\"ud-name\">" (esc (if-let [tag (view-tag name)] (str "view · " tag) name)) "</strong>"
-                 "<button id=\"ud-undo\" title=\"Undo\">↶</button><button id=\"ud-redo\" title=\"Redo\">↷</button>"
-                 "<label class=\"ud-try\"><input type=\"checkbox\" id=\"ud-trying\" /> try it</label>"
-                 "<span id=\"ud-status\" class=\"mono\"></span><span class=\"ud-spacer\"></span>"
-                 "<button id=\"ud-full\" title=\"Outline, palette, sources, state\">show the designer</button>"
-                 "<button id=\"ud-save\" class=\"ud-primary\">Save</button>"
-                 "<a class=\"wl\" id=\"ud-close\" href=\"" (esc (dom/ui-href name))
-                 ;; a view is closed onto the object it was being designed on
-                 (let [object (get (dom/search-params) "object")]
-                   (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))
-                 "\">close</a></div>"
+                 "<span class=\"ud-group\">"
+                 "<button id=\"ud-undo\" title=\"Undo\" aria-label=\"Undo\">↶</button>"
+                 "<button id=\"ud-redo\" title=\"Redo\" aria-label=\"Redo\">↷</button></span>"
+                 "<label class=\"ud-try\" title=\"Use the UI as a reader would, on the working copy\">"
+                 "<input type=\"checkbox\" id=\"ud-trying\" /> try it</label>"
+                 "<span id=\"ud-status\" class=\"mono\"></span>"
                  "<form id=\"ud-ask\" class=\"ud-ask\">"
-                 "<input id=\"ud-prompt\" autocomplete=\"off\" placeholder=\"Ask for a change — “add a timeline of people by birth year”, “make this a list” (about the selected component)\" />"
+                 "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
+                 " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
                  "<select id=\"ud-model\" aria-label=\"Model\">"
                  (str/join (for [{:strs [id label available]} (get models "models")
                                  :when (not (false? available))]
                              (str "<option value=\"" (esc id) "\"" (when (= id (get models "default")) " selected") ">"
                                   (esc (or label id)) "</option>")))
                  "</select><button class=\"ud-primary\"" (when-not can-ask? " disabled title=\"this session may not ask a model (the 'ask' operation)\"") ">Ask</button></form>"
+                 "<button id=\"ud-full\" title=\"Outline, palette, sources, state\">show the designer</button>"
+                 "<span class=\"ud-group ud-sides\">"
+                 "<button data-side=\"left\" aria-pressed=\"" (side-shown? "left") "\" title=\"The outline and the components\">outline</button>"
+                 "<button data-side=\"right\" aria-pressed=\"" (side-shown? "right") "\" title=\"The selected component, the sources, the state\">properties</button></span>"
+                 "<button id=\"ud-save\" class=\"ud-primary\">Save</button>"
+                 "<a class=\"wl\" id=\"ud-close\" href=\"" (esc (dom/ui-href name))
+                 ;; a view is closed onto the object it was being designed on
+                 (let [object (get (dom/search-params) "object")]
+                   (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))
+                 "\">close</a></div>"
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
                  "<aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\"></div>"
