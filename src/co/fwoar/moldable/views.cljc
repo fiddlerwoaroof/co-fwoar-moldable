@@ -81,9 +81,10 @@
   [db schema]
   (let [lattice (delay (g/type-lattice db))]
     {:db db :schema schema
-     :info (memoize (fn [eid] (let [e (g/describe db eid)]
-                                (assoc e :pt (presentation-type db e)
-                                       :also (g/extra-types db @lattice eid)))))}))
+     :info (memoize (fn [eid] (let [e  (g/describe db eid)
+                                    pt (presentation-type db e)]
+                                (assoc e :pt pt
+                                       :also (g/extra-types db @lattice eid pt)))))}))
 
 (defn- node-columns
   "Per column: :eid if the query binds it as an entity, :ref if every (sampled)
@@ -536,13 +537,17 @@
   [{:keys [db schema]} src inputs]
   (let [{:keys [info rows]} (g/execute db src (or inputs []))
         ctx   (context db schema)
-        kinds (node-columns ctx info rows)]
+        kinds (node-columns ctx info rows)
+        ;; (not the context's info: an entity's computed types are not asked for
+        ;; here, and finding them for every row of a long result is most of its cost)
+        brief (memoize (fn [eid] (let [e (g/describe db eid)]
+                                   (assoc (select-keys e [:eid :ref :title]) :pt (presentation-type db e)))))]
     {:columns (if info (mapv :name (:columns info)) [])
      :rows    (mapv (fn [r]
                       (vec (map-indexed
                             (fn [i v]
                               (if-let [eid (when-let [kind (nth kinds i nil)] (as-eid ctx v kind))]
-                                (select-keys ((:info ctx) eid) [:eid :ref :title :pt])
+                                (brief eid)
                                 (json-value v)))
                             r)))
                     rows)}))

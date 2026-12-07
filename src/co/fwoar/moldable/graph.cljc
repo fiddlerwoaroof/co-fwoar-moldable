@@ -215,11 +215,19 @@
 
 (defn extra-types
   "The types an entity has beyond its primary type and that type's supertypes:
-  the computed ones (and theirs), most specific first."
-  [db lattice eid]
-  (let [primary (primary-type db eid)
-        plain   (set (cons primary (supertypes lattice primary)))]
-    (vec (remove plain (types-of db lattice eid)))))
+  the computed ones (and theirs), most specific first (as `types-of` orders
+  them). `primary` is its primary type, where the caller has already found it."
+  ([db lattice eid] (extra-types db lattice eid (primary-type db eid)))
+  ([db lattice eid primary]
+   ;; (an entity the snapshot derived nothing for has only its primary type's own)
+   (let [isa (:entity/isa (d/entity db eid))]
+     (if (empty? isa)
+       []
+       (let [plain (set (cons primary (supertypes lattice primary)))
+             extra (remove plain (distinct (seq isa)))]
+         (if (empty? extra)
+           []
+           (vec (sort-by (fn [t] [(- (get (:depth lattice) t 0)) (if (= t primary) 0 1) t]) extra))))))))
 
 ;; --------------------------------------------------------------------- queries
 
