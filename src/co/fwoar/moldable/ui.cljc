@@ -105,6 +105,21 @@
   `length-units`, \"56rem\"), :value (anything)."
   #{:string :number :numbers :source :slot :command :object :type :types :length :value})
 
+(def common-props
+  "The props every component takes, code and composite alike, beside its own:
+  what a stylesheet, a script or an address finds it by. They go on the
+  component's *main* element — the one that is the component (a table's <table>,
+  a view's panel), which need not be the outermost: a component says which with
+  `:main` (see `register!`) — and a pane carries them in its props for a port. A
+  composite's go to the root of what it is made of."
+  {:id    {:type :string :common true :doc "its id: one a document gives only once (what a fragment of the address, a label or a script finds it by)"}
+   :class {:type :string :common true :doc "classes added to its own: what a stylesheet finds it by"}})
+
+(defn props-of
+  "A code component's published props: its own, and the ones every component has."
+  [tag]
+  (merge common-props (:props (@registry tag))))
+
 (def component-kinds
   "The kinds of code component: :island marks an intentional HTML-only component
   that has no native pane representation."
@@ -121,7 +136,12 @@
              enhancement a script adds to what was drawn; the component only
              leaves the mark that asks for it. A designer shows it as a badge.)
     :doc     one line, for the palette
-    :props   published props: name -> {:type (see prop-types) :doc [:required true]}
+    :props   published props: name -> {:type (see prop-types) :doc [:required true]};
+             every component also takes `common-props` (:id, :class)
+    :main    optional: which element of what it draws is the component itself, where
+             that is not the first: a tag (\"table\") or a class (\".ui-panel\"). The
+             first such element takes the node's :id and :class (the first element
+             of all where there is none)
     :needs   capabilities it must be granted beyond its props (see `needs`)
     :prepare optional: (fn [ctx props children]) -> a map, the single model for
              both `panes` (emitted directly) and `:html`
@@ -166,6 +186,7 @@
                  (component-kinds kind)
                  (= (some? prepare) (some? html))
                  (ifn? (:render spec))
+                 (or (nil? (:main spec)) (string? (:main spec)))
                  (every? (comp prop-types :type val) props)
                  (every? #(contains? @capabilities %) (:needs spec))
                  (every? (fn [[rel {:keys [columns rows]}]] (and (keyword? rel) (vector? columns) (ifn? rows))) provides)))
@@ -736,6 +757,14 @@
           props (cond-> props (renames (:source props)) (update :source renames))]
       (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames) kids)))))
 
+(defn- with-common
+  "A composite's layout with its instance's common props (:id, :class) on its root."
+  [node common]
+  (if (and (seq common) (vector? node) (keyword? (first node)))
+    (let [[tag props kids] (node-parts node)]
+      (into [tag (merge props common)] kids))
+    node))
+
 (def ^:private max-depth "Composites inside composites, before it is called a cycle." 16)
 
 (defn expand
@@ -770,7 +799,7 @@
                       n      (vswap! counter inc)
                       rename (into {} (for [k (keys (:sources d))]
                                         [k (keyword (str (name tag) "." (name k) "." n))]))]
-                  (doseq [k (keys props) :when (not (contains? spec k))]
+                  (doseq [k (keys props) :when (not (or (contains? spec k) (contains? common-props k)))]
                     (problem! (conj path k) (str "unknown prop (known: " (str/join " " (sort (keys spec))) ")")))
                   (doseq [[k p] spec :when (and (:required p) (nil? (values k)))]
                     (problem! (conj path k) "required"))
@@ -783,6 +812,7 @@
                       (local-sources rename)
                       (substitute values)
                       (splice-children kids)
+                      (with-common (select-keys props (keys common-props)))
                       (walk path (inc depth) nil)
                       mark))
 
@@ -876,7 +906,8 @@
   (if-not (and (vector? node) (keyword? (first node)))
     [{:path path :message (str "a layout node is a vector starting with a component keyword, not " (pr-str node))}]
     (let [[tag props children] (node-parts node)
-          {:keys [kind] spec :props} (@registry tag)
+          {:keys [kind]} (@registry tag)
+          spec (props-of tag)
           path (conj path tag)]
       (if-not kind
         [{:path path :message (str "unknown component " tag " (known: " (str/join " " (sort (keys @registry))) ")")}]
@@ -889,6 +920,7 @@
                            (cond (empty? (:provides (@registry tag))) "this component provides no data to name it for"
                                  (not (keyword? v)) "a node's name is a keyword")
                            (nil? p) (str "unknown prop (known: " (str/join " " (sort (keys spec))) ")")
+                           (and (:common p) (not (string? v))) "must be a string"
                            :else (prop-problem (:type p) v))]
                :when msg]
            {:path (conj path k) :message msg})
@@ -1423,7 +1455,7 @@
   "A node's props as its component is handed them: a handle where one names a
   source or a slot, the entity where one names an object."
   [env tag props]
-  (let [spec (:props (@registry tag))]
+  (let [spec (props-of tag)]
     (into {}
           (for [[k v] props]
             [k (case (:type (spec k))
@@ -1473,6 +1505,84 @@
         (vswap! cache assoc k out)
         out))))
 
+(defn- open-tags
+  "The opening tags in a piece of HTML, in order -> a lazy seq of {:name :at (the
+  index after the tag's name: where its attributes begin) :end (of its `>`)}.
+  What a script or a style holds is passed over. Plain string code: it reads the
+  same on the JVM and in a browser."
+  [html]
+  (let [n       (count html)
+        code    (fn [c] #?(:clj (int c) :cljs (.charCodeAt c 0)))
+        letter? (fn [c] (let [c (code c)] (or (<= 97 c 122) (<= 65 c 90))))
+        name?   (fn [c] (let [c (code c)] (or (<= 97 c 122) (<= 65 c 90) (<= 48 c 57) (= c 45))))]
+    ((fn step [from]
+       (lazy-seq
+        (when-let [lt (str/index-of html "<" from)]
+          (if-not (and (< (inc lt) n) (letter? (.charAt html (inc lt))))
+            (step (inc lt))
+            (let [at  (loop [i (inc lt)] (if (and (< i n) (name? (.charAt html i))) (recur (inc i)) i))
+                  end (loop [i at quoted nil]
+                        (if (>= i n)
+                          n
+                          (let [c (.charAt html i)]
+                            (cond quoted                  (recur (inc i) (when-not (= c quoted) quoted))
+                                  (or (= c \") (= c \')) (recur (inc i) c)
+                                  (= c \>)                i
+                                  :else                   (recur (inc i) nil)))))
+                  tag (str/lower-case (subs html (inc lt) at))
+                  ;; nothing inside a script or a style is an element
+                  on  (if (#{"script" "style"} tag)
+                        (or (str/index-of html (str "</" tag) end) n)
+                        end)]
+              (cons {:name tag :at at :end end} (step (min n (inc on)))))))))
+     0)))
+
+(defn- attr-span
+  "Where an attribute's value is in a tag's attributes (`html` from `at` to `end`)
+  -> [start end] of what is between its quotes, or nil."
+  [html at end attr]
+  (let [open (str " " attr "=\"")]
+    (when-let [i (str/index-of html open at)]
+      (when (< i end)
+        (let [start (+ i (count open))]
+          (when-let [close (str/index-of html "\"" start)]
+            (when (<= close end) [start close])))))))
+
+(defn identified
+  "What a component drew, with the node's :id and :class on its main element:
+  the first element `main` names — a tag (\"table\") or a class (\".ui-panel\") —
+  or, where it names none or there is no such element, the first of all. The id
+  takes the place of one the element has; the classes follow its own. Nothing
+  drawn, nothing changed."
+  [html main {:keys [id class]}]
+  (let [id    (when (and (string? id) (seq id)) id)
+        class (when (and (string? class) (seq class)) class)]
+    (if-not (and (or id class) (string? html))
+      html
+      (let [tags  (open-tags html)
+            cls   (when (and main (str/starts-with? main ".")) (subs main 1))
+            is?   (fn [{:keys [name at end]}]
+                    (if cls
+                      (when-let [[a b] (attr-span html at end "class")]
+                        (some #{cls} (str/split (subs html a b) #" ")))
+                      (= name main)))
+            found (or (when main (first (filter is? tags))) (first tags))]
+        (if-not found
+          html
+          (let [{:keys [at end]} found
+                ;; the class first (it is further along, or at the same place after the id)
+                [a b]  (attr-span html at end "class")
+                html   (cond (not class) html
+                             a           (str (subs html 0 b) (when (< a b) " ") (esc class) (subs html b))
+                             :else       (let [[_ ib] (attr-span html at end "id")
+                                               ;; after an id the element begins with, else first
+                                               here   (if (and ib (str/starts-with? (subs html at) " id=\"")) (inc ib) at)]
+                                           (str (subs html 0 here) " class=\"" (esc class) "\"" (subs html here))))
+                [ia ib] (attr-span html at end "id")]
+            (cond (not id) html
+                  ia       (str (subs html 0 ia) (esc id) (subs html ib))
+                  :else    (str (subs html 0 at) " id=\"" (esc id) "\"" (subs html at)))))))))
+
 (defn- draw
   "Draw a node. `env` is the framework's own (the graph, the bound sources, the
   state, the library); the component sees none of it — only its props, with
@@ -1480,8 +1590,8 @@
   and whatever it declared it needs."
   [env node]
   (let [[tag props children] (node-parts node)
-        {:keys [render kind]} (@registry tag)
-        html   (render (context env tag) (hand env tag props) children)
+        {:keys [render kind main]} (@registry tag)
+        html   (identified (render (context env tag) (hand env tag props) children) main props)
         ;; an invisible component can still be seen, picked and moved where a UI is designed
         html   (if (and (:design? env) (= :behaviour kind))
                  (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)
@@ -1684,12 +1794,12 @@
   ([] (vocabulary nil))
   ([library]
    (let [props (fn [m] (vec (for [[k p] (sort-by key m)]
-                              (assoc (select-keys p [:type :doc :required :default :is]) :name k))))]
+                              (assoc (select-keys p [:type :doc :required :default :is :common]) :name k))))]
      (vec (concat
-           (for [[tag {:keys [kind doc] ps :props}] (sort-by key @registry)]
-             {:tag tag :kind kind :doc doc :props (props ps)})
+           (for [[tag {:keys [kind doc]}] (sort-by key @registry)]
+             {:tag tag :kind kind :doc doc :props (props (props-of tag))})
            (for [[tag {:keys [doc] ps :props}] (sort-by key library)]
-             (cond-> {:tag tag :kind :composite :doc doc :props (props ps) :composite? true}
+             (cond-> {:tag tag :kind :composite :doc doc :props (props (merge common-props ps)) :composite? true}
                (:presents (library tag)) (assoc :presents (:presents (library tag)))
                (:edits (library tag)) (assoc :edits (:edits (library tag))))))))))
 
@@ -1948,7 +2058,7 @@
 (register! :region
   {:kind :container
    :doc "its children, drawn for a named place in whatever shows the UI: the viewer's shell has an article, a rail and a margin, and a page's view fills each (shown alone, a UI's regions follow one another)"
-   :props {:name {:type :string :required true :doc "the place: in the viewer's shell \"article\", \"toc\", \"ann-index\", \"margin-notes\" or \"backlinks\""}}
+   :props {:name {:type :string :required true :doc "the place: a :place of the frame by that name — in the viewer's shell \"article\", \"toc\", \"ann-index\", \"margin-notes\" or \"backlinks\""}}
    :needs #{:place}
    :render (fn [{:keys [draw place]} {:keys [name]} children]
              (let [html (apply str (map draw children))]
@@ -2456,48 +2566,84 @@
                       (seq held) (str "<p class=\"g-empty\">" (esc held) " is not here to import</p>"))
                     "</div>"))))})
 
+(declare element)
+
 (register! :links
   {:kind :control
-   :doc "a row of links, as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked"
+   :doc "a row of links between screens (a navigation), as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked"
    :props {:items   {:type :value :required true :doc "the links: [[label address key] ...]; a key is what the followed source calls it (\"route:index\")"}
            :follows {:type :source :doc "a live source of what is being shown: the :router's :current"}}
    ;; its items are in its props: a port draws each as a link it follows
    :prepare (fn [_ {:keys [follows]} _]
               (cond-> {} (:live follows) (assoc "follows" (:live follows))))
    :html (fn [{:strs [follows]} _ {:keys [items]} _]
-           (apply str (for [[label address k] items]
+           (element "nav" nil false
+            (apply str (for [[label address k] items]
                         (str "<a href=\"" (esc address) "\""
                              (when follows (str " data-follows=\"" (esc follows) "\""))
-                             (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>"))))})
+                             (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>")))))})
 
-(def ^:private el-tags
-  "The elements an :el may be: those a page's frame is made of."
-  #{"div" "aside" "main" "header" "footer" "nav" "section" "article" "span" "button" "textarea" "script"})
+;; ------------------------------------------------------------- a frame's parts
+;;
+;; What shows a UI — an application's frame, the document `shell` — is made of
+;; parts named for what they are, not for the element a browser draws them as: a
+;; sidebar, the main column, a rail beside what is read, and the places a shown
+;; UI's regions fill. A port lays its window out by them (a sidebar is its
+;; sidebar, a rail its inspector); the browser draws the elements below.
 
-(register! :el
+(defn- element
+  "An element: its id first, if it has one, then its other attributes (name ->
+  value; nil left out) in the order of their names, then `hidden`."
+  [tag attrs hidden? inner]
+  (str "<" tag
+       (when-let [id (get attrs "id")] (str " id=\"" (esc (str id)) "\""))
+       (apply str (for [[k v] (sort-by key (dissoc attrs "id")) :when (some? v)] (str " " k "=\"" (esc (str v)) "\"")))
+       (when hidden? " hidden") ">" inner "</" tag ">"))
+
+(register! :sidebar
   {:kind :container
-   :doc "a plain element holding its children: what a page's frame is made of — the sidebar, the main column, the places a page's view fills (an empty element with an id is such a place). A script element holds data only (JSON)"
-   :props {:tag    {:type :string :doc "the element: div (the default), aside, main, header, footer, nav, section, article, span, button, textarea, script"}
-           :id     {:type :string :doc "its id: what a region is placed by, and what the script finds it by"}
-           :class  {:type :string :doc "its classes"}
-           :hidden {:type :value :doc "true: it is hidden until something shows it"}
-           :text   {:type :string :doc "text it holds, before its children"}
-           :attrs  {:type :value :doc "other attributes: {name value}"}}
-   :render (fn [{:keys [draw]} {:keys [tag id class hidden text attrs]} children]
-             (let [tag (if (contains? el-tags (str tag)) (str tag) "div")
-                   ;; a script holds data, never code
-                   attrs (cond-> (into (sorted-map) (for [[k v] attrs] [(name k) (str v)]))
-                           (= tag "script") (assoc "type" "application/json"))]
-               (str "<" tag
-                    (when id (str " id=\"" (esc id) "\""))
-                    (when class (str " class=\"" (esc class) "\""))
-                    (apply str (for [[k v] attrs :when (re-matches #"[a-z][a-z0-9-]*" k)] (str " " k "=\"" (esc v) "\"")))
-                    (when hidden " hidden")
-                    ">" (when text (esc text)) (apply str (map draw children)) "</" tag ">")))
-   ;; its tag, id, class and hiddenness are in its props: a port lays a frame out by
-   ;; them (an aside beside a main column) and puts a region in the empty element
-   ;; whose id is its name; it draws no script
+   :doc "a frame's sidebar: what is beside the main column whatever is being shown — a title, a search, the links between screens, a catalog. A port draws it as its own sidebar (a window's source list, a phone's first column)"
+   :props {}
+   :render (fn [{:keys [draw]} _ children] (element "aside" nil false (apply str (map draw children))))
    :pane (fn [_ _ _] {})})
+
+(register! :main
+  {:kind :container
+   :doc "a frame's main column: where what is being shown goes — the places a shown UI's regions fill, and what stays around them"
+   :props {}
+   :render (fn [{:keys [draw]} _ children] (element "main" nil false (apply str (map draw children))))
+   :pane (fn [_ _ _] {})})
+
+(register! :rail
+  {:kind :container
+   :doc "what is complementary to the main column's content, beside it where there is room: the places for what is about the thing shown (its contents, its notes). A port draws it as the window's inspector, when something is placed in it"
+   :props {:label {:type :string :doc "what it is called, for a reader who cannot see where it is"}}
+   :render (fn [{:keys [draw]} {:keys [label]} children]
+             (element "div" {"aria-label" label "role" "complementary"} false (apply str (map draw children))))
+   :pane (fn [_ _ _] {})})
+
+(def ^:private place-roles
+  "What a place may be for -> the element a browser draws it as."
+  {"article" "article" "navigation" "nav" "section" "section" "header" "header" "footer" "footer"
+   "main" "main" "data" "script"})
+
+(register! :place
+  {:kind :control
+   :doc "an empty place in a frame, by name: where the region of that name of whatever UI is shown is put (a :region {:name …}), or what a script writes in. Its name is its id"
+   :props {:name   {:type :string :required true :doc "the place: the name of the region put in it"}
+           :role   {:type :string :doc "what it is for: \"article\" (what is read), \"navigation\" (links within what is shown), \"section\", \"header\", \"footer\", \"main\" (a frame with no other main column), or \"data\" (not drawn: what the shown UI's commands run on, as JSON) — a plain box if absent"}
+           :label  {:type :string :doc "what it is called, for a reader who cannot see where it is"}
+           :hidden {:type :value :doc "true: it is not shown until something is put in it"}}
+   :render (fn [_ {:keys [name role label hidden]} _]
+             (let [tag (get place-roles (str role) "div")]
+               (element tag {"id" name "aria-label" label
+                             ;; a script holds data, never code
+                             "type" (when (= tag "script") "application/json")}
+                        hidden "")))
+   ;; its name, role and hiddenness are in its props: a port puts the region of its
+   ;; name in it, and draws no data
+   :pane (fn [_ _ _] {})})
+
 
 ;; ------------------------------------------------- sheets, and accepting values
 ;;
@@ -2689,7 +2835,7 @@
   ((:render (@registry tag)) (assoc ctx :tag tag) props nil))
 
 (register! :table
-  {:kind :view :doc "the result as a sortable table"
+  {:kind :view :doc "the result as a sortable table" :main "table"
    :props (assoc view-props
                  :presents {:type :types
                             :doc "a presentation type per column, for plain values: [:course nil] makes the first column's values clickable as courses"}

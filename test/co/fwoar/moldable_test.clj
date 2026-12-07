@@ -222,6 +222,52 @@
         (vector? x) (every? json-ready? x)
         :else       (or (string? x) (number? x) (boolean? x) (nil? x))))
 
+(deftest every-component-takes-an-id-and-classes
+  (adapt!)
+  (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:section {:title "A person"} [:text "who"]]}}
+        draw    (fn [layout] (ui/render {:db db :schema {}} {:ui/title "t" :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+                                                             :ui/layout layout}
+                                        {:library library}))
+        html    (comp :html draw)]
+    (testing "they go on the element that is the component"
+      (is (str/includes? (html [:stack {:id "top" :class "wide tall"} [:text "x"]]) "<div id=\"top\" class=\"ui-stack wide tall\">")
+          "the id first, the classes after the component's own")
+      (is (str/includes? (html [:text {:id "p"} "one" "two"]) "<p id=\"p\">one</p><p>two</p>") "the first element, where there are several")
+      (is (re-find #"<table id=\"people\" class=\"[^\"]*narrow\"" (html [:table {:source :people :id "people" :class "narrow"}]))
+          "a table's is its <table>, not the panel around it")
+      (is (str/includes? (html [:links {:id "nav" :class "top" :items [["Home" "/" "home"]]}]) "<nav id=\"nav\" class=\"top\"><a href=\"/\"")))
+    (testing "a composite's go to the root of what it is made of"
+      (is (str/includes? (html [:person-card {:object "ada" :id "card" :class "brief"}]) "<section id=\"card\" class=\"ui-section brief\">")))
+    (testing "a pane carries them, for a port"
+      (is (= {"id" "top" "class" "wide"}
+             (get-in (ui/panes {:db db :schema {}} {:ui/title "t" :ui/layout [:stack {:id "top" :class "wide"}]} {}) ["root" "props"]))))
+    (testing "they are text, and nothing else is taken that a component did not publish"
+      (is (seq (:problems (draw [:stack {:id 3}]))))
+      (is (seq (:problems (draw [:stack {:colour "red"}])))))
+    (testing "the vocabulary lists them for every component, marked as common"
+      (is (every? (fn [{:keys [props]}] (= #{:id :class} (set (map :name (filter :common props)))))
+                  (ui/vocabulary library))))))
+
+(deftest a-frame-is-made-of-parts-named-for-what-they-are
+  (adapt!)
+  (let [doc  {:ui/title "Frame"
+              :ui/layout [:region {:name "shell"}
+                          [:sidebar {:class "side"} [:links {:items [["Home" "/" "home"]]}]]
+                          [:main {:id "main"}
+                           [:place {:name "article" :role "article" :class "reveal"}]
+                           [:rail {:label "About this"}
+                            [:place {:name "toc" :role "navigation" :label "On this page" :hidden true}]]
+                           [:place {:name "data" :role "data"}]]]}
+        html (:html (ui/render {:db db :schema {}} doc {}))]
+    (is (empty? (ui/check doc nil)))
+    (is (str/includes? html "<aside class=\"side\"><nav><a href=\"/\""))
+    (is (str/includes? html "<main id=\"main\"><article id=\"article\" class=\"reveal\"></article>") "a place's id is its name")
+    (is (str/includes? html "<div aria-label=\"About this\" role=\"complementary\"><nav id=\"toc\" aria-label=\"On this page\" hidden></nav></div>"))
+    (is (str/includes? html "<script id=\"data\" type=\"application/json\"></script>") "a place for data holds no code")
+    (is (= ["sidebar" "main"] (map #(get % "tag") (get-in (ui/panes {:db db :schema {}} doc {}) ["root" "children"]))))
+    (is (seq (ui/check {:ui/title "t" :ui/layout [:el {:tag "main"}]} nil)) "there is no plain element to make a frame of")))
+
 (deftest controls-regions-and-inspectors-are-panes-too
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
@@ -472,7 +518,7 @@
     (is (= {:path "/about" :history "replace"} ((r 'path-for) table "show-page" {"page" "about-us"})))
     (is (= {:path "/source:x/y" :history nil} ((r 'path-for) table "show-page" {"page" "source:x/y"})) "a namespace's colon is left as it is")
     (is (= [["/" "show-home"]]
-           ((r 'of-document) {:ui/layout [:region {:name "shell"} [:el {:hidden true} [:router {:as :route :routes [["/" "show-home"]]}]]]})))
+           ((r 'of-document) {:ui/layout [:region {:name "shell"} [:main [:router {:as :route :routes [["/" "show-home"]]}]]]})))
     (is (nil? ((r 'of-document) {:ui/layout [:stack [:text "no router"]]})))))
 
 (deftest providers-are-activated-by-the-environment

@@ -28,15 +28,22 @@
 
 (defn- config [] (or *config* @default-config))
 
-(defn- components-text [vocabulary]
+(defn- components-text
+  "The components, each with its own props; the props every component takes are
+  said once, after them."
+  [vocabulary]
   (str/join
    "\n"
-   (for [{:keys [tag kind doc props presents]} vocabulary]
-     (str "- " (name tag) " (" (name kind) (when presents (str ", a view of " (name presents))) "): " doc
-          (when (seq props)
-            (str "\n" (str/join "\n" (for [{:keys [name type required] pdoc :doc} props]
-                                       (str "    " (clojure.core/name name) " — " (clojure.core/name type)
-                                            (when required ", required") (when pdoc (str ": " pdoc)))))))))))
+   (concat
+    (for [{:keys [tag kind doc props presents]} vocabulary
+          :let [props (remove :common props)]]
+      (str "- " (name tag) " (" (name kind) (when presents (str ", a view of " (name presents))) "): " doc
+           (when (seq props)
+             (str "\n" (str/join "\n" (for [{:keys [name type required] pdoc :doc} props]
+                                        (str "    " (clojure.core/name name) " — " (clojure.core/name type)
+                                             (when required ", required") (when pdoc (str ": " pdoc)))))))))
+    [(str "Every component also takes: "
+          (str/join "; " (for [[k {:keys [doc]}] (sort-by key ui/common-props)] (str (name k) " — " doc))))])))
 
 (defn- commands-text []
   (str/join "\n" (for [[n {:keys [args doc]}] (sort-by key ui/edit-commands)]
@@ -195,38 +202,38 @@
   framework's) and :schema-text."
   [snapshot doc library {:keys [verify advise look] :as opts} ask-fn]
   (binding [*config* (or (:config opts) *config*)]
-   (let [attempt (fn [reply]
-                   (try (let [commands (vec (remove #(= "query" (first %)) (parse-commands reply)))
-                              [after why] (try-apply doc library commands)]
-                          (if-let [why (or why (when (and verify (seq commands)) (verify after)))]
-                            {:commands commands :error why}
-                            {:commands commands :doc after}))
-                        (catch clojure.lang.ExceptionInfo e {:error (ex-message e)})))
-         ;; the model may look at the data first (`look`): its queries are run and
-         ;; shown to it, and only then does it answer with commands
-         looked (atom [])
-         [reply msgs] (converse ask-fn look looked (messages snapshot doc library opts))
-         first-try (attempt reply)]
-     (if-not (:error first-try)
-       (let [amiss (when (and advise (:doc first-try) (seq (:commands first-try))) (advise (:doc first-try)))]
-         (if-not amiss
-           (assoc first-try :reply reply :looked @looked)
-           ;; usable, but something in it shows nothing: the model is told, and may look
-           ;; again and correct it; a correction that cannot be used leaves the first
-           (let [[reply2 _] (converse ask-fn look looked
-                                      (conj msgs
-                                            {"role" "assistant" "content" reply}
-                                            {"role" "user" "content" (str/replace (get (config) "advise") "{error}" amiss)}))
-                 second-try (attempt reply2)
-                 kept       (if (or (:error second-try) (empty? (:commands second-try))) first-try second-try)]
-             (assoc kept :reply (if (= kept second-try) reply2 reply) :advised true :looked @looked
-                    :advice (advise (:doc kept))))))
-       ;; one chance to correct it, told what went wrong
-       (let [reply2 (ask-fn (conj msgs
-                                  {"role" "assistant" "content" reply}
-                                  {"role" "user" "content" (str/replace (get (config) "repair") "{error}" (:error first-try))}))
-             second-try (attempt reply2)]
-         (assoc second-try :reply reply2 :retried true :looked @looked))))))
+    (let [attempt (fn [reply]
+                    (try (let [commands (vec (remove #(= "query" (first %)) (parse-commands reply)))
+                               [after why] (try-apply doc library commands)]
+                           (if-let [why (or why (when (and verify (seq commands)) (verify after)))]
+                             {:commands commands :error why}
+                             {:commands commands :doc after}))
+                         (catch clojure.lang.ExceptionInfo e {:error (ex-message e)})))
+          ;; the model may look at the data first (`look`): its queries are run and
+          ;; shown to it, and only then does it answer with commands
+          looked (atom [])
+          [reply msgs] (converse ask-fn look looked (messages snapshot doc library opts))
+          first-try (attempt reply)]
+      (if-not (:error first-try)
+        (let [amiss (when (and advise (:doc first-try) (seq (:commands first-try))) (advise (:doc first-try)))]
+          (if-not amiss
+            (assoc first-try :reply reply :looked @looked)
+            ;; usable, but something in it shows nothing: the model is told, and may look
+            ;; again and correct it; a correction that cannot be used leaves the first
+            (let [[reply2 _] (converse ask-fn look looked
+                                       (conj msgs
+                                             {"role" "assistant" "content" reply}
+                                             {"role" "user" "content" (str/replace (get (config) "advise") "{error}" amiss)}))
+                  second-try (attempt reply2)
+                  kept       (if (or (:error second-try) (empty? (:commands second-try))) first-try second-try)]
+              (assoc kept :reply (if (= kept second-try) reply2 reply) :advised true :looked @looked
+                     :advice (advise (:doc kept))))))
+        ;; one chance to correct it, told what went wrong
+        (let [reply2 (ask-fn (conj msgs
+                                   {"role" "assistant" "content" reply}
+                                   {"role" "user" "content" (str/replace (get (config) "repair") "{error}" (:error first-try))}))
+              second-try (attempt reply2)]
+          (assoc second-try :reply reply2 :retried true :looked @looked))))))
 
 ;; ----------------------------------------------------------------- explaining
 

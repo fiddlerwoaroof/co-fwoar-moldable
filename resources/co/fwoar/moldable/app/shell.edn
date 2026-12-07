@@ -8,20 +8,19 @@
   :current {:from :route :relation :current}}
  :ui/layout
  [:region {:name "shell"}
-  [:el {:hidden true}
-   [:router {:as :route
-             :routes [["/"            "show-home"]
-                      ["/ui"          "show-ui" {:name ""}]
-                      ["/ui/{name*}"  "show-ui"]]}]]
+  [:router {:as :route
+            :routes [["/"            "show-home"]
+                     ["/ui"          "show-ui" {:name ""}]
+                     ["/ui/{name*}"  "show-ui"]]}]
   ;; the screens the framework comes with, and the application's own
-  [:el {:tag "nav" :class "moldable-nav"}
-   [:links {:follows :current
-            :items [["Home" "/" "ui:main"]
-                    ["UIs" "/ui" "ui:"]
-                    ["Browse" "/ui/browse" "ui:browse"]
-                    ["Query" "/ui/query" "ui:query"]
-                    ["Facts" "/ui/facts" "ui:facts"]
-                    ["Schema" "/ui/schema" "ui:schema"]
-                    ["Import" "/ui/import" "ui:import"]
-                    ["Guide" "/ui/guide" "ui:guide"]]}]]
-  [:el {:tag "main" :id "article"}]]}
+  [:links {:class "moldable-nav"
+           :follows :current
+           :items [["Home" "/" "ui:main"]
+                   ["UIs" "/ui" "ui:"]
+                   ["Browse" "/ui/browse" "ui:browse"]
+                   ["Query" "/ui/query" "ui:query"]
+                   ["Facts" "/ui/facts" "ui:facts"]
+                   ["Schema" "/ui/schema" "ui:schema"]
+                   ["Import" "/ui/import" "ui:import"]
+                   ["Guide" "/ui/guide" "ui:guide"]]}]
+  [:place {:name "article" :role "main"}]]}

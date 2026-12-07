@@ -189,7 +189,7 @@
             (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
-              "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:el {:id \"mine\"}] [:el {:tag \"main\" :id \"article\"}]]}")
+              "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:place {:name \"mine\"}] [:place {:name \"article\" :role \"main\"}]]}")
         (is (str/includes? (:body (get* "/")) "<div id=\"mine\"></div>")))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
