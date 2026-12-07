@@ -534,7 +534,7 @@
     (merge slots (select-keys given (keys slots)))))
 
 (def ^:private command-keys
-  #{:args :confirm :do :doc :key :keys :label :menu :order :sheet :symbol :toolbar})
+  #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar})
 
 (def ^:private modifier-aliases
   {"cmd" "cmd" "command" "cmd"
@@ -580,11 +580,11 @@
          [{:path (conj path :sheet) :message "must be true or false: whether the command asks in or opens a sheet"}])
        (when (and (contains? c :confirm) (not (string? (:confirm c))))
          [{:path (conj path :confirm) :message "must be a string: what to ask before the command is run"}])
-       (for [k [:menu :toolbar :label :symbol]
+       (for [k [:id :menu :toolbar :label :short-label :symbol]
              :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
          {:path (conj path k) :message "must be a non-empty string"})
        (when (and (:toolbar c) (not (and (string? (:symbol c)) (seq (:symbol c)))))
-         [{:path (conj path :toolbar) :message "a :toolbar command must name an SF Symbol in :symbol"}])
+         [{:path (conj path :toolbar) :message "a :toolbar command must name an icon in :symbol"}])
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?

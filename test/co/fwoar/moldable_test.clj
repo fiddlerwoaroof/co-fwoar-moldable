@@ -689,12 +689,20 @@
                                                   :do [[:explore :x]]}
                                       :no-symbol {:doc "Bar" :args [] :toolbar "primary"
                                                   :do [[:explain]]}
+                                      :empty-id  {:doc "Bad id" :args [] :id ""
+                                                  :do [[:explain]]}
+                                      :empty-sl  {:doc "Bad short label" :args [] :short-label ""
+                                                  :do [[:explain]]}
                                       :dup-keys  {:doc "Dup" :args [] :keys "Shift+Cmd+H"
                                                   :do [[:explain]]}}
                         :ui/layout [:stack]})]
       (is (some #(str/includes? (:message %) "effect :moldable/explore takes 1 argument(s), got 2") ps))
       (is (some #(str/includes? (:message %) "effect :explore was renamed to :moldable/explore") ps))
-      (is (some #(str/includes? (:message %) "a :toolbar command must name an SF Symbol in :symbol") ps))
+      (is (some #(str/includes? (:message %) "a :toolbar command must name an icon in :symbol") ps))
+      (is (some #(and (= [:ui/commands :empty-id :id] (:path %))
+                      (= "must be a non-empty string" (:message %))) ps))
+      (is (some #(and (= [:ui/commands :empty-sl :short-label] (:path %))
+                      (= "must be a non-empty string" (:message %))) ps))
       (is (some #(str/includes? (:message %) "duplicate shortcut cmd+shift+h") ps))))
   (testing "designer prompts list effects from effect-specs and do not name [:explore"
     (let [msgs (prompt/messages {:db db :schema {}} {:ui/title "t" :ui/layout [:stack]} {} {:request "hi"})
@@ -702,9 +710,15 @@
       (is (str/includes? all "## Command effects (for :do in :ui/commands)"))
       (is (str/includes? all "[:moldable/explore arg1]"))
       (is (not (str/includes? all "[:explore ")))))
-  (testing "namespaced effect keywords survive ui/table serialization"
+  (testing "namespaced effect keywords and command chrome metadata survive ui/table serialization"
     (is (= [["moldable/explore" "object"]]
-           (get-in (ui/table {}) ["commands" "explore" "do"])))))
+           (get-in (ui/table {}) ["commands" "explore" "do"])))
+    (let [t (ui/table {:ui/commands {:custom {:doc "Custom" :args [] :id "app.custom"
+                                              :label "Custom Action" :short-label "Custom"
+                                              :toolbar "primary" :symbol "star"
+                                              :do [[:explain]]}}})]
+      (is (= "app.custom" (get-in t ["commands" "custom" "id"])))
+      (is (= "Custom" (get-in t ["commands" "custom" "short-label"]))))))
 
 (deftest components-require-pane-data-unless-marked-island-and-share-prepare-model
   (is (empty? (ui/check-components)) "every framework component has pane data or is :kind :island")
