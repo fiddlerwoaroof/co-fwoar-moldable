@@ -6,5 +6,5 @@
  :ui/state {:object nil}
  :ui/layout [:stack
              [:text "Name an object — one there is, or a new one — to see what the graph says of it, and to say more or less."]
-             [:input {:slot :object :label "object" :placeholder "its id, e.g. person:ada"}]
+             [:input {:slot :object :label "object" :placeholder "its id, e.g. person:ada" :code true}]
              [:facts-of {:slot :object}]]}

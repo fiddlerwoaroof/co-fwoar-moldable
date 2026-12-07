@@ -2451,7 +2451,7 @@
            (let [slot-name (name (:name slot))
                  held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))]
              (cond-> {"gadget" (assoc (gadget "text-area" :value (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                                              :value-changed ["set-slot" slot-name] :plain true :label "Run")
+                                              :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
                                       "lines" 6)}
                (seq (str held)) (assoc "answer" (query-data held view)))))
    :render (fn [{:keys [query]} {:keys [slot view]} _]
@@ -2507,7 +2507,7 @@
                     editable
                     (assoc "forms"
                            [(assoc (form "schema-set" ["schema-set"] "Add or change"
-                                         [["ident" "text-field" :label "attribute" :placeholder ":person/born"]
+                                         [["ident" "text-field" :label "attribute" :placeholder ":person/born" :code true]
                                           ["kind" "option-pane" :label "holds" :value "value"
                                            :options [{"value" "value" "text" "a value"} {"value" "ref" "text" "an object"}]]
                                           ["many" "toggle-button" :label "many values"]
@@ -2515,8 +2515,8 @@
                                           ["doc" "text-field" :label "what it says"]])
                                    "title" "An attribute")
                             (assoc (form "schema-declare" ["schema-declare"] "Declare them"
-                                         [["type" "text-field" :label "each is a" :placeholder "concert"]
-                                          ["text" "text-area" :label "its attributes" :lines 8
+                                         [["type" "text-field" :label "each is a" :placeholder "concert" :code true]
+                                          ["text" "text-area" :label "its attributes" :lines 8 :code true
                                            :placeholder "one a line: a name; name -> type where it is a link to another object; * after the name where there are several; — and what it says"]])
                                    "title" "A whole kind of object at once")])))))
    :html (fn [{:strs [empty columns rows forms]} _ _ _]
@@ -2876,15 +2876,17 @@
    :props {:label       {:type :string :doc "a label before it"}
            :placeholder {:type :string :doc "what to show while it is empty"}
            :value       {:type :string :doc "what it holds to begin with"}
-           :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}}
+           :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}
+           :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
    ;; a field holding its text, provided under its live name
-   :prepare (fn [_ {:keys [label placeholder value as lines]} _]
+   :prepare (fn [_ {:keys [label placeholder value as lines code]} _]
               (let [area? (and (number? lines) (> lines 1))]
                 (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
                                                   :value (str (or value ""))
                                                   :placeholder placeholder
+                                                  :code (when code true)
                                                   :live (when as (live-name as :value)))
                                     area? (assoc "lines" (long lines)))}
                   label (assoc "label" label))))
@@ -3178,9 +3180,10 @@
    :props {:slot        {:type :slot :required true :doc "the slot to fill"}
            :label       {:type :string :doc "a label before it"}
            :placeholder {:type :string :doc "what to show while it is empty"}
-           :rows        {:type :number :doc "lines of text; more than one makes it a text area"}}
+           :rows        {:type :number :doc "lines of text; more than one makes it a text area"}
+           :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}}
    ;; what is typed is the command's last argument, a plain value
-   :prepare (fn [_ {:keys [slot label placeholder rows]} _]
+   :prepare (fn [_ {:keys [slot label placeholder rows code]} _]
               (let [v     (:value slot)
                     lines (if (number? rows) (max 1 (long rows)) 1)]
                 (cond-> {"slot"   (name (:name slot))
@@ -3188,6 +3191,7 @@
                                           :value (if (nil? v) "" (str (slot-value v)))
                                           :value-changed ["set-slot" (name (:name slot))]
                                           :plain true
+                                          :code (when code true)
                                           :lines lines
                                           :placeholder placeholder)}
                   label (assoc "label" label))))

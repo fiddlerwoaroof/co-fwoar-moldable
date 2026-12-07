@@ -330,6 +330,19 @@
       (is (= {"slot" "word" "label" "Look for"} (select-keys input ["slot" "label"])))
       (is (= {"class" "text-field" "value" "" "value-changed" ["set-slot" "word"] "plain" true "lines" 1 "placeholder" "a word"}
              (get input "gadget"))))
+    (testing ":code true marks code/query/ref inputs and fields while prose omits it"
+      (let [out (ui/panes {:db db :schema {}}
+                          {:ui/title "Inputs"
+                           :ui/state {:q nil}
+                           :ui/layout [:stack
+                                       [:input {:slot :q :label "Query" :code true}]
+                                       [:field {:as :code-field :label "Code" :code true}]
+                                       [:field {:as :prose-field :label "Note"}]]}
+                          {:library library})
+            [query-in code-f prose-f] (get-in out ["root" "children"])]
+        (is (true? (get-in query-in ["gadget" "code"])))
+        (is (true? (get-in code-f ["gadget" "code"])))
+        (is (not (contains? (get prose-f "gadget") "code")))))
     (testing "a menu: its options as the HTML offers them, and the one chosen"
       (is (= [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"}]
              (filter #(#{"ada" "grace"} (get % "value")) (get-in choose ["gadget" "options"]))))
