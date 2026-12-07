@@ -48,6 +48,11 @@
   `:ui/state` is the frame's slots: commands set them, sources read them
   (`[:state :slot]` among their `:inputs`), and the viewer's one listener
   (viewer/ui.js) runs the applicability test and redraws what changed.
+  `:ui/slots` says what a slot holds — `{:ticket {:type :ticket}}`, a
+  presentation type: a type of the graph or one of the document's `:ui/types`
+  — so that what is offered for the slot (the views an `:object-view` on it
+  may name, in the designer) is what fits it. A slot it does not name holds
+  anything.
 
   An *object* is an entity. A slot set from a presentation holds its ref; when a
   query takes it as an input — a source fed from the state, a translator's
@@ -194,7 +199,7 @@
     tag))
 
 (def ^:private doc-keys
-  #{:ui/title :ui/doc :ui/exemplifies :ui/sources :ui/state :ui/layout :ui/components :ui/types
+  #{:ui/title :ui/doc :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
     :ui/commands :ui/translators :ui/view})
 
 (def ^:private source-keys #{:query :inputs :doc :from :relation})
@@ -532,6 +537,72 @@
   [doc given]
   (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
     (merge slots (select-keys given (keys slots)))))
+
+(defn slot-types
+  "What each slot of a document holds, where that is said -> {slot type}: the
+  presentation type a slot declares (`:ui/slots {slot {:type type}}`), and, in a
+  view's document, the type the view presents for the slot that holds its
+  object."
+  [doc]
+  (let [declared (when (map? (:ui/slots doc)) (:ui/slots doc))
+        presents (when (map? (:ui/view doc)) (:presents (:ui/view doc)))]
+    (cond->> (into {} (for [[slot d] declared :when (and (map? d) (keyword? (:type d)))] [slot (:type d)]))
+      (keyword? presents) (merge {:object presents}))))
+
+(defn types-fit?
+  "May an object of one presentation type be shown as, or put where, another is
+  wanted? Where one is the other or among its supertypes — a view of a ticket
+  fits a slot that holds an open ticket, and one of an open ticket a slot that
+  holds a ticket (the ticket there may be open). `supers` gives a type's
+  declared supertypes, `root` is what every type comes under."
+  [supers root a b]
+  (or (some #{b} (interact/chain supers root a))
+      (some #{a} (interact/chain supers root b))
+      false))
+
+(defn- check-slots
+  "Problems in a document's :ui/slots."
+  [doc]
+  (when (contains? doc :ui/slots)
+    (let [declared (:ui/slots doc)
+          slots    (if (map? (:ui/state doc)) (:ui/state doc) {})]
+      (if-not (and (map? declared) (every? keyword? (keys declared)))
+        [{:path [:ui/slots] :message "must be a map of slot -> {:type presentation-type :doc \"…\"}"}]
+        (for [[slot d] declared
+              :let [msg (cond
+                          (not (contains? slots slot)) (str "no slot " slot " in :ui/state")
+                          (not (and (map? d) (keyword? (:type d))))
+                          "must be {:type type}: the presentation type the slot holds, a keyword"
+                          (some #(not (#{:type :doc} %)) (keys d)) "unknown key (known: :doc :type)"
+                          (and (contains? d :doc) (not (string? (:doc d)))) ":doc must be a string")]
+              :when msg]
+          {:path [:ui/slots slot] :message msg})))))
+
+(defn misfit-views
+  "The `:object-view`s of a document that name a view which cannot show what
+  their slot holds -> problems: the object is `[:state slot]`, the slot says its
+  type, and the view presents a type that is neither it, above it nor under it.
+  `library` is the composites, `db` the graph (its type hierarchy)."
+  [doc library db]
+  (let [types  (types-of-table doc db)
+        holds  (slot-types doc)
+        found  (volatile! [])
+        walk   (fn walk [node path]
+                 (when (and (vector? node) (keyword? (first node)))
+                   (let [props (when (map? (second node)) (second node))
+                         {:keys [object view]} props
+                         slot  (when (state-ref? object) (second object))
+                         shows (when (seq (str view)) (:presents (get library (keyword (str view)))))]
+                     (when (and (= :object-view (first node)) (keyword? shows) (holds slot)
+                                (not (types-fit? types root-type shows (holds slot))))
+                       (vswap! found conj
+                               {:path (conj path :view)
+                                :message (str "the view " view " presents " shows ", but the slot " slot
+                                              " holds " (holds slot))}))
+                     (doseq [[i kid] (map-indexed vector (drop (if props 2 1) node))]
+                       (walk kid (conj path i))))))]
+    (walk (:ui/layout doc) [:ui/layout])
+    @found))
 
 (def ^:private command-keys
   #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar})
@@ -1133,6 +1204,7 @@
        (when (and (contains? doc :ui/state)
                   (not (and (map? (:ui/state doc)) (every? keyword? (keys (:ui/state doc))))))
          [{:path [:ui/state] :message "must be a map of slot -> initial value"}])
+       (check-slots doc)
        (if-not (or (nil? (:ui/components doc)) (map? (:ui/components doc)))
          [{:path [:ui/components] :message "must be a map of tag -> {:doc :props :sources :layout}"}]
          (apply concat (for [[tag d] (:ui/components doc)] (check-composite [:ui/components tag] tag d))))
@@ -3428,6 +3500,7 @@
    "remove-source" {:args ["name"] :doc "remove a data source"}
    "set-slot"      {:args ["name" "initial value"] :doc "add or change a slot of the state; the value is EDN, or an object's id written plainly"}
    "remove-slot"   {:args ["name"] :doc "remove a slot of the state"}
+   "set-slot-type" {:args ["name" "type"] :doc "say what a slot holds: a presentation type (a type of the graph, or one of the document's own); with no type, that it may hold anything"}
    "set-key"       {:args ["key" "value"] :doc "replace one top-level key of the document (:ui/commands, :ui/translators, …) with EDN"}
    "replace"       {:args ["document"] :doc "replace the whole document with EDN text"}})
 
@@ -3539,7 +3612,21 @@
         (when (str/blank? (str n)) (fail "a slot needs a name"))
         (assoc-in doc [:ui/state (kw n)] (when-not (str/blank? (str v)) (slot-text v))))
 
-      "remove-slot" (update doc :ui/state dissoc (kw (first args)))
+      "remove-slot"
+      (let [slot  (kw (first args))
+            doc   (update doc :ui/state dissoc slot)
+            types (dissoc (:ui/slots doc) slot)]
+        (if (seq types) (assoc doc :ui/slots types) (dissoc doc :ui/slots)))
+
+      "set-slot-type"
+      (let [[n t] args
+            slot  (kw n)
+            type  (when-not (str/blank? (str t)) (kw (str/trim (str t))))]
+        (when-not (contains? (:ui/state doc) slot) (fail (str "no slot " slot)))
+        (let [types (if type
+                      (assoc-in (:ui/slots doc) [slot :type] type)
+                      (dissoc (:ui/slots doc) slot))]
+          (if (seq types) (assoc doc :ui/slots types) (dissoc doc :ui/slots))))
 
       "set-key"
       (let [[k v] args

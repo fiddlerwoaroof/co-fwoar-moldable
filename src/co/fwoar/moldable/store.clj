@@ -287,7 +287,7 @@
 ;; ------------------------------------------------------------------ designing
 
 (def ^:private key-order
-  [:ui/title :ui/doc :ui/exemplifies :ui/view :ui/state :ui/types :ui/sources :ui/commands :ui/translators
+  [:ui/title :ui/doc :ui/exemplifies :ui/view :ui/state :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
    :ui/components :ui/layout])
 
 (defn print-doc
@@ -348,6 +348,10 @@
                                 "inputs" (if (seq (:inputs src)) (pr-str (vec (:inputs src))) "")}))
              "slots"    (into {} (for [[k v] (when (map? (:ui/state doc)) (:ui/state doc))]
                                    [(name k) (if (nil? v) "" (pr-str v))]))
+             ;; what each slot is said to hold (a view's object: what the view presents)
+             "slot-types" (into {} (for [[k t] (ui/slot-types doc)] [(name k) (name t)]))
+             ;; (a view document: the type its view presents, which its object slot holds)
+             "presents" (when (map? (:ui/view doc)) (some-> (:presents (:ui/view doc)) name))
              ;; the parts of the interaction a designer edits as EDN
              "keys"     (into {} (for [k [:ui/commands :ui/translators :ui/types]]
                                    [(name k) (if (contains? doc k)
@@ -410,6 +414,9 @@
                         :when (keyword? type)]
                     [type "a command's argument"])
                   (when (keyword? (:presents d)) [[(:presents d) ":presents"]])
+                  (for [[_ s] (when (map? (:ui/slots d)) (:ui/slots d))
+                        :when (and (map? s) (keyword? (:type s)))]
+                    [(:type s) "a slot"])
                   (for [t (presented-types (or (:ui/layout d) (:layout d)))] [t "a component's :presents"]))]
     (for [[t where] (distinct used) :when (not (declared t))]
       {:path path :message (str "type " t " (" where ") is not declared: " (:declare-hint @config)
@@ -424,6 +431,7 @@
         known (set (map :tag (ui/vocabulary components)))]
     (concat
      (undeclared-types snapshot [:types] doc)
+     (ui/misfit-views doc components (:db snapshot))
      (for [[_ msg] (re-seq #"<span class=\"g-err mono\">query error: ([^<]*)" html)]
        {:path [:drawn] :message (str "a query fails: " msg)})
      (for [tag (:ui/exemplifies doc) :when (not (known tag))]

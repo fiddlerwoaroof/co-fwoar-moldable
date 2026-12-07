@@ -3,6 +3,8 @@
 {:ui/title "Concerts"
  :ui/doc   "The concerts of a calendar feed: by composer and by venue. Click a composer or a venue for its concerts, a concert to see it."
  :ui/state {:composer nil :venue nil :concert nil}
+ ;; what each slot holds: the views offered for it are those that fit
+ :ui/slots {:composer {:type :composer} :venue {:type :venue} :concert {:type :concert}}
 
  :ui/sources
  {:concerts    {:query [:find (count ?c) . :where [?c :concert/start]]}

@@ -146,10 +146,12 @@
                                 (esc (bare tag)) "</button>")))
                "</details>")))))))
 
+(declare held-type fits? type-names)
+
 (defn- field
   "One published prop as a form field: a menu of the sources or slots there are,
   a number, text, or EDN for the rest."
-  [{:strs [name type required doc] kind "is"} value sources slots]
+  [{:strs [name type required doc] kind "is"} value sources slots props]
   (let [n     (bare name)
         id    (str "ud-prop-" n)
         label (str "<label for=\"" id "\"><code>" (esc n) "</code>" (when required " *")
@@ -169,19 +171,48 @@
            (str "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\" data-value=\"" (esc (or value "")) "\">"
                 "<span class=\"ud-doc\">…</span></div>")
            ;; a view of an object's type, by its component's name: the views there are
+           ;; (those that fit what the node's object is said to be — the type of the
+           ;; slot it is read from — where that is said; the one already named stays)
            (= kind "view")
-           (str "<select id=\"" id "\" data-prop=\"" n "\"><option value=\"\">— the first of its type's —</option>"
-                (str/join (for [{:strs [tag presents]} (:vocab @ud) :when presents
-                                :let [x (bare tag)]]
-                            (str "<option value=\"" (esc x) "\"" (when (= x (bare value)) " selected") ">"
-                                 (esc x) " · " (esc (bare presents)) "</option>")))
-                "</select>")
+           (let [holds (held-type (get props "object"))]
+             (str "<select id=\"" id "\" data-prop=\"" n "\"><option value=\"\">— the first of its type's —</option>"
+                  (str/join (for [{:strs [tag presents]} (:vocab @ud) :when presents
+                                  :let [x (bare tag)]
+                                  :when (or (nil? holds) (= x (bare value)) (fits? (bare presents) holds))]
+                              (str "<option value=\"" (esc x) "\"" (when (= x (bare value)) " selected") ">"
+                                   (esc x) " · " (esc (bare presents)) "</option>")))
+                  "</select>"
+                  (when holds
+                    (str "<span class=\"ud-doc\">views of " (esc holds) ", the type of its slot</span>"))))
            :else
            (case type
            ":source" (menu sources)
            ":slot"   (menu slots)
            (str "<input id=\"" id "\" data-prop=\"" n "\" type=\"" (if (= type ":number") "number" "text") "\""
                 " value=\"" (esc (or value "")) "\" placeholder=\"" (if (#{":string" ":number"} type) "" "EDN") "\" />"))))))
+
+(defn- held-type
+  "The type of what a node's object is, where the document says: the object is
+  `[:state slot]` (as its EDN text) and the slot says what it holds."
+  [object]
+  (let [v (try (edn/read-string (str object)) (catch :default _ nil))]
+    (when (and (vector? v) (= :state (first v)) (keyword? (second v)))
+      (get-in @ud [:draft "slot-types" (name (second v))]))))
+
+(defn- fits?
+  "May a view that presents one type show an object of another? Where one is the
+  other or among its supertypes (co.fwoar.moldable.ui/types-fit?), by the draft's
+  table of types."
+  [presents holds]
+  (let [table (get-in @ud [:draft "table"])
+        chain (fn [t] (interact/ancestors-of table t))]
+    (boolean (or (some #{holds} (chain presents)) (some #{presents} (chain holds))))))
+
+(defn- type-names
+  "Every presentation type the draft's table knows, by name."
+  []
+  (let [types (get-in @ud [:draft "table" "types"])]
+    (sort (distinct (concat (keys types) (mapcat val types))))))
 
 (defn- draw-editors!
   "Put, in each place the Component pane left for one, the view that edits that
@@ -326,14 +357,14 @@
                   (str "<label for=\"ud-text\">text <span class=\"ud-doc\">one string per line</span></label>"
                        "<textarea id=\"ud-text\" rows=\"4\">" (esc (str/join "\n" text)) "</textarea>"))
                 (str/join (for [p (remove #(get % "common") (get spec "props"))]
-                            (field p (get props (bare (get p "name"))) source-names slot-names)))
+                            (field p (get props (bare (get p "name"))) source-names slot-names props)))
                 ;; what every component takes: out of the way until wanted, open where set
                 (let [common (filter #(get % "common") (get spec "props"))]
                   (when (seq common)
                     (str "<details class=\"ud-common\"" (when (some #(get props (bare (get % "name"))) common) " open") ">"
                          "<summary>id and class</summary>"
                          (str/join (for [p common]
-                                     (field p (get props (bare (get p "name"))) source-names slot-names)))
+                                     (field p (get props (bare (get p "name"))) source-names slot-names props)))
                          "</details>")))
                 "<div class=\"ud-actions\">"
                 "<button data-move=\"-1\"" (when root? " disabled") " title=\"Move earlier\">↑</button>"
@@ -393,6 +424,16 @@
             (str/join (for [s slot-names]
                         (str "<div class=\"ud-slot\"><code>" (esc s) "</code>"
                              "<input data-slot-value=\"" (esc s) "\" value=\"" (esc (get slots s)) "\" placeholder=\"starts empty — or an object's id, or a value\" />"
+                             ;; what it holds: its type (a view's object is what the view presents)
+                             (let [held (get (get draft "slot-types") s)]
+                               (if (and (= s "object") (get draft "presents"))
+                                 (str "<span class=\"ud-doc\">" (esc (or held "")) "</span>")
+                                 (str "<select data-slot-type=\"" (esc s) "\" title=\"what the slot holds\">"
+                                      "<option value=\"\">holds anything</option>"
+                                      (str/join (for [t (type-names)]
+                                                  (str "<option value=\"" (esc t) "\"" (when (= t held) " selected") ">"
+                                                       (esc t) "</option>")))
+                                      "</select>")))
                              "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>")))
             "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add>add</button></div>"
             "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
@@ -674,6 +715,7 @@
       (apply! [["set-text" path (vec (remove str/blank? (str/split-lines (.-value t))))]])
 
       (dom/data t "slot-value") (apply! [["set-slot" (dom/data t "slot-value") (.-value t)]])
+      (dom/data t "slot-type")  (apply! [["set-slot-type" (dom/data t "slot-type") (.-value t)]])
       (dom/data t "key")        (apply! [["set-key" (dom/data t "key") (.-value t)]]))))
 
 ;; ------------------------------------------------------------------- prompting

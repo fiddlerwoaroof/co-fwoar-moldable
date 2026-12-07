@@ -868,3 +868,47 @@
           (let [paned (ui/panes {:db db :schema {}} doc {})]
             (is (map? (get-in paned ["root" "presentation"])))
             (is (pos? @p-calls) "panes realizes native presentation map")))))))
+
+(deftest a-slot-says-what-it-holds
+  (let [doc {:ui/title "t"
+             :ui/state {:who nil :word nil}
+             :ui/slots {:who {:type :person :doc "the person picked"}}
+             :ui/layout [:stack [:object-view {:object [:state :who] :view "person-card"}]]}
+        library {:person-card {:presents :person :props {:object {:type :object :required true}} :layout [:stack]}
+                 :thing-card  {:presents :entity :props {:object {:type :object :required true}} :layout [:stack]}
+                 :year-card   {:presents :year :props {:object {:type :object :required true}} :layout [:stack]}}
+        said    (fn [doc] (mapv :message (ui/check doc library)))]
+    (testing "its presentation type, where the document says; a view's object, what the view presents"
+      (is (= {:who :person} (ui/slot-types doc)))
+      (is (= {} (ui/slot-types (dissoc doc :ui/slots))))
+      (is (= {:object :person} (ui/slot-types {:ui/view {:presents :person} :ui/state {:object nil}})))
+      (is (= {:object :person :who :person}
+             (ui/slot-types (assoc doc :ui/view {:presents :person})))))
+    (testing "a declaration is checked"
+      (is (empty? (said doc)))
+      (is (= ["no slot :nobody in :ui/state"] (said (assoc doc :ui/slots {:nobody {:type :person}}))))
+      (is (= 1 (count (said (assoc doc :ui/slots {:who :person})))))
+      (is (= 1 (count (said (assoc doc :ui/slots {:who {:type "person"}})))))
+      (is (= 1 (count (said (assoc doc :ui/slots {:who {:type :person :many true}})))))
+      (is (= 1 (count (said (assoc doc :ui/slots [:who]))))))
+    (testing "one type fits another where one is the other, or above it"
+      (let [supers {:author [:person] :person [:agent]}]
+        (is (ui/types-fit? supers :entity :person :person))
+        (is (ui/types-fit? supers :entity :author :person) "a view of an author may show what a slot of people holds")
+        (is (ui/types-fit? supers :entity :agent :author))
+        (is (ui/types-fit? supers :entity :entity :author) "what shows anything fits")
+        (is (not (ui/types-fit? supers :entity :author :year)))))
+    (testing "a view named for a slot that holds something else is a problem"
+      (is (empty? (ui/misfit-views doc library db)))
+      (is (empty? (ui/misfit-views (assoc-in doc [:ui/layout 1 1 :view] "thing-card") library db)))
+      (is (empty? (ui/misfit-views (-> doc (dissoc :ui/slots) (assoc-in [:ui/layout 1 1 :view] "year-card")) library db))
+          "a slot that does not say holds anything")
+      (is (= ["the view year-card presents :year, but the slot :who holds :person"]
+             (mapv :message (ui/misfit-views (assoc-in doc [:ui/layout 1 1 :view] "year-card") library db)))))
+    (testing "the designer says it with a command, and takes it back"
+      (let [typed (ui/edit (dissoc doc :ui/slots) library ["set-slot-type" "who" "person"])]
+        (is (= {:who {:type :person}} (:ui/slots typed)))
+        (is (= {:who {:type :agent}} (:ui/slots (ui/edit typed library ["set-slot-type" "who" ":agent"]))))
+        (is (not (contains? (ui/edit typed library ["set-slot-type" "who" ""]) :ui/slots)))
+        (is (not (contains? (ui/edit typed library ["remove-slot" "who"]) :ui/slots)) "a slot removed takes its type with it")
+        (is (thrown? Exception (ui/edit doc library ["set-slot-type" "nobody" "person"])))))))
