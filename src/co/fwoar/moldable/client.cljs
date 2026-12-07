@@ -298,7 +298,7 @@
         ;; address is the page's own
         (when-not (:route @rt)
           (.pushState js/history nil ""
-                      (str (dom/ui-href name) (when (seq given) (str "?" (dom/query-string given))))))
+                      (str (dom/ui-href name) (let [q (interact/state-query given)] (when (seq q) (str "?" q))))))
         (-> (dom/fetch-json (ui-path name given))
             (.then
              (fn [ui]
@@ -517,28 +517,17 @@
 
 (defn- accept-values!
   "A command's arguments, asked for in one sheet -> a promise of {argument
-  value} for every argument the sheet holds, rejected if it is cancelled. The
-  sheet shows all the command's arguments at once: what it already has is what a
-  field holds to begin with. It is the view that accepts the command (the server
-  draws it, given the arguments in hand), or, where no view does, a field for
-  each argument. A value comes back marked as one (\"=…\"), as what is typed into
-  any gadget is; an object comes back as its ref."
+  raw-text} for every argument the sheet holds, rejected if cancelled. The sheet
+  is the view that accepts the command (rendered by the server), or a field for each."
   [name cmd supplied at]
   (let [specs  (vec (get cmd "args"))
-        bare   (fn [v]
-                 (cond (and (map? v) (contains? v "value")) (str (get v "value"))
-                       (and (string? v) (str/starts-with? v "=")) (subs v 1)
-                       :else v))
-        given  (into {} (for [[i [arg _]] (map-indexed vector specs)
-                              :let [v (nth supplied i nil)]
-                              :when (or (string? v) (and (map? v) (contains? v "value")))]
-                          [arg v]))
+        given  (interact/supplied-args specs supplied)
         title  (or (get cmd "doc") name)
         values (fn [el sources]
-                 (into {} (for [[arg type] specs
+                 (into {} (for [[arg _] specs
                                 :let [v (sheet/live-value el (get sources arg arg))]
                                 :when (some? v)]
-                            [arg (if (= "any" type) {"value" v} (not-empty (str/trim v)))])))]
+                            [arg v])))]
     (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))))
         (.then (fn [view]
                  (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
@@ -548,7 +537,7 @@
                   (if (= "cancelled" (.-message e))
                     (throw e)
                     (-> (ask-in-sheet! {:title title
-                                        :html (sheet/fields (for [[arg _] specs] [arg (bare (get given arg))]))
+                                        :html (sheet/fields (for [[arg _] specs] [arg (interact/plain-value (get given arg))]))
                                         :ok title}
                                        at)
                         (.then (fn [el] (values el {}))))))))))
@@ -575,43 +564,22 @@
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
    (if-let [cmd (command-named name)]
-     (let [specs (vec (get cmd "args"))
-           ;; it asks in a sheet when it lacks an argument that is a value, or always
-           ;; does (:sheet) — once: what the sheet gave is not asked for again
-           wanting (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
-                         (map-indexed vector specs))]
-      (if (and (seq specs) (not (::accepted given)) (or wanting (get cmd "sheet")))
-        (-> (accept-values! name cmd (vec supplied) at)
-            (.then (fn [values]
-                     ;; the sheet held every argument: what it gave stands; what it left
-                     ;; empty — an object, to be pointed at — the command loop accepts
-                     (run-command! (into [name] (map-indexed (fn [i [arg type]]
-                                                               (if (contains? values arg)
-                                                                 (get values arg)
-                                                                 (or (nth supplied i nil) (when (= "any" type) {"value" ""}))))
-                                                             specs))
-                                   (assoc given ::accepted true) at)))
-            (.catch (fn [_] nil))) ; the sheet was cancelled
-     (let [gather (fn gather [i args]
-                    (if (= i (count specs))
-                      (js/Promise.resolve args)
-                      (let [[arg type] (specs i)
-                            v (nth supplied i nil)]
-                        (if (nil? v)
-                          (js-await [p (accept! type (str (or (get cmd "doc") name) ": " arg))]
-                            (gather (inc i) (assoc args arg p)))
-                          (gather (inc i)
-                                  (assoc args arg
-                                         (cond
-                                           (and (string? v) (contains? given v)) (get given v)
-                                           (and (map? v) (contains? v "object")) {:object (get v "object")
-                                                                                  :type (or (get v "type") (when (not= "any" type) type))
-                                                                                  :value? (boolean (get v "value"))
-                                                                                  :eid (get v "eid")
-                                                                                  :also (get v "also")}
-                                           (and (map? v) (contains? v "value"))  {:object (str (get v "value")) :value? true :eid nil}
-                                           (and (string? v) (str/starts-with? v "=")) {:object (subs v 1) :value? true :eid nil}
-                                           :else {:object v :eid nil})))))))
+     (let [specs (vec (get cmd "args"))]
+       (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
+         (-> (accept-values! name cmd (vec supplied) at)
+             (.then (fn [values]
+                      (run-command! (interact/accepted-command specs name (vec supplied) values)
+                                    (assoc given ::accepted true) at)))
+             (.catch (fn [_] nil))) ; the sheet was cancelled
+         (let [gather (fn gather [i args]
+                        (if (= i (count specs))
+                          (js/Promise.resolve args)
+                          (let [[arg type] (specs i)
+                                v (nth supplied i nil)]
+                            (if (nil? v)
+                              (js-await [p (accept! type (str (or (get cmd "doc") name) ": " arg))]
+                                (gather (inc i) (assoc args arg p)))
+                              (gather (inc i) (assoc args arg (interact/bound-arg given type v)))))))
            effects (fn effects [todo args changed?]
                      (if (empty? todo)
                        (js/Promise.resolve changed?)

@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]
@@ -801,3 +802,18 @@
                        "<span class=\"ui-label\">Who: Ada Grace</span>"))
     (is (= {"tag" "label" "kind" "text" "text" ["Who:" "Ada" "Grace"]}
            (select-keys (get (ui/panes snap (doc [:label {:source :people} "Who:"]) {}) "root") ["tag" "kind" "text"])))))
+
+(deftest interact-command-argument-helpers
+  (let [specs [["page" "entity"] ["note" "any"]]
+        pres  {:object "example-concept" :type "concept" :el :dom-node}
+        cmd   {"args" specs "sheet" false}]
+    (is (= pres (interact/bound-arg {"object" pres} "entity" "object")) "preserves browser presentation with :el")
+    (is (= {:object "hello" :value? true :eid nil} (interact/bound-arg {} "any" "=hello")))
+    (is (= {:object "hello" :value? true :eid nil} (interact/bound-arg {} "any" {"value" "hello"})))
+    (is (true? (interact/needs-sheet? cmd ["example-concept"])))
+    (is (false? (interact/needs-sheet? cmd ["example-concept" "=hi"])))
+    (is (= {"page" "example-concept"} (interact/supplied-args specs ["example-concept"])))
+    (is (= ["ann" "example-concept" {"value" "note text"}]
+           (interact/accepted-command specs "ann" ["example-concept"] {"page" "  " "note" "note text"})))
+    (is (= "a=1&b=two%20words" (interact/state-query {"b" "two words" "c" nil "a" "1"})))
+    (is (= {"a" "1" "b" "two words"} (interact/parse-query "a=1&b=two+words")))))

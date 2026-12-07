@@ -14,6 +14,7 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as mg]
+            [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.routes :as routes]
             [datascript.core :as d]
             [co.fwoar.moldable.ui :as ui])
@@ -223,12 +224,7 @@
   [snapshot command supplied]
   (let [{:keys [components]} (library)]
     (when-let [[tag d] (ui/accepting components command)]
-      (let [;; a value arrives tagged ({"value" text}) or marked ("=…"): the view is given what it says
-            plain (fn [v]
-                    (cond (and (map? v) (contains? v "value")) (str (get v "value"))
-                          (and (string? v) (str/starts-with? v "=")) (subs v 1)
-                          :else v))
-            {:keys [title doc args]} (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (plain v)])))
+      (let [{:keys [title doc args]} (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
             {:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
         {"title" title "html" html "args" args}))))

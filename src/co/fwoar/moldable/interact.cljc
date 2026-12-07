@@ -209,6 +209,170 @@
     (into [effect]
           (map-indexed (fn [i x] (if (and (>= i from) (string? x) (contains? args x)) (get args x) x)) xs))))
 
+(defn presentation
+  "A presentation map as the interaction model sees it: browser presentations
+  (with keyword `:object`) are returned unchanged (preserving `:el`), while
+  JSON-shaped maps are keywordized into `{:type :object :value? :eid :also :json}`."
+  [p]
+  (if (and (map? p) (contains? p :object))
+    p
+    (cond-> {:type (get p "type") :object (get p "object") :json p}
+      (get p "value")      (assoc :value? true)
+      (get p "eid")        (assoc :eid (get p "eid"))
+      (seq (get p "also")) (assoc :also (vec (get p "also"))))))
+
+(defn plain-value
+  "Unwrap a tagged value (`{\"value\" text}`) or marked string (`\"=text\"`) to its
+  plain text, leaving any other value unchanged."
+  [v]
+  (cond (and (map? v) (contains? v "value")) (str (get v "value"))
+        (and (string? v) (str/starts-with? v "=")) (subs v 1)
+        :else v))
+
+(defn bound-arg
+  "Turn a supplied command argument `v` for spec `type` into the interaction
+  model's representation:
+  - a name in `given` -> `(presentation (get given v))`
+  - an object/presentation map (`:object` or `\"object\"`) -> `(presentation ...)`
+  - a tagged value `{\"value\" text}` -> `{:object text :value? true :eid nil}`
+  - a marked string `\"=text\"` -> `{:object \"text\" :value? true :eid nil}`
+  - any other value -> `{:object v :type (when (not= \"any\" type) type) :eid nil}`"
+  [given type v]
+  (cond
+    (and (string? v) (contains? given v))
+    (presentation (get given v))
+
+    (and (map? v) (or (contains? v "object") (contains? v :object)))
+    (if (contains? v :object)
+      v
+      (presentation (cond-> v (and (nil? (get v "type")) (some? type) (not= "any" type)) (assoc "type" type))))
+
+    (and (map? v) (contains? v "value"))
+    {:object (str (get v "value")) :value? true :eid nil}
+
+    (and (string? v) (str/starts-with? v "="))
+    {:object (subs v 1) :value? true :eid nil}
+
+    :else
+    (cond-> {:object v :eid nil}
+      (and (some? type) (not= "any" type)) (assoc :type type))))
+
+(defn shown-value
+  "An argument as the command has it, as a sheet or confirmation shows it: a name
+  in `given` as its presentation's object, a tagged or marked value as its plain text."
+  [given type v]
+  (when (some? v) (:object (bound-arg given type v))))
+
+(defn needs-sheet?
+  "Whether running `cmd` with `supplied` arguments should open a sheet: true when
+  `cmd` has arguments and either declares `:sheet` or lacks an `:any` value arg."
+  [cmd supplied]
+  (let [specs (vec (get cmd "args"))]
+    (boolean (and (seq specs)
+                  (or (get cmd "sheet")
+                      (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
+                            (map-indexed vector specs)))))))
+
+(defn supplied-args
+  "The arguments already held for a command as `{arg v}` (strings or tagged
+  values) to pass to `/api/ui-accept`."
+  [specs supplied]
+  (into {} (for [[i [arg _]] (map-indexed vector specs)
+                 :let [v (nth supplied i nil)]
+                 :when (or (string? v) (and (map? v) (contains? v "value")))]
+             [arg v])))
+
+(defn accepted-command
+  "Turn a command's sheet `values` (`{argument text}`) into `[name arg ...]`: a
+  value (type `\"any\"`) is tagged `{\"value\" text}`; an object is the trimmed ref
+  typed, or what the command already had (`supplied`) if left empty."
+  [specs name supplied values]
+  (into [name]
+        (map-indexed (fn [i [arg type]]
+                       (let [had (nth supplied i nil)]
+                         (if (contains? values arg)
+                           (let [v (str (get values arg))]
+                             (if (= "any" type)
+                               {"value" v}
+                               (or (not-empty (str/trim v)) had)))
+                           (or had (when (= "any" type) {"value" ""})))))
+                     specs)))
+
+(defn prepare-sheet
+  "Prepare a sheet's title, argument->live-source map (`reads`), and initial
+  gadget live values (`live`) from `asking` (`{\"command\" \"doc\" \"args\"}`) and
+  the accepting view pane tree `view` (or nil when no view accepts the command)."
+  [asking view]
+  (let [doc    (or (get asking "doc") (get asking "command") "")
+        fields (get asking "args")
+        as-text (fn [v]
+                  (cond (nil? v)     ""
+                        (boolean? v) (if v "true" "false")
+                        (number? v)  (let [d (double v)
+                                           fl (#?(:clj Math/floor :cljs js/Math.floor) d)
+                                           ab (#?(:clj Math/abs :cljs js/Math.abs) d)]
+                                       (if (and (== d fl) (< ab 1e15))
+                                         (str (long d))
+                                         (str v)))
+                        (string? v)  v
+                        :else        (str v)))]
+    (if (map? view)
+      (let [held (reduce (fn [acc x]
+                           (if-let [g (and (map? x) (get x "gadget"))]
+                             (if-let [live (get g "live")]
+                               (assoc acc live (as-text (get g "value")))
+                               acc)
+                             acc))
+                         {}
+                         (tree-seq coll? #(if (map? %) (vals %) %) (get view "root")))]
+        {"title" (or (get view "title") doc)
+         "reads" (into {} (for [[k v] (get view "args") :when (string? v)] [(str k) v]))
+         "live"  held})
+      {"title" doc
+       "reads" (into {} (for [{:strs [arg]} fields :when (string? arg)] [arg arg]))
+       "live"  (into {} (for [{:strs [arg value]} fields :when (string? arg)] [arg (or value "")]))})))
+
+(defn decode-component [s]
+  (try
+    #?(:cljs (js/decodeURIComponent s)
+       :clj  (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
+    (catch #?(:clj Exception :cljs :default) _ s)))
+
+(defn- encode-query-component [s]
+  #?(:cljs (js/encodeURIComponent (str s))
+     :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+               (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
+               (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))))
+
+(defn parse-query
+  "Decode a URL query string (`a=1&b=two+words`, without leading `?`) into
+  `{name value}`, matching `URLSearchParams` (`+` or `%20` as space; last value wins)."
+  [raw]
+  (if (str/blank? raw)
+    {}
+    (let [spaced (fn [s] (decode-component (str/replace s "+" " ")))]
+      (reduce (fn [acc pair]
+                (if (str/blank? pair)
+                  acc
+                  (let [eq (str/index-of pair "=")
+                        k  (if eq (subs pair 0 eq) pair)
+                        v  (if eq (subs pair (inc eq)) "")]
+                    (assoc acc (spaced k) (spaced v)))))
+              {}
+              (str/split raw #"&")))))
+
+(defn state-query
+  "Encode non-nil state slots (`{slot value}`) as a canonical query string sorted
+  by slot name, or `\"\"` when empty."
+  [state]
+  (->> (sort-by (comp str key) state)
+       (keep (fn [[k v]]
+               (when (some? v)
+                 (str (encode-query-component (if (keyword? k) (name k) (str k)))
+                      "="
+                      (encode-query-component v)))))
+       (str/join "&")))
+
 ;; ---------------------------------------------------------------- the designer
 
 (defn drop-zone

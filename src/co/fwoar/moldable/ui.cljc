@@ -2895,11 +2895,7 @@
   marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state)."
   [snapshot library command supplied opts]
   (when-let [[tag d] (accepting library command)]
-    (let [bare (fn [v]
-                 (cond (and (map? v) (contains? v "value")) (str (get v "value"))
-                       (and (string? v) (str/starts-with? v "=")) (subs v 1)
-                       :else v))
-          {:keys [title doc args]} (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (bare v)])))]
+    (let [{:keys [title doc args]} (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))]
       (assoc (panes snapshot doc (assoc opts :library library))
              "title" title
              "args" args))))
