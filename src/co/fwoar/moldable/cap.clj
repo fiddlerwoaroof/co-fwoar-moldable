@@ -201,9 +201,10 @@
 
 (defn allowed-ops
   "The keeper's operations that a list of caveats leaves open (ignoring ns, model and time)."
-  [{:keys [ops]} caveats]
-  (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")) caveats)]
-    (filterv (fn [op] (every? #(holds? % {:op op}) general)) ops)))
+  ([keeper caveats] (allowed-ops keeper caveats nil))
+  ([{:keys [ops]} caveats ctx]
+   (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")) caveats)]
+     (filterv (fn [op] (every? #(holds? % (assoc ctx :op op)) general)) ops))))
 
 ;; ------------------------------------------------------------------------ CLI
 
