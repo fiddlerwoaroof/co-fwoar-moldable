@@ -1711,6 +1711,20 @@
                                 (catch #?(:clj Exception :cljs :default) e
                                   {"error" (or (ex-message e) (str e))}))))))
 
+(defn- realize-pane
+  "Realize lazy pane values and strip keyword scratch keys kept only for `:html`."
+  [x]
+  (cond
+    (delay? x)      (let [v @x] (when (some? v) (realize-pane v)))
+    (map? x)        (into {}
+                          (for [[k v] x
+                                :when (not (keyword? k))
+                                :let [v' (if (delay? v) @v v)]
+                                :when (or (not (delay? v)) (some? v'))]
+                            [k (realize-pane v')]))
+    (sequential? x) (mapv realize-pane x)
+    :else           x))
+
 (defn- pane
   "A node's pane: {\"tag\" \"kind\" \"path\" (its place in the document's own layout,
   when it has one) \"of\" (the composite it was expanded from) \"props\"}, then what
@@ -1731,7 +1745,7 @@
                :container {"children" (mapv #(pane env %) children)}
                :text      {"text" (mapv str children)}
                {})
-             (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children))
+             (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
       (assoc base "html" (draw env node)))))
 
 (defn- pane-instance
@@ -1884,12 +1898,7 @@
         s (apply str (map (fn [c] (if (re-matches #"[\p{L}\p{N}]" (str c)) c \-)) s))]
     (-> s (str/replace #"-+" "-") (str/replace #"^-|-$" ""))))
 
-(defn markdown-page
-  "A Markdown text read and drawn -> {:html :doc (the tree as data, for a port that
-  draws it natively: co.fwoar.moldable.markdown-data) :headings [{:level :id :text} ...]
-  :marks [] :mark-texts [] :kind nil :text :source}: what the :page capability
-  gives of an object's text. A heading's id is its slug, numbered where an
-  earlier heading has it."
+(defn- markdown-page*
   [text]
   (let [parsed (gfm/parse (str text))
         used   (volatile! {})
@@ -1909,15 +1918,27 @@
                    :else (into [(first n) (second n)] (map give) (drop 2 n))))
         tree   (give parsed)
         id-of  (fn [[_ attrs]] (:id attrs))]
-    {:html       (gfm/html tree {:heading-id id-of
-                                 :attributes (markdown-presentations/attributes)})
-     :doc        (markdown-data/data tree {:presentation (partial markdown-presentations/presentation {})})
+    {:tree       tree
+     :id-of      id-of
      :headings   @found
      :marks      []
      :mark-texts []
      :kind       nil
      :text       (str/trim (md/text-of tree))
      :source     (str text)}))
+
+(defn markdown-page
+  "A Markdown text read and drawn -> {:html :doc (the tree as data, for a port that
+  draws it natively: co.fwoar.moldable.markdown-data) :headings [{:level :id :text} ...]
+  :marks [] :mark-texts [] :kind nil :text :source}: what the :page capability
+  gives of an object's text. A heading's id is its slug, numbered where an
+  earlier heading has it."
+  [text]
+  (let [{:keys [tree id-of] :as p} (markdown-page* text)]
+    (-> (dissoc p :tree :id-of)
+        (assoc :html (gfm/html tree {:heading-id id-of
+                                     :attributes (markdown-presentations/attributes)})
+               :doc  (markdown-data/data tree {:presentation (partial markdown-presentations/presentation {})})))))
 
 (capability! :markdown
   "(fn [text]) -> a piece of Markdown drawn (HTML): for a component that holds text and not an object."
@@ -1935,7 +1956,11 @@
     (fn [ref]
       (page-of env :page ref
                (fn [ref] (when-let [text (when-let [text-of (:text (:given env))] (text-of ref))]
-                           (markdown-page text)))))))
+                           (let [{:keys [tree id-of] :as p} (markdown-page* text)]
+                             (-> (dissoc p :tree :id-of)
+                                 (assoc :html (delay (gfm/html tree {:heading-id id-of
+                                                                     :attributes (markdown-presentations/attributes)}))
+                                        :doc  (delay (markdown-data/data tree {:presentation (partial markdown-presentations/presentation {})})))))))))))
 
 ;; --------------------------------------------------------- the first components
 
@@ -2136,9 +2161,10 @@
                (let [html (markdown (markdown-text text source))] (if plain html (str "<div class=\"ui-markdown\">" html "</div>")))
                (nil? object) "<p class=\"g-empty\">no page chosen</p>"
                :else (if-let [{:keys [html]} (page object)]
-                       (if plain
-                         html
-                         (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>"))
+                       (let [html (if (delay? html) @html html)]
+                         (if plain
+                           html
+                           (str "<div class=\"ui-markdown\" data-ref=\"" (esc object) "\">" html "</div>")))
                        ;; its text is not at hand: whoever is drawing fetches it and draws again
                        (str "<div class=\"ui-markdown ui-waiting\" data-ref=\"" (esc object) "\"></div>"))))
    ;; a native port draws the document itself, from its tree as data; what is not a
@@ -2147,10 +2173,13 @@
            (cond
              (and (nil? object) (or (some? text) source)) {"doc" (markdown-doc (markdown-text text source))}
              (nil? object)                    {"empty" "no page chosen"}
-             :else (let [{:keys [doc html]} (page object)]
-                     (cond doc  {"object" object "doc" doc}
-                           html {"object" object "html" (str "<div class=\"ui-markdown\">" html "</div>")}
-                           :else {"object" object "waiting" true}))))})
+             :else (let [{:keys [doc html]} (page object)
+                         doc (if (delay? doc) @doc doc)]
+                     (if doc
+                       {"object" object "doc" doc}
+                       (if-let [html (if (delay? html) @html html)]
+                         {"object" object "html" (str "<div class=\"ui-markdown\">" html "</div>")}
+                         {"object" object "waiting" true})))))})
 
 ;; A query written and run. A component starts no query of its own: this one is
 ;; handed the ability to run the text it is given (:query), under the limits any
@@ -2261,10 +2290,12 @@
               (or cmd-a live-a)
               hint ">" (esc (str value)) "</textarea>")
          (str "<input type=\"text\""
-              (cond value-changed (str " value=\"" (esc (str value)) "\"")
+              live-a
+              (cond value-changed     (str " value=\"" (esc (str value)) "\"")
                     (seq (str value)) (str " value=\"" (esc (str value)) "\""))
-              (or cmd-a (str live-a hint " spellcheck=\"false\" autocomplete=\"off\""))
-              (when value-changed hint)
+              (if cmd-a
+                (str cmd-a hint)
+                (str hint " spellcheck=\"false\" autocomplete=\"off\""))
               " />")))
 
      "option-pane"
@@ -2317,7 +2348,7 @@
                      (str "<label class=\"ui-input\"><span class=\"ui-label\">" (esc label) "</span>"
                           "<input type=\"text\" data-field=\"" (esc field) "\""
                           (when placeholder (str " placeholder=\"" (esc placeholder) "\""))
-                          (when-not (= "doc" field) " spellcheck=\"false\"")
+                          (when-not (#{"doc" "value"} field) " spellcheck=\"false\"")
                           " autocomplete=\"off\"></label>"))))
           (gadget-html send)
           "</div>"))))
@@ -3051,14 +3082,14 @@
            :label {:type :string :doc "a label before it"}
            :empty {:type :string :doc "what to say while the slot is empty"}}
    :prepare (fn [_ {:keys [slot label empty]} _]
-              (let [{:keys [value presentation]} slot
-                    shown (presentation)]
-                (cond-> {"slot" (name (:name slot)) "empty" (or empty "nothing chosen")}
+              (let [{:keys [value presentation]} slot]
+                (cond-> {"slot"         (name (:name slot))
+                         "empty"        (or empty "nothing chosen")
+                         "presentation" (delay (presentation))}
                   label         (assoc "label" label)
                   (some? value) (assoc "value" (plain value)
                                        "text" (str (slot-value value))
-                                       "clear" (gadget "push-button" :label "clear" :activate ["clear-slot" (name (:name slot))]))
-                  shown         (assoc "presentation" shown))))
+                                       "clear" (gadget "push-button" :label "clear" :activate ["clear-slot" (name (:name slot))])))))
    :html (fn [{:strs [slot empty label text clear] :as data} _ {slot-handle :slot} _]
            (str "<div class=\"ui-value\" data-slot=\"" (esc slot) "\">"
                 (when label (str "<span class=\"ui-label\">" (esc label) "</span> "))

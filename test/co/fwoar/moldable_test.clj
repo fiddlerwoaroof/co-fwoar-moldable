@@ -13,6 +13,7 @@
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.ui :as ui]
+            [co.fwoar.moldable.views :as views]
             [datascript.core :as d]))
 
 (def db
@@ -831,3 +832,39 @@
            (interact/accepted-command specs "ann" ["example-concept"] {"page" "  " "note" "note text"})))
     (is (= "a=1&b=two%20words" (interact/state-query {"b" "two words" "c" nil "a" "1"})))
     (is (= {"a" "1" "b" "two words"} (interact/parse-query "a=1&b=two+words")))))
+
+(deftest html-draw-avoids-pane-only-work-and-keeps-facts-of-and-field-markup
+  (adapt!)
+  (testing ":field writes data-live= before value= in HTML"
+    (let [doc  {:ui/title "f"
+                :ui/layout [:field {:as :note :value "hello" :placeholder "note"}]}
+          html (:html (ui/render {:db db :schema {}} doc {}))]
+      (is (str/includes? html "<input type=\"text\" data-live=\"note/value\" value=\"hello\" placeholder=\"note\" spellcheck=\"false\" autocomplete=\"off\" />"))))
+  (testing ":facts-of value field omits spellcheck=\"false\" as form-html did not before 88b013ae"
+    (let [doc  {:ui/title "f"
+                :ui/layout [:facts-of {:object "ada"}]}
+          html (:html (ui/render {:db db :schema {:person/name {:db/valueType :db.type/string :graph/layer :llm}}}
+                                 doc
+                                 {:facts (fn [held]
+                                           {"ref" held
+                                            "exists" true
+                                            "editable" true
+                                            "attributes" [":person/name"]
+                                            "facts" []})}))]
+      (is (str/includes? html "<input type=\"text\" data-field=\"value\" autocomplete=\"off\">"))))
+  (testing ":value skips :presentation on HTML draw while panes still emits presentation"
+    (let [doc     {:ui/title "v" :ui/state {:x "ada"} :ui/layout [:value {:slot :x}]}
+          doc-str {:ui/title "v" :ui/state {:x "=raw"} :ui/layout [:value {:slot :x}]}
+          p-calls (atom 0)]
+      (is (nil? (get-in (ui/panes {:db db :schema {}} doc-str {}) ["root" "presentation"])))
+      (is (str/includes? (:html (ui/render {:db db :schema {}} doc-str {})) "raw"))
+      (let [orig views/presentation]
+        (with-redefs [views/presentation
+                      (fn [& args] (swap! p-calls inc) (apply orig args))]
+          (reset! p-calls 0)
+          (let [html (:html (ui/render {:db db :schema {}} doc {}))]
+            (is (str/includes? html "data-pt=\"person\""))
+            (is (zero? @p-calls) "HTML draw does not build native presentation map"))
+          (let [paned (ui/panes {:db db :schema {}} doc {})]
+            (is (map? (get-in paned ["root" "presentation"])))
+            (is (pos? @p-calls) "panes realizes native presentation map")))))))
