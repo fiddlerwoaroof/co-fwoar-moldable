@@ -32,7 +32,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"auth" false "signed_in" false "ops" ["read" "edit" "design"]} (body (get* "/api/session"))))
@@ -44,7 +44,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))

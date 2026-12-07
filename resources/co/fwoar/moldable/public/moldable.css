@@ -2102,3 +2102,84 @@ dialog.ui-sheet::backdrop {
     max-height: var(--ui-view-max, 28rem);
   }
 }
+
+/* ---- more ways to lay out: a panel, tiles, tabs, what folds away; a rule, a link ---- */
+/* a panel's body is a view's: the same edge, the same card, and it is what scrolls */
+.ui-root .ui-panel > .ui-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  max-height: var(--ui-view-max, 28rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  background: var(--paper-card, #fbf7ee);
+  padding: 0.6rem 0.9rem;
+}
+.ui-stack.ui-fill .ui-panel > .ui-panel-body {
+  max-height: none;
+  min-height: 0;
+}
+/* as many tiles to a line as the box has room for, all of one width */
+.ui-tiles {
+  --ui-tile: 14rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--ui-tile), 100%), 1fr));
+  gap: 1rem 1.2rem;
+  align-items: start;
+}
+.ui-tiles-small {
+  --ui-tile: 8rem;
+}
+.ui-tiles-large {
+  --ui-tile: 22rem;
+}
+.ui-tile {
+  min-width: 0;
+}
+.ui-tabbed > .ui-tab-body {
+  min-width: 0;
+}
+.ui-details {
+  border-top: 1px solid var(--rule);
+  padding: 0.35rem 0 0;
+}
+.ui-details > summary {
+  cursor: pointer;
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  padding: 0.2rem 0;
+}
+.ui-details > summary:hover {
+  color: var(--oxblood);
+}
+.ui-details > .ui-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  padding: 0.5rem 0 0.3rem;
+}
+.ui-divider {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 0.2rem 0;
+  width: 100%;
+}
+.ui-link {
+  color: var(--oxblood);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+@media (pointer: coarse) {
+  .ui-details > summary,
+  .ui-link {
+    min-height: 2.75rem;
+    display: flex;
+    align-items: center;
+  }
+}

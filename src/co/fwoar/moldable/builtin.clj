@@ -10,6 +10,7 @@
     schema   the graph's attributes
     import   data brought in from a file
     moldable the UIs themselves, as the graph has them: documents, views, components
+    layout   the ways a document is laid out, each used once
 
   and, as views of any object, object-facts and object-text. An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
@@ -21,7 +22,7 @@
 (defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
 
 (defn documents "The documents the framework comes with -> {name EDN-text}." []
-  (into (sorted-map) (for [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable"]
+  (into (sorted-map) (for [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable" "layout"]
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 

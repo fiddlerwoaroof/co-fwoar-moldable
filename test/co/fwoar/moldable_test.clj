@@ -268,6 +268,43 @@
     (is (= ["sidebar" "main"] (map #(get % "tag") (get-in (ui/panes {:db db :schema {}} doc {}) ["root" "children"]))))
     (is (seq (ui/check {:ui/title "t" :ui/layout [:el {:tag "main"}]} nil)) "there is no plain element to make a frame of")))
 
+(deftest more-ways-to-lay-out
+  (adapt!)
+  (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:heading {:level 3} "a person"]}
+                 :person-line {:presents :person :title "Line" :order 60 :props {:object {:type :object}}
+                               :layout [:text "one line"]}}
+        doc     {:ui/title "Laid out" :ui/state {:tab nil :who "ada"}
+                 :ui/layout [:stack
+                             [:tabs {:titles ["One" "Two"] :slot :tab} [:text "first"] [:text "second"]]
+                             [:tiles {:size "huge"} [:text "a"] [:text "b"]]
+                             [:panel {:title "Framed"} [:text "in"]]
+                             [:details {:summary "More" :open true} [:divider] [:link {:to "/ui/browse" :label "Browse"}]]
+                             [:object-view {:object [:state :who]}]
+                             [:object-view {:object [:state :who] :view "person-line"}]
+                             [:object-view {:object [:state :who] :view "no-such-view" :empty "no such view"}]]}
+        draw    (fn [state] (:html (ui/render {:db db :schema {}} doc {:library library :state state})))
+        kids    (get-in (ui/panes {:db db :schema {}} doc {:library library :state {:tab "=Two"}}) ["root" "children"])]
+    (is (empty? (ui/check doc library)))
+    (testing "tabs show one child: the first, then the one whose title the slot holds"
+      (is (str/includes? (draw {}) "<p>first</p>"))
+      (is (not (str/includes? (draw {}) "<p>second</p>")))
+      (is (str/includes? (draw {:tab "=Two"}) "<div class=\"ui-tab-body\" role=\"tabpanel\"><p>second</p></div>"))
+      (is (= 1 (get (first kids) "shown")))
+      (is (= ["set-slot" "tab" "=One"] (get-in (first kids) ["tabs" 0 "activate"])) "a tab is a gadget: its command puts its title in the slot")
+      (is (= 2 (count (get (first kids) "children"))) "a port is given every child, and shows the one"))
+    (testing "tiles, a panel, what folds, a rule and a link"
+      (is (str/includes? (draw {}) "<div class=\"ui-tiles ui-tiles-medium\"><div class=\"ui-tile\"><p>a</p></div>") "a size it does not know is the middle one")
+      (is (str/includes? (draw {}) "<section class=\"ui-panel\"><header class=\"ui-view-head\"><h3 class=\"ui-title\">Framed</h3></header>"))
+      (is (str/includes? (draw {}) "<details class=\"ui-details\" open><summary>More</summary>"))
+      (is (str/includes? (draw {}) "<hr class=\"ui-divider\"><a class=\"ui-link\" href=\"/ui/browse\">Browse</a>")))
+    (testing "an object through one of its type's views: the first, or the one named"
+      (is (str/includes? (draw {}) "<h3>a person</h3>"))
+      (is (str/includes? (draw {}) "<p>one line</p>"))
+      (is (str/includes? (draw {}) "<p class=\"g-empty\">no such view</p>"))
+      (is (= ["person-card" "person-line" nil] (map #(get % "view") (drop 4 kids))))
+      (is (= "heading" (get-in (nth kids 4) ["pane" "tag"])) "its pane is the view's own"))))
+
 (deftest controls-regions-and-inspectors-are-panes-too
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}

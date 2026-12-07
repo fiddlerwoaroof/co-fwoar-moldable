@@ -2645,6 +2645,92 @@
    :pane (fn [_ _ _] {})})
 
 
+;; ------------------------------------------------------ more ways to lay out
+;;
+;; With :stack, :row, :section and :measure, the containers a document is laid out
+;; with: a panel beside views, tiles, tabs, what folds away. And two plain things
+;; to put in them: a rule and a link.
+
+(register! :panel
+  {:kind :container
+   :doc "its children framed as a view is — a heading of the same height, then a body that scrolls — so anything set beside a view begins and ends with it"
+   :props {:title {:type :string :required true :doc "the panel's heading"}}
+   :render (fn [{:keys [draw]} {:keys [title]} children]
+             (str "<section class=\"ui-panel\"><header class=\"ui-view-head\"><h3 class=\"ui-title\">" (esc title) "</h3></header>"
+                  "<div class=\"ui-panel-body\">" (apply str (map draw children)) "</div></section>"))
+   :pane (fn [_ {:keys [title]} _] {"title" (str title)})})
+
+(def ^:private tile-sizes "How wide a tile is at least, by name." #{"small" "medium" "large"})
+
+(register! :tiles
+  {:kind :container
+   :doc "children as tiles of one width, as many to a line as the box has room for, the rest on the lines after: cards, counts, anything of which there are several alike"
+   :props {:size {:type :string :doc "the least a tile is wide: \"small\", \"medium\" (the default) or \"large\""}}
+   :render (fn [{:keys [draw]} {:keys [size]} children]
+             (str "<div class=\"ui-tiles ui-tiles-" (if (tile-sizes size) size "medium") "\">"
+                  (apply str (map #(str "<div class=\"ui-tile\">" (draw %) "</div>") children)) "</div>"))
+   :pane (fn [_ {:keys [size]} _] {"size" (if (tile-sizes size) size "medium")})})
+
+(defn- tab-shown
+  "Which of a :tabs' children is shown: the one whose title its slot holds, else the first."
+  [titles slot]
+  (let [held (str (slot-value (:value slot)))
+        at   (first (keep-indexed (fn [i t] (when (= t held) i)) titles))]
+    (or at 0)))
+
+(register! :tabs
+  {:kind :container
+   :doc "its children one at a time, a tab for each: the one whose tab was chosen is shown, the first to begin with. Which is shown is in a slot, so it is in the address and comes back with it"
+   :props {:titles {:type :value :required true :doc "what each child's tab is called, in order: [\"Works\" \"Circle\"]"}
+           :slot   {:type :slot :required true :doc "the slot that holds the title of the one shown"}}
+   :render (fn [{:keys [draw]} {:keys [titles slot]} children]
+             (let [titles (mapv str (when (sequential? titles) titles))
+                   shown  (tab-shown titles slot)]
+               (str "<div class=\"ui-tabbed\" data-slot=\"" (esc (name (:name slot))) "\"><div class=\"ui-tabs\" role=\"tablist\">"
+                    (apply str (map-indexed
+                                (fn [i title]
+                                  (str "<button role=\"tab\"" (when (= i shown) " class=\"active\"")
+                                       " aria-selected=\"" (if (= i shown) "true" "false") "\""
+                                       (command-attr ["set-slot" (name (:name slot)) (str value-mark title)]) ">" (esc title) "</button>"))
+                                titles))
+                    "</div><div class=\"ui-tab-body\" role=\"tabpanel\">"
+                    (when-let [child (nth (vec children) shown nil)] (draw child))
+                    "</div></div>")))
+   ;; every child's pane is carried; a port shows the one chosen and runs a tab's command
+   :pane (fn [_ {:keys [titles slot]} _]
+           (let [titles (mapv str (when (sequential? titles) titles))]
+             {"slot"  (name (:name slot))
+              "shown" (tab-shown titles slot)
+              "tabs"  (vec (for [title titles]
+                             (gadget "push-button" :label title
+                                     :activate ["set-slot" (name (:name slot)) (str value-mark title)])))}))})
+
+(register! :details
+  {:kind :container
+   :doc "its children folded away under a line that says what they are, opened by whoever wants them: what is secondary, or long"
+   :props {:summary {:type :string :required true :doc "the line that is always shown"}
+           :open    {:type :value :doc "true: open to begin with"}}
+   :render (fn [{:keys [draw]} {:keys [summary open]} children]
+             (str "<details class=\"ui-details\"" (when open " open") "><summary>" (esc summary) "</summary>"
+                  "<div class=\"ui-details-body\">" (apply str (map draw children)) "</div></details>"))
+   :pane (fn [_ {:keys [summary open]} _] {"summary" (str summary) "open" (boolean open)})})
+
+(register! :divider
+  {:kind :control
+   :doc "a rule between what is above it and what is below"
+   :props {}
+   :prepare (fn [_ _ _] {})
+   :html (fn [_ _ _ _] "<hr class=\"ui-divider\">")})
+
+(register! :link
+  {:kind :control
+   :doc "one link: to an address of the application (a screen, a page), followed through its routes"
+   :props {:to    {:type :string :required true :doc "the address: \"/ui/browse\""}
+           :label {:type :string :doc "what it says (the address, if absent)"}}
+   :prepare (fn [_ {:keys [to label]} _] {"address" (str to) "label" (str (or label to))})
+   :html (fn [{:strs [address label]} _ _ _]
+           (str "<a class=\"ui-link\" href=\"" (esc address) "\">" (esc label) "</a>"))})
+
 ;; ------------------------------------------------- sheets, and accepting values
 ;;
 ;; A sheet is a surface over the UI: a :dialog shows any components in one. A
@@ -3138,6 +3224,37 @@
                title        (assoc "title" title)
                (and title ref) (assoc "clear" (gadget "push-button" :label "clear"
                                                       :activate ["clear-slot" (name (:name slot))])))))})
+
+(defn- view-named
+  "Of an object's views (the :inspect capability's), the one a document names by
+  its tag, or the first — the one its type is most specifically shown by — where
+  it names none. nil where it names one the object has not."
+  [views view]
+  (if (seq (str view))
+    (first (filter #(= (name (:tag %)) (str view)) views))
+    (first views)))
+
+(register! :object-view
+  {:kind :control
+   :doc "an object through one of the views that present its type — the one named, or the first its type has (the most specific). In place of naming a view's component for each kind of object: the same node shows a person by a person's view and a work by a work's. Which view is the document's choice, made where it is designed; a reader is given no picker (an :inspector gives one)"
+   :needs #{:inspect}
+   :props {:object {:type :object :required true :doc "the object: a ref, or [:state slot] for the one a slot holds"}
+           :view   {:type :string :is "view" :doc "the view, by its component's name (\"person-works\"): one that presents the object's type. The first of its views if absent"}
+           :empty  {:type :string :doc "what to say while there is no object, or none of its views is the one named (nothing, if absent)"}}
+   :prepare (fn [{:keys [inspect]} {:keys [object view empty]} _]
+              (let [{:keys [views]} (when (some? object) (inspect (str object)))
+                    found (view-named views view)]
+                (cond-> {}
+                  (some? object) (assoc "object" (str object))
+                  found          (assoc "view" (name (:tag found)) "title" (:title found) "pane" ((:pane found)))
+                  (and (not found) empty) (assoc "empty" empty))))
+   ;; the view's own drawing, with nothing of this component's around it
+   :html (fn [{:strs [empty]} {:keys [inspect]} {:keys [object view]} _]
+           (let [{:keys [views]} (when (some? object) (inspect (str object)))
+                 found (view-named views view)]
+             (cond found ((:draw found))
+                   empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
+                   :else "")))})
 
 (defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
   (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))

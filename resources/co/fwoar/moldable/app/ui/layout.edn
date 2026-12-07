@@ -1,0 +1,41 @@
+;; The ways a document is laid out, each used once, over whatever graph there is. One of the
+;; screens the framework comes with (co.fwoar.moldable.builtin): nothing here names an
+;; attribute of any application — what there is to show is asked of the data (the types
+;; objects have) and of the schema, whose attributes are entities.
+{:ui/title "Layout"
+ :ui/doc   "The ways a document is laid out, each used once over whatever graph there is: tiles, tabs, a panel beside a view, what folds away, a rule, a link — and the object you click, through the first of the views that present its type."
+ :ui/exemplifies [:tiles :tabs :panel :details :divider :link :object-view]
+ :ui/state {:tab nil :object nil}
+ :ui/sources
+ {:objects    {:query [:find (count ?e) . :where [?e :entity/isa]]}
+  :types      {:query [:find (count-distinct ?t) . :where [_ :entity/isa ?t]]}
+  :attributes {:query [:find (count ?s) . :where [?s :attr/ident]]}
+  :kinds      {:query [:find ?t (count ?e) :where [?e :entity/isa ?t]]}
+  :all        {:query [:find ?e :where [?e :entity/isa]]}}
+ :ui/commands
+ {:show-object {:doc "Show this object here" :args [[:object :entity]] :do [[:set :object :object]]}}
+ :ui/translators
+ [{:from :entity :gesture :select :command [:show-object :object]}]
+ :ui/layout
+ [:stack
+  ;; several things alike: as many to a line as there is room for
+  [:tiles {:size "small"}
+   [:stat {:source :objects :label "objects"}]
+   [:stat {:source :types :label "types"}]
+   [:stat {:source :attributes :label "attributes"}]]
+  ;; one at a time: which is shown is in a slot, and so in the address
+  [:tabs {:titles ["Types" "Objects"] :slot :tab}
+   [:row {:ratio [3 2] :align "stretch"}
+    [:table {:source :kinds :title "Types" :columns ["type" "objects"]}]
+    ;; framed as the view beside it is, so the two begin and end together
+    [:panel {:title "About"}
+     [:text "Every object has its types, and the types are what its views are found by."]
+     [:divider]
+     [:link {:to "/ui/browse" :label "Browse the graph"}]]]
+   [:row {:ratio [2 3] :align "stretch"}
+    [:list {:source :all :title "Objects"}]
+    [:panel {:title "The one you click"}
+     [:object-view {:object [:state :object] :empty "click an object to see it here"}]]]]
+  ;; what is secondary folds away
+  [:details {:summary "How this is laid out"}
+   [:text "A stack of three: tiles, tabs, and this. Each tab is a row of a view and a panel."]]]}
