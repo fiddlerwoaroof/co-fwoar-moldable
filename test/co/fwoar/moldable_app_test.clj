@@ -8,6 +8,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.app :as app]
             [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.models :as models]
@@ -32,7 +33,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"auth" false "signed_in" false "ops" ["read" "edit" "design"]} (body (get* "/api/session"))))
@@ -44,7 +45,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["browse" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))
@@ -466,5 +467,41 @@
         (is (< (count (:body r3)) (count (:body r2))))
         (is (some #(true? (get % "reuse")) (tree-seq map? #(get % "children") (get d2 "records")))
             "unchanged sibling subtree emits reuse stub"))
+      (finally
+        (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
+
+(deftest graph-pull-filters-sensitive-and-describe-ui-renders-presentations
+  (let [root (temp-dir)
+        _    (.mkdirs (io/file root "graph" "authored"))
+        _    (spit (io/file root "graph" "schema.json")
+                   (json/write-str (assoc (json/read-str (slurp (io/resource "co/fwoar/moldable/app/schema.json")))
+                                          ":item/secret" {":graph/layer" "authored" ":graph/sensitive" true})))
+        _    (spit (io/file root "graph" "authored" "0001.json")
+                   (json/write-str [{":type/name" "item"}
+                                    {":object/id" "item:1" ":object/title" "Bottle" ":object/type" "item" ":item/secret" 420}
+                                    {":object/id" "item:2" ":object/title" "Crate" ":object/type" "item"}]))
+        h    (app/handler root {:auth? false})
+        get* (fn [uri & [qs]] (h {:request-method :get :uri uri :query-string qs}))
+        post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
+        body (fn [r] (json/read-str (:body r)))]
+    (try
+      (post "/api/facts" {"assert" {"ref" "item:1" "attr" ":object/links" "value" "item:2"}})
+      (let [eid (ffirst (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str ["[:find ?e :where [?e :object/id \"item:1\"]]"]) "UTF-8")))) "result"))
+            pulled (get (body (get* "/api/graph" (str "fn=pull&args=" (java.net.URLEncoder/encode (json/write-str [eid]) "UTF-8")))) "result")]
+        (is (= "item:1" (get pulled ":object/id")))
+        (is (not (contains? pulled ":item/secret")) "graph-call pull omits :graph/sensitive attributes"))
+      (let [snap {:db     (d/db-with (d/empty-db {:object/id {:db/unique :db.unique/identity}
+                                                  :attr/ident {:db/unique :db.unique/identity}})
+                                     [{:attr/ident :secret/price :attr/sensitive true}
+                                      {:object/id "x" :secret/price 99}])
+                  :schema {":secret/price" {":graph/sensitive" true}}}
+            res  (api/graph-call snap "pull" [(d/entid (:db snap) [:object/id "x"])] nil)]
+        (is (= "x" (get res ":object/id")))
+        (is (not (contains? res ":secret/price"))))
+      (let [html (get (body (get* "/api/ui/describe" (str "state=" (java.net.URLEncoder/encode "{\"object\":\"item:1\"}" "UTF-8")))) "html")]
+        (is (str/includes? html "Bottle"))
+        (is (str/includes? html "data-pt=\"item\""))
+        (is (str/includes? html "data-pobj=\"item:2\""))
+        (is (not (str/includes? html ":item/secret"))))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))

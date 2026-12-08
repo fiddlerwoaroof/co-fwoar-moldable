@@ -509,7 +509,7 @@
          :route!   nil
          :hydrate-view! (fn [_box _what _on-node-click] nil)
          :render-into!  (fn [_box _what] (js/Promise.resolve nil))
-         :describe-entity! (fn [_box _eid] (js/Promise.resolve nil))}))
+         :ui-page       nil}))
 
 (defn host!
   "Tell the framework's client about the page it runs in — a map of any of:
@@ -529,7 +529,7 @@
     :route!  (fn []) show what the address names (default: the router's)
     :hydrate-view! (fn [box {:src :inputs :view :opts} on-node-click]) makes a drawn graph draggable
     :render-into! (fn [box {:src :inputs :view :opts}]) -> a promise: draws a query's result in a box
-    :describe-entity! (fn [box eid]) -> a promise: every fact about an entity, in a box"
+    :ui-page (fn [name given]) -> a promise of a UI page map {\"html\" \"title\" ...}"
   [m]
   (swap! host merge m)
   nil)
@@ -591,7 +591,10 @@
   (-> (fetch-json (api "graph?fn=render&args=" (enc (js/JSON.stringify (clj->js [src inputs view opts])))))
       (.then (fn [out] (get-in out ["result" "html"])))))
 
-(defn describe-entity!
-  "Every fact about an entity, into a box -> a promise."
-  [box eid]
-  ((:describe-entity! @host) box eid))
+(defn ui-page
+  "Draw a named UI document in `given` state -> a promise of {\"html\" \"title\" ...}."
+  [name given]
+  (if-let [f (:ui-page @host)]
+    (f name given)
+    (fetch-json (str (api "ui/" (enc name))
+                     (when (seq given) (str "?state=" (enc (js/JSON.stringify (clj->js given)))))))))

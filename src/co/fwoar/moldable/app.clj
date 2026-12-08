@@ -338,13 +338,15 @@
      "editable" true
      "facts"  (vec (for [datom (when eid (d/datoms db :eavt eid))
                          :let [a (:a datom)]
-                         :when (not= a :object/id)]
+                         :when (and (not= a :object/id)
+                                    (not (true? (get-in (:schema snap) [(str a) ":graph/sensitive"]))))]
                      (merge {"attr" (str a)
                              ;; what follows from the rest is not retracted here
                              "fixed" (= "derived" (get-in (:schema snap) [(str a) ":graph/layer"]))}
                             (shown db (ref? a) (:v datom)))))
      "attributes" (vec (for [[ident spec] (sort-by key (:schema snap))
                              :when (and (not= "derived" (get spec ":graph/layer"))
+                                        (not (true? (get spec ":graph/sensitive")))
                                         (not (re-find #"^:(type|attr|tx)/|^:object/id$" ident)))]
                          ident))}))
 

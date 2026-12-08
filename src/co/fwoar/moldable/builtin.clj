@@ -22,7 +22,7 @@
 (defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
 
 (defn documents "The documents the framework comes with -> {name EDN-text}." []
-  (into (sorted-map) (for [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable" "layout"]
+  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "layout"]
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 

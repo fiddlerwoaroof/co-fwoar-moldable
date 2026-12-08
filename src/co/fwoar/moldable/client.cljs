@@ -377,9 +377,11 @@
 
       ;; a link that presents the object goes where it links (a section of the page)
       "navigate" (do (when-let [o (object a)]
-                       (dom/navigate! (or (when (and at (= "A" (.-tagName at)) (= o (dom/data at "pobj")))
-                                            (.getAttribute at "href"))
-                                          (dom/ns-href o))))
+                       (let [href (or (when (and at (= "A" (.-tagName at)) (= o (dom/data at "pobj")))
+                                        (.getAttribute at "href"))
+                                      (dom/ns-href o))]
+                         (when (:describing? (:sheet @rt)) (settle-sheet! false))
+                         (dom/navigate! href)))
                      (done false))
       ;; its page in a new tab: where a link that presents it goes, else its address
       "open-window" (do (when-let [o (object a)]
@@ -388,33 +390,57 @@
                                                (dom/ns-href o))
                                  "_blank" "noopener"))
                         (done false))
-      "moldable/explore" (do (when-let [o (object a)] (dom/navigate! (dom/explore-href o))) (done false))
-      "inspect"  (do (when-let [o (object a)] (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o)))) (done false))
+      "moldable/explore" (do (when-let [o (object a)]
+                               (when (:describing? (:sheet @rt)) (settle-sheet! false))
+                               (dom/navigate! (dom/explore-href o)))
+                             (done false))
+      "inspect"  (do (when-let [o (object a)]
+                       (when (:describing? (:sheet @rt)) (settle-sheet! false))
+                       (dom/navigate! (str (dom/ui-href "inspect") "?path=" (enc o))))
+                     (done false))
       ;; an entity described: in the sheet a gesture is made in, above what it shows;
       ;; elsewhere in a sheet of its own (modal, closed by ✕, Escape or close), never in
-      ;; the flow of what is being read
-      "describe" (let [box (if-let [sheet (open-sheet)]
-                             (or ($ sheet ":scope > .g-entity")
-                                 (let [el (.createElement js/document "div")]
-                                   (set! (.-className el) "g-entity ui-sheet-entity")
-                                   (set! (.-hidden el) true)
-                                   (.insertBefore sheet el ($ sheet ":scope > .ui-sheet-body"))
-                                   el))
-                             (when (and (map? a) (some? (:eid a)))
-                               (-> (ask-in-sheet! {:title (str (or (:title a) (:object a)))
-                                                   :html  "<div class=\"g-entity ui-sheet-entity\" hidden></div>"
-                                                   :describing? true}
-                                                  at)
-                                   (.catch (fn [_] nil))) ; closed: nothing waits on it
-                               (some-> (:sheet @rt) :el (as-> s ($ s ".g-entity")))))]
-                   (if (and box (map? a) (some? (:eid a)))
-                     (-> (dom/describe-entity! box (:eid a))
+      ;; the flow of what is being read — rendered by the `describe` UI document.
+      "describe" (let [obj   (if (map? a)
+                               (or (not-empty (:object a))
+                                   (when (some? (:eid a)) (str (:eid a))))
+                               (not-empty (str a)))
+                       label (str (or (when (map? a) (:title a)) obj))
+                       box   (when obj
+                               (if-let [sheet (open-sheet)]
+                                 (if (dom/matches? sheet "dialog.ui-describing")
+                                   (do (dom/text! ($ sheet ".ui-sheet-title") label)
+                                       ($ sheet ".ui-sheet-body > .g-entity"))
+                                   (or ($ sheet ":scope > .g-entity")
+                                       (let [el (.createElement js/document "div")]
+                                         (set! (.-className el) "g-entity ui-sheet-entity")
+                                         (set! (.-hidden el) true)
+                                         (dom/mark-ephemeral! el)
+                                         (.insertBefore sheet el ($ sheet ":scope > .ui-sheet-body"))
+                                         el)))
+                                 (do
+                                   (-> (ask-in-sheet! {:title label
+                                                       :html  "<div class=\"g-entity ui-sheet-entity\" hidden></div>"
+                                                       :describing? true}
+                                                      at)
+                                       (.catch (fn [_] nil))) ; closed: nothing waits on it
+                                   (some-> (:sheet @rt) :el (as-> s ($ s ".g-entity"))))))]
+                   (if (and box obj)
+                     (-> (dom/ui-page "describe" {:object obj})
+                         (.then (fn [ui]
+                                  (set! (.-hidden box) false)
+                                  (dom/draw! box (get ui "html")
+                                             {:opaque opaque-selector
+                                              :replaced (fn [el] (hydrate! el) (restore-tabs! el))})
+                                  (attach-table-scroll! box)
+                                  (fit!)
+                                  (doseq [[_ f] @drawn] (f box))
+                                  (.scrollIntoView box #js {:block "nearest" :behavior "smooth"})
+                                  false))
                          (.catch (fn [e]
                                    (set! (.-hidden box) false)
-                                   (dom/html! box (str "<span class=\"g-err mono\">" (esc (.-message e)) "</span>"))))
-                         (.then (fn [_]
-                                  (.scrollIntoView box #js {:block "nearest" :behavior "smooth"})
-                                  false)))
+                                   (dom/html! box (str "<span class=\"g-err mono\">" (esc (.-message e)) "</span>"))
+                                   false)))
                      (done false)))
       ;; a file's rows imported as they were mapped (the :import component): the
       ;; store does it, and what it says is put in the slot `imported`
@@ -445,7 +471,9 @@
       "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
       ;; the gadgets': every position is an argument
       "assign"   (do (swap! rt assoc-in [:state (plain a)] (stored b)) (done true))
-      "unassign" (do (swap! rt assoc-in [:state (plain a)] nil) (done true))
+      "unassign" (if (dom/closest at ".ui-sheet-entity")
+                   (done false)
+                   (do (swap! rt assoc-in [:state (plain a)] nil) (done true)))
       "tab"      (do (show-tab! (dom/closest at ".ui-inspector") (plain a) true) (done false))
       "sort"     (-> (sort-view! (dom/closest at ".ui-view") (plain a)) (.then (fn [_] false)))
       "explain"  (do (explain! (dom/closest at ".ui-view")) (done false))
@@ -505,7 +533,7 @@
          (old (js/Error. "cancelled"))
          (dom/evict-tree! el)
          (.remove el))
-       (swap! rt assoc :sheet {:el sheet :resolve resolve :reject reject})
+       (swap! rt assoc :sheet {:el sheet :resolve resolve :reject reject :describing? (boolean (:describing? what))})
        (if root
          (.appendChild root (dom/mark-ephemeral! sheet))
          (do (.appendChild (.-body js/document) sheet)

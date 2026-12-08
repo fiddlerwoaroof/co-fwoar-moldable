@@ -55,7 +55,7 @@
   functions: {name (fn [snapshot args])}, asked first. An unknown function
   throws ex-info with :status 400."
   ([snapshot fname args grant] (graph-call snapshot fname args grant nil))
-  ([{:keys [db] :as snapshot} fname args grant more]
+  ([{:keys [db schema] :as snapshot} fname args grant more]
    (binding [g/*granted* (merge g/*granted* grant)]
      (if-let [f (get more fname)]
        (f snapshot args)
@@ -65,7 +65,10 @@
                          {"info" (info->json info) "rows" (->json rows)})
          "cells"       (let [{:keys [columns rows]} (views/data-cells snapshot (first args) (or (second args) []))]
                          {"columns" columns "rows" rows})
-         "pull"        (->json (d/pull db '[*] (first args)))
+         "pull"        (let [sensitive (into (set (when db (d/q '[:find [?a ...] :where [?s :attr/sensitive true] [?s :attr/ident ?a]] db)))
+                                             (for [[a spec] schema :when (true? (get spec ":graph/sensitive"))] (g/kw a)))]
+                         (->json (when-let [m (d/pull db '[*] (first args))]
+                                   (apply dissoc m sensitive))))
          "describe"    (into {} (for [eid (distinct (first args)) :when (integer? eid)]
                                   [(str eid) (->json (g/describe db eid))]))
          "queryInputs" (g/query-inputs (first args))

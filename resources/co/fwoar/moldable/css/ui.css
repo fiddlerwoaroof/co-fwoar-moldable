@@ -1124,6 +1124,9 @@ dialog.ui-sheet > .ui-sheet-entity {
   margin: 0;
   padding: 0.8rem 1.1rem 0;
 }
+.ui-sheet-entity .ui-chip > .ui-clear {
+  display: none;
+}
 /* the menu raised in a sheet: over it (a popover), where the pointer was in the window */
 .ui-menu[popover] {
   position: fixed;

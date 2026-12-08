@@ -499,10 +499,13 @@
 
 (defn- object
   "A state value or a translator's object as a query sees it: the entity, when it
-  is a node's ref; a marked value (\"=egg\"), the value itself."
+  is a node's ref (or an integer eid string); a marked value (\"=egg\"), the value itself."
   [db v]
   (cond (value? v)  (slot-value v)
-        (string? v) (or (g/entid db v) v)
+        (string? v) (or (g/entid db v)
+                        (when (re-matches #"\d+" v)
+                          #?(:clj (Long/parseLong v) :cljs (js/parseInt v 10)))
+                        v)
         :else       v))
 
 (defn- presented

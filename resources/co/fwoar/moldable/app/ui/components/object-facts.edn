@@ -8,11 +8,11 @@
  :props    {:object {:type :object :required true :doc "the object"}}
  :sources  {:out {:query  [:find ?rel ?x
                            :in $ ?e
-                           :where [?e ?rel ?x] [?s :attr/ident ?rel] [?s :attr/kind "ref"]]
+                           :where [?e ?rel ?x] [?s :attr/ident ?rel] [?s :attr/kind "ref"] (not [?s :attr/sensitive true])]
                   :inputs [[:prop :object]]}
             :in  {:query  [:find ?x ?rel
                            :in $ ?e
-                           :where [?x ?rel ?e] [?s :attr/ident ?rel] [?s :attr/kind "ref"]]
+                           :where [?x ?rel ?e] [?s :attr/ident ?rel] [?s :attr/kind "ref"] (not [?s :attr/sensitive true])]
                   :inputs [[:prop :object]]}}
  :layout   [:stack
             [:facts-of {:object [:prop :object]}]

@@ -516,22 +516,24 @@
   [snapshot ref]
   (let [db (:db snapshot)]
     (when-let [eid (and db (mg/entid db (str ref)))]
-      (let [refs    (mg/ref-attrs db)
-            docs    (into {} (d/q '[:find ?a ?doc :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db))
-            entity  (fn [v] (let [{:keys [ref title]} (mg/describe db v)]
-                              (if ref {"ref" ref "title" (or title ref)} (str "entity " v))))
-            entry   (fn [a kind vs]
-                      {"attr" (str a) "kind" kind "doc" (get docs a "") "count" (count vs)
-                       "values" (vec (for [v (take 5 (sort-by str vs))]
-                                       (if (= kind "ref") (entity v) (if (string? v) v (pr-str v)))))})
-            out     (for [[a datoms] (sort-by (comp str key) (group-by :a (d/datoms db :eavt eid)))
-                          :when (not= "attr" (namespace a))]
-                      (entry a (if (refs a) "ref" "value") (map :v datoms)))
-            in      (for [[a xs] (sort-by (comp str key)
-                                          (group-by first (d/q '[:find ?a ?x :in $ ?e
-                                                                 :where [?s :attr/kind "ref"] [?s :attr/ident ?a] [?x ?a ?e]]
-                                                               db eid)))]
-                      (entry a "ref" (map second xs)))
+      (let [refs      (mg/ref-attrs db)
+            sensitive (set (d/q '[:find [?a ...] :where [?s :attr/sensitive true] [?s :attr/ident ?a]] db))
+            docs      (into {} (d/q '[:find ?a ?doc :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db))
+            entity    (fn [v] (let [{:keys [ref title]} (mg/describe db v)]
+                                (if ref {"ref" ref "title" (or title ref)} (str "entity " v))))
+            entry     (fn [a kind vs]
+                        {"attr" (str a) "kind" kind "doc" (get docs a "") "count" (count vs)
+                         "values" (vec (for [v (take 5 (sort-by str vs))]
+                                         (if (= kind "ref") (entity v) (if (string? v) v (pr-str v)))))})
+            out       (for [[a datoms] (sort-by (comp str key) (group-by :a (d/datoms db :eavt eid)))
+                            :when (and (not= "attr" (namespace a)) (not (sensitive a)))]
+                        (entry a (if (refs a) "ref" "value") (map :v datoms)))
+            in        (for [[a xs] (sort-by (comp str key)
+                                            (group-by first (d/q '[:find ?a ?x :in $ ?e
+                                                                   :where [?s :attr/kind "ref"] [?s :attr/ident ?a]
+                                                                   (not [?s :attr/sensitive true]) [?x ?a ?e]]
+                                                                 db eid)))]
+                        (entry a "ref" (map second xs)))
             lattice (mg/type-lattice db)]
         {"ref"   (str ref)
          "title" (or (:title (mg/describe db eid)) (str ref))

@@ -1,0 +1,5 @@
+{:ui/title "Describe"
+ :ui/doc   "Every fact about an object: what the graph says of it, what it points at and what points at it."
+ :ui/internal true
+ :ui/state {:object nil}
+ :ui/layout [:object-facts {:object [:state :object]}]}
