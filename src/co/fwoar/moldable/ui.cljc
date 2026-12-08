@@ -838,6 +838,146 @@
 
 (def ^:private max-depth "Composites inside composites, before it is called a cycle." 16)
 
+#?(:cljs (defonce ^:private db-ids (js/WeakMap.)))
+#?(:cljs (defonce ^:private db-seq (atom 0)))
+
+(defn- db-identity
+  "O(1) identity token for a database value without calling structural DB hash/equals."
+  [db]
+  #?(:clj  [(System/identityHashCode db)
+            (when (or (map? db) (record? db)) (:max-tx db))
+            (when (or (map? db) (record? db)) (:max-eid db))]
+     :cljs (try
+             (or (.get db-ids db)
+                 (let [n (swap! db-seq inc)]
+                   (.set db-ids db n)
+                   n))
+             (catch :default _ (str db)))))
+
+(defn snapshot-token
+  "O(1) identity token for a graph snapshot, combining its build/generation marker
+  with its database object's identity."
+  [snapshot]
+  (when snapshot
+    [(or (:built snapshot) (:generation snapshot))
+     (when-let [db (:db snapshot)] (db-identity db))]))
+
+(defn- nested-state-slots
+  "Any slot keyword referenced via `[:state slot]` anywhere in nested data `x`."
+  [x]
+  (into #{} (for [node (tree-seq coll? seq x)
+                  :when (state-ref? node)]
+              (second node))))
+
+(defn- direct-node-slots
+  "Slots read directly by a single expanded node (excluding its children and :from sources)."
+  [tag props sources]
+  (let [spec (props-of tag)]
+    (into (nested-state-slots props)
+          (mapcat (fn [[k v]]
+                    (case (:type (spec k))
+                      :slot   (when (keyword? v) #{v})
+                      :source (when-let [src (sources v)]
+                                (into (if (state-ref? (:query src)) #{(second (:query src))} #{})
+                                      (nested-state-slots (:inputs src))))
+                      nil))
+                  props))))
+
+(defn- annotate-deps
+  "Attach `:ui/deps` (`{:slots :sources :needs :provides? :region? :live?}`) bottom-up
+  to every expanded vector node in `layout`, propagating `:from` provider slots."
+  [layout sources]
+  (let [raw-providers
+        (let [walk-prov (fn walk-prov [node]
+                          (if-not (and (vector? node) (keyword? (first node)))
+                            {}
+                            (let [[tag props kids] (node-parts node)
+                                  child-provs (apply merge (map walk-prov kids))
+                                  as-name     (:as props)
+                                  live?       (boolean (some :live (vals (:provides (@registry tag)))))]
+                              (cond-> child-provs
+                                as-name
+                                (assoc as-name {:node node :live? live?
+                                                :direct (direct-node-slots tag props sources)})))))]
+          (walk-prov layout))
+        from-sources (fn [tag props]
+                       (let [spec (props-of tag)]
+                         (for [[k v] props
+                               :when (= :source (:type (spec k)))
+                               :let [src (sources v)]
+                               :when (:from src)]
+                           (:from src))))
+        provider-slots
+        (reduce (fn [acc _]
+                  (into {}
+                        (for [[as-name {:keys [node direct]}] raw-providers
+                              :let [walk-s (fn walk-s [n]
+                                             (if-not (and (vector? n) (keyword? (first n)))
+                                               #{}
+                                               (let [[t p ks] (node-parts n)
+                                                     from-s (mapcat #(get acc % #{}) (from-sources t p))]
+                                                 (into (into (direct-node-slots t p sources) from-s)
+                                                       (mapcat walk-s ks)))))]]
+                          [as-name (into direct (walk-s node))])))
+                (into {} (for [[k {:keys [direct]}] raw-providers] [k direct]))
+                (range (inc (count raw-providers))))
+        walk-deps
+        (fn walk-deps [node]
+          (if-not (and (vector? node) (keyword? (first node)))
+            [node {:slots #{} :sources #{} :needs #{} :provides? false :region? false :live? false}]
+            (let [[tag props kids] (node-parts node)
+                  spec        (props-of tag)
+                  {:keys [needs provides]} (@registry tag)
+                  annotated   (mapv walk-deps kids)
+                  kids'       (mapv first annotated)
+                  child-deps  (mapv second annotated)
+                  direct-srcs (set (for [[k v] props :when (and (= :source (:type (spec k))) (keyword? v))] v))
+                  src-slots   (into #{}
+                                    (mapcat (fn [s]
+                                              (when-let [from (:from (sources s))]
+                                                (get provider-slots from #{})))
+                                            direct-srcs))
+                  from-live?  (boolean (some (fn [s]
+                                               (when-let [from (:from (sources s))]
+                                                 (:live? (raw-providers from))))
+                                             direct-srcs))
+                  deps        {:slots     (into (into (direct-node-slots tag props sources) src-slots)
+                                                (mapcat :slots child-deps))
+                               :sources   (into direct-srcs (mapcat :sources child-deps))
+                               :needs     (into (set needs) (mapcat :needs child-deps))
+                               :provides? (boolean (or (and (:as props) (seq provides))
+                                                       (some :provides? child-deps)))
+                               :region?   (boolean (or (= :region tag) (some :region? child-deps)))
+                               :live?     (boolean (or from-live? (some :live? child-deps)))}
+                  node'       (into (if (seq props) [tag props] [tag]) kids')]
+              [(with-meta node' (assoc (meta node) :ui/deps deps))
+               deps])))]
+    (first (walk-deps layout))))
+
+(defn record-uid
+  "The stable output-record identifier for an expanded layout node, or nil."
+  [node]
+  (:ui/uid (meta node)))
+
+(defn record-deps
+  "The static slot, source, capability, and structural dependencies for an expanded
+  layout node, or nil."
+  [node]
+  (:ui/deps (meta node)))
+
+(defn cache-key
+  "Cache key for an expanded output-record node under `env`, or nil when the
+  node cannot be cached (missing uid, missing snapshot, designer mode, or :import)."
+  [env node]
+  (let [m   (meta node)
+        uid (:ui/uid m)]
+    (when (and uid (not (:design? env)) (:snapshot env))
+      (let [{:keys [slots needs]} (:ui/deps m)]
+        (when-not (contains? needs :import)
+          [(snapshot-token (:snapshot env))
+           uid
+           (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
+
 (defn expand
   "Replace every composite instance in a document's layout with what it is made
   of -> {:doc (only code components left; the instances' sources added to
@@ -851,15 +991,16 @@
         problem! (fn [path message] (vswap! problems conj {:path path :message message}))
         ;; `at` is the node's place in the document's own layout (child indexes from
         ;; the root), kept as metadata on what it expands to so a designer can map
-        ;; what is drawn back to the node; nil inside a composite's own layout
+        ;; what is drawn back to the node; nil inside a composite's own layout.
+        ;; `epath` is the node's path in the expanded tree for `:ui/uid`.
         walk
-        (fn walk [node path depth at]
+        (fn walk [node path depth at epath]
           (if-not (and (vector? node) (keyword? (first node)))
             node
             (let [[tag props kids] (node-parts node)
                   path (conj path tag)
                   d    (defs tag)
-                  mark (fn [n] (if (and at (vector? n)) (with-meta n {:ui/path at :ui/tag tag}) n))]
+                  mark (fn [n] (if (and at (vector? n)) (vary-meta n assoc :ui/path at :ui/tag tag) n))]
               (cond
                 (and d (> depth max-depth))
                 (do (problem! path "composite components nest too deeply (does one contain itself?)") [:stack])
@@ -884,13 +1025,19 @@
                       (substitute values)
                       (splice-children kids)
                       (with-common (select-keys props (keys common-props)))
-                      (walk path (inc depth) nil)
+                      (walk path (inc depth) nil epath)
                       mark))
 
                 :else
-                (mark (into (if (seq props) [tag props] [tag])
-                            (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)))) kids)))))))
-        layout (when (contains? doc :ui/layout) (walk (:ui/layout doc) [:ui/layout] 0 []))]
+                (let [kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
+                                              kids))
+                      uid   (if (empty? epath) "root" (str/join "." epath))]
+                  (-> (into (if (seq props) [tag props] [tag]) kids')
+                      (vary-meta assoc :ui/uid uid)
+                      mark))))))
+        layout (when (contains? doc :ui/layout)
+                 (some-> (walk (:ui/layout doc) [:ui/layout] 0 [] [])
+                         (annotate-deps @sources)))]
     {:doc (cond-> (assoc doc :ui/sources @sources)
             (contains? doc :ui/layout) (assoc :ui/layout layout))
      :problems @problems}))

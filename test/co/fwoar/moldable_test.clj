@@ -535,6 +535,56 @@
         (is (nil? (get bad "root")))
         (is (seq (get bad "problems")))))))
 
+(deftest output-record-uids-and-cache-keys
+  (adapt!)
+  (let [library {:card {:props   {:who {:type :object}}
+                        :sources {:works {:query '[:find ?w :in $ ?p :where [?w :work/author ?p]]
+                                          :inputs [[:prop :who]]}}
+                        :layout  [:stack
+                                  [:text "Header"]
+                                  [:table {:source :works}]]}}
+        doc     {:ui/title "Deps"
+                 :ui/state {:a "ada" :b nil :q nil}
+                 :ui/sources {:people  {:query '[:find ?p :where [?p :person/name]]}
+                              :opt     {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                                        :inputs [[:optional [:state :b]]]}
+                              :by-q    {:query [:state :q]}
+                              :sections {:from :body :relation :sections}}
+                 :ui/layout [:stack
+                             [:heading "Fixed title"]
+                             [:card {:who [:state :a]}]
+                             [:list {:source :opt}]
+                             [:table {:source :by-q}]
+                             [:markdown {:as :body :object [:state :a]}]
+                             [:list {:source :sections}]]}
+        expanded (:ui/layout (:doc (ui/expand doc library)))
+        [_ _ [heading card opt-list q-table md-body toc]] (ui/node-parts expanded)
+        uids    (for [n (filter vector? (tree-seq vector? #(filter vector? (drop (if (map? (second %)) 2 1) %)) expanded))]
+                  (ui/record-uid n))]
+    (testing "every expanded node receives a unique record uid while keeping composite :ui/path"
+      (is (= "root" (ui/record-uid expanded)))
+      (is (every? some? uids))
+      (is (= (count uids) (count (distinct uids))))
+      (is (= [1] (:ui/path (meta card)))))
+    (testing "dependencies capture :state slots across composites, :optional, :query [:state], and :from providers"
+      (is (= #{} (:slots (ui/record-deps heading))))
+      (is (= #{:a} (:slots (ui/record-deps card))))
+      (is (= #{:b} (:slots (ui/record-deps opt-list))))
+      (is (= #{:q} (:slots (ui/record-deps q-table))))
+      (is (= #{:a} (:slots (ui/record-deps md-body))))
+      (is (= #{:a} (:slots (ui/record-deps toc))) ":from consumer inherits provider slots")
+      (is (= #{:a :b :q} (:slots (ui/record-deps expanded)))))
+    (testing "cache-key stays stable across unrelated slot changes and invalidates on read slots or new snapshot"
+      (let [env-a {:snapshot {:db db :built "t1"} :state {:a "ada" :b "x" :q nil} :design? false}
+            env-b {:snapshot {:db db :built "t1"} :state {:a "ada" :b "y" :q "[:find]"} :design? false}
+            db2   (d/db-with db [{:db/id -1 :person/id "new" :person/name "New"}])
+            env-c {:snapshot {:db db2 :built "t2"} :state {:a "ada" :b "x" :q nil} :design? false}]
+        (is (= (ui/cache-key env-a heading) (ui/cache-key env-b heading)))
+        (is (= (ui/cache-key env-a card) (ui/cache-key env-b card)))
+        (is (not= (ui/cache-key env-a opt-list) (ui/cache-key env-b opt-list)))
+        (is (not= (ui/cache-key env-a card) (ui/cache-key env-c card)))
+        (is (nil? (ui/cache-key (assoc env-a :design? true) card)))))))
+
 (deftest a-slot-takes-an-object-typed-plainly
   ;; in the designer's State pane a person types an object's id as it is; EDN is read where it is written as EDN
   (let [doc  {:ui/title "T" :ui/layout [:stack]}
