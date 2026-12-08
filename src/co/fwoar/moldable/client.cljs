@@ -317,7 +317,7 @@
   change is left as it is — a view's sort order, a dragged graph, a field being
   typed in. -> a promise."
   []
-  (let [{:keys [name draw]} @rt
+  (let [{:keys [name draw] hist :history} @rt
         given (into {} (remove (comp nil? val) (:state @rt)))]
     (if draw
       (draw given) ; a designer's working copy: it draws itself
@@ -327,13 +327,19 @@
         (when-not (:route @rt)
           (.pushState js/history nil ""
                       (str (dom/ui-href name) (let [q (interact/state-query given)] (when (seq q) (str "?" q))))))
-        (-> (dom/fetch-json (ui-path name given))
-            (.then
-             (fn [ui]
-               (let [root (dom/mount ".ui-root")]
-                 (when (and root (showing? name))
-                   (apply-ui! root ui)))))
-            (.catch (fn [e] (pointer-doc! (.-message e)))))))))
+        (let [root  (dom/mount ".ui-root")
+              known (if (and root hist) (replay/known-tokens hist root) {})]
+          (-> (dom/post-json (dom/api "ui-records") {:name name :state given :known known})
+              (.catch (fn [e]
+                        (if (= "unknown endpoint" (.-message e))
+                          (dom/fetch-json (ui-path name given))
+                          (throw e))))
+              (.then
+               (fn [ui]
+                 (let [root (dom/mount ".ui-root")]
+                   (when (and root (showing? name))
+                     (apply-ui! root ui)))))
+              (.catch (fn [e] (pointer-doc! (.-message e))))))))))
 
 ;; -------------------------------------------------------------------- commands
 

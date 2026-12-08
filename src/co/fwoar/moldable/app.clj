@@ -518,7 +518,7 @@
            ["read" nil])
     :post (case uri
             "/api/session" nil
-            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes") ["read" nil]
+            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ["edit" nil])
@@ -633,8 +633,10 @@
                                                        "library" (store/library-sources)})
             (str/starts-with? uri "/api/ui/")
             (let [name (URLDecoder/decode (subs uri (count "/api/ui/")) "UTF-8")]
-              (if-let [out ((if (= "panes" (get q "format")) store/panes store/page)
-                            @snap name (json-map (get q "state")) nil)]
+              (if-let [out (cond
+                             (= "panes" (get q "format")) (store/panes @snap name (json-map (get q "state")) nil)
+                             (= "1" (get q "records"))    (store/page-records @snap name (json-map (get q "state")) nil nil)
+                             :else                        (store/page @snap name (json-map (get q "state")) nil))]
                 (respond-json 200 out)
                 (respond-json 404 {"error" (str "no UI called " name)})))
             (= uri "/api/ui-accept")
@@ -733,6 +735,13 @@
             (if-let [out (store/attributes @snap (str (get @req "ref" "")))]
               (respond-json 200 out)
               (respond-json 404 {"error" (str "nothing called " (get @req "ref" ""))}))
+            "/api/ui-records"
+            (let [name  (str (get @req "name" ""))
+                  given (let [st (get @req "state")] (if (map? st) st {}))
+                  known (let [k (get @req "known")] (if (map? k) k {}))]
+              (if-let [out (store/page-records @snap name given nil known)]
+                (respond-json 200 out)
+                (respond-json 404 {"error" (str "no UI called " name)})))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                            (filter string? (get @req "objects")) nil)]

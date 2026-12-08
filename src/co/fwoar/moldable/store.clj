@@ -187,8 +187,8 @@
             (binding [mg/*granted* (merge mg/*granted* grant)]
               (ui/render snapshot doc (merge *given* {:library components
                                                       :cache output-cache
-                                                      :doc-key [name (hash text) (library-stamp)]
-                                                      :authority mg/*granted*
+                                                      :doc-key (hash [name (hash text) (library-stamp)])
+                                                      :authority (or (:authority (meta grant)) mg/*granted*)
                                                       :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
       {"name"     name
        "title"    title
@@ -200,6 +200,38 @@
        "state"    (ui/plain (or state {}))
        "table"    (ui/table (if bad? {} doc) (:db snapshot))
        "source"   text})))
+
+(defn page-records
+  "Draw the UI called `name` into incremental CLIM output records over
+  `snapshot`, reusing any subtrees whose tokens in `known-tokens` match."
+  ([snapshot name given grant] (page-records snapshot name given grant nil))
+  ([snapshot name given grant known-tokens]
+   (when-let [text (source name)]
+     (let [{:keys [components problems]} (library)
+           doc  (read-doc name)
+           bad? (instance? Exception doc)
+           {:keys [title records state regions] found :problems}
+           (if bad?
+             (let [found [{:path [] :message (ex-message doc)}]]
+               {:title   name
+                :problems found
+                :records {"uid" "root" "html" (ui/problems-html found)}})
+             (binding [mg/*granted* (merge mg/*granted* grant)]
+               (ui/render-records snapshot doc
+                                  (merge *given* {:library      components
+                                                  :cache        output-cache
+                                                  :doc-key      (hash [name (hash text) (library-stamp)])
+                                                  :authority    (or (:authority (meta grant)) mg/*granted*)
+                                                  :known-tokens (or known-tokens {})
+                                                  :state        (into {} (for [[k v] given] [(keyword k) v]))}))))]
+       {"name"     name
+        "title"    title
+        "records"  records
+        "regions"  (or regions {})
+        "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
+                          {"path" (mapv pr-str path) "message" message}))
+        "state"    (ui/plain (or state {}))
+        "table"    (ui/table (if bad? {} doc) (:db snapshot))}))))
 
 (defn panes
   "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
@@ -217,8 +249,8 @@
                  (binding [mg/*granted* (merge mg/*granted* grant)]
                    (ui/panes snapshot doc (merge *given* {:library components
                                                          :cache output-cache
-                                                         :doc-key [name (hash text) (library-stamp)]
-                                                         :authority mg/*granted*
+                                                         :doc-key (hash [name (hash text) (library-stamp)])
+                                                         :authority (or (:authority (meta grant)) mg/*granted*)
                                                          :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
       (cond-> (assoc out "name" name "source" text)
         (seq (get out "problems"))

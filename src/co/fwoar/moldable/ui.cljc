@@ -2040,7 +2040,7 @@
         {:keys [render kind main]} (@registry tag)
         uid      (:ui/uid (meta node))
         k        (cache-key env node)
-        tok      (when k (pr-str k))
+        tok      (when k (str (hash k) ":" (hash (vec (reverse k)))))
         region?  (:region? (:ui/deps (meta node)))
         known?   (and uid tok (= tok (get (:known-tokens env) uid))
                       (or (not region?) (contains? (:prev-records env) uid)))
@@ -2085,6 +2085,21 @@
                       "html" (draw (dissoc env :next-records :prev-records) node)}
                tok (assoc "token" tok)))))))))
 
+(defn- strip-known
+  "Convert any output records in `rec` whose (uid, token) already match
+  `known-tokens` into {\"reuse\" true} stubs, even after a server cache hit."
+  [rec known-tokens]
+  (cond
+    (or (not (map? rec)) (empty? known-tokens)) rec
+    :else
+    (let [uid (get rec "uid")
+          tok (get rec "token")]
+      (if (and uid tok (= tok (get known-tokens uid)))
+        {"uid" uid "token" tok "reuse" true}
+        (if-let [kids (get rec "children")]
+          (assoc rec "children" (mapv #(strip-known % known-tokens) kids))
+          rec)))))
+
 (defn render-records
   "Draw a document into an incremental output-record tree over `snapshot`.
   Accepts all `render` options plus `:known-tokens` ({uid token}) for subtrees
@@ -2120,7 +2135,8 @@
                                 env  (if (and cache (not design?))
                                        (merge base (begin-redisplay cache :records dkey stats))
                                        base)
-                                out  (draw-record env (:ui/layout expanded))]
+                                out  (-> (draw-record env (:ui/layout expanded))
+                                         (strip-known known-tokens))]
                             (when (and cache (not design?))
                               (end-redisplay! cache :records dkey env))
                             out))]

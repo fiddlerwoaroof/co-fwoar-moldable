@@ -51,19 +51,14 @@
 
 (defn- collect-tokens
   "Extract {uid token} pairs emitted in `rec` (for records with actual tokens)."
-  ([rec] (collect-tokens rec (transient {})))
+  ([rec] (collect-tokens rec {}))
   ([rec acc]
    (if-not (map? rec)
-     (persistent! acc)
+     acc
      (let [uid (get rec "uid")
            tok (get rec "token")
-           acc (if (and uid tok) (assoc! acc uid tok) acc)]
-       (if-let [kids (get rec "children")]
-         (loop [ks (seq kids) a acc]
-           (if ks
-             (recur (next ks) (collect-tokens (first ks) a))
-             (persistent! a)))
-         (persistent! acc))))))
+           acc (if (and uid tok) (assoc acc uid tok) acc)]
+       (reduce #(collect-tokens %2 %1) acc (get rec "children"))))))
 
 (defn- materialize!
   "Convert an output-record tree `rec` into a DocumentFragment ready for

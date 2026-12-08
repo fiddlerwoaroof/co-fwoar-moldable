@@ -262,55 +262,57 @@
 
 (defn- node-key
   "Stable CLIM output-record / presentation identity key for an element, or nil."
-  [node]
-  (when (and node (= 1 (.-nodeType node)))
-    (let [tag (.-tagName node)]
-      (cond
-        (uid-of node)
-        (str "uid:" (uid-of node))
+  ([node] (node-key node true))
+  ([node use-uid?]
+   (when (and node (= 1 (.-nodeType node)))
+     (let [tag (.-tagName node)]
+       (cond
+         (and use-uid? (uid-of node))
+         (str "uid:" (uid-of node))
 
-        (not-empty (.getAttribute node "id"))
-        (str "id:" tag ":" (.getAttribute node "id"))
+         (not-empty (.getAttribute node "id"))
+         (str "id:" tag ":" (.getAttribute node "id"))
 
-        (not-empty (.getAttribute node "data-key"))
-        (str "key:" tag ":" (.getAttribute node "data-key"))
+         (not-empty (.getAttribute node "data-key"))
+         (str "key:" tag ":" (.getAttribute node "data-key"))
 
-        (and (.getAttribute node "data-pt")
-             (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
-        (str "pt:" tag ":" (.getAttribute node "data-pt") ":"
-             (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
+         (and (.getAttribute node "data-pt")
+              (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
+         (str "pt:" tag ":" (.getAttribute node "data-pt") ":"
+              (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
 
-        (and (.getAttribute node "data-view") (.getAttribute node "data-source"))
-        (str "view:" tag ":" (.getAttribute node "data-view") ":" (.getAttribute node "data-source"))
+         (and (.getAttribute node "data-view") (.getAttribute node "data-source"))
+         (str "view:" tag ":" (.getAttribute node "data-view") ":" (.getAttribute node "data-source"))
 
-        (not-empty (.getAttribute node "data-tab"))
-        (str "tab:" tag ":" (.getAttribute node "data-tab"))
+         (not-empty (.getAttribute node "data-tab"))
+         (str "tab:" tag ":" (.getAttribute node "data-tab"))
 
-        (not-empty (.getAttribute node "data-slot"))
-        (str "slot:" tag ":" (.getAttribute node "data-slot"))
+         (not-empty (.getAttribute node "data-slot"))
+         (str "slot:" tag ":" (.getAttribute node "data-slot"))
 
-        (not-empty (.getAttribute node "data-col"))
-        (str "col:" tag ":" (.getAttribute node "data-col"))
+         (not-empty (.getAttribute node "data-col"))
+         (str "col:" tag ":" (.getAttribute node "data-col"))
 
-        (and (= "DIV" tag) (.contains (.-classList node) "ui-pane"))
-        (when-let [el (.querySelector node "[data-pt][data-pobj]")]
-          (str "pane:" (.getAttribute el "data-pt") ":" (.getAttribute el "data-pobj")))
+         (and (= "DIV" tag) (.contains (.-classList node) "ui-pane"))
+         (when-let [el (.querySelector node "[data-pt][data-pobj]")]
+           (str "pane:" (.getAttribute el "data-pt") ":" (.getAttribute el "data-pobj")))
 
-        (= "TR" tag) (row-key node)
-        (= "LI" tag) (li-key node)
-        :else nil))))
+         (= "TR" tag) (row-key node)
+         (= "LI" tag) (li-key node)
+         :else nil)))))
 
 (defn- key-entries
   "Pair each child node with an occurrence-disambiguated key (or nil)."
-  [kids]
-  (let [counts (js/Map.)]
-    (mapv (fn [node]
-            (if-let [raw (node-key node)]
-              (let [occ (or (.get counts raw) 0)]
-                (.set counts raw (inc occ))
-                [node (str raw "#" occ)])
-              [node nil]))
-          kids)))
+  ([kids] (key-entries kids true))
+  ([kids use-uid?]
+   (let [counts (js/Map.)]
+     (mapv (fn [node]
+             (if-let [raw (node-key node use-uid?)]
+               (let [occ (or (.get counts raw) 0)]
+                 (.set counts raw (inc occ))
+                 [node (str raw "#" occ)])
+               [node nil]))
+           kids))))
 
 (defn- move-keeping-focus!
   "Move `child` before `before` inside `parent`, preserving focus and text
@@ -355,11 +357,12 @@
       cur)))
 
 (defn- patch-children! [p n l {:keys [replaced] :as opts}]
-  (let [was    (nodes p)
-        now    (nodes n)
-        live   (drawn-nodes l)
-        w-keys (key-entries was)
-        n-keys (key-entries now)]
+  (let [was     (nodes p)
+        now     (nodes n)
+        live    (drawn-nodes l)
+        use-uid (boolean (or (some uid-of was) (some reuse-token now)))
+        w-keys  (key-entries was use-uid)
+        n-keys  (key-entries now use-uid)]
     (if-not (or (some second w-keys) (some second n-keys))
       ;; pure positional fast path when no child carries an output-record or presentation key
       (do

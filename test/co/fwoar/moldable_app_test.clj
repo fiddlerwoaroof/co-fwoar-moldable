@@ -430,3 +430,41 @@
       (is (= "shell" (get saved "name")))
       (is (= [200 404 200] (mapv get* ["/concerts/2027" "/nowhere" "/ui/browse"])) "from the next request, with no restart")
       (is (str/includes? (:body (h {:request-method :get :uri "/concerts/2027"})) "/concerts/{year}") "and the page it serves has the same table for the browser"))))
+
+(deftest server-ui-records-reuse-and-auth
+  (let [root   (temp-dir)
+        h      (app/handler root)
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        reader (cap/attenuate keeper full ["allow read"])
+        no-rd  (cap/attenuate keeper full ["allow annotate"])
+        call   (fn [method uri body token]
+                 (h (cond-> {:request-method method :uri uri :headers {}}
+                      body  (assoc :body (json/write-str body))
+                      token (assoc-in [:headers "authorization"] (str "Bearer " token)))))
+        collect (fn collect [rec]
+                  (reduce into
+                          (if-let [t (get rec "token")] {(get rec "uid") t} {})
+                          (map collect (get rec "children"))))]
+    (try
+      (is (= 403 (:status (call :post "/api/ui-records" {"name" "browse" "state" {} "known" {}} no-rd))))
+      (is (= 200 (:status (h {:request-method :get :uri "/api/ui/browse" :query-string "records=1"
+                              :headers {"authorization" (str "Bearer " reader)}}))))
+      (let [r1    (call :post "/api/ui-records" {"name" "browse" "state" {"type" "=attribute"} "known" {}} reader)
+            known (collect (get (json/read-str (:body r1)) "records"))
+            st2   {"type" "=attribute" "attribute" ":object/id"}
+            r2-full (call :post "/api/ui-records" {"name" "browse" "state" st2 "known" {}} reader)
+            r2    (call :post "/api/ui-records" {"name" "browse" "state" st2 "known" known} reader)
+            r3    (call :post "/api/ui-records" {"name" "browse" "state" {"type" "=attribute"} "known" known} reader)
+            d2    (json/read-str (:body r2))
+            d3    (json/read-str (:body r3))]
+        (is (= 200 (:status r1) (:status r2-full) (:status r2) (:status r3)))
+        (is (< (count (json/write-str (get d2 "records")))
+               (count (json/write-str (get (json/read-str (:body r2-full)) "records"))))
+            "known tokens cut record tree size on incremental redraw")
+        (is (true? (get-in d3 ["records" "reuse"])) "unchanged root returns single reuse stub")
+        (is (< (count (:body r3)) (count (:body r2))))
+        (is (some #(true? (get % "reuse")) (tree-seq map? #(get % "children") (get d2 "records")))
+            "unchanged sibling subtree emits reuse stub"))
+      (finally
+        (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
