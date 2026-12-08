@@ -1,0 +1,32 @@
+;; A code component in the graph: its component kind, capabilities needed, props,
+;; provided live relations, and which documents and views use it.
+{:doc      "a code component: its kind, capabilities, props, relations, and callers"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e :where [?e :moldable/kind "component"]]
+ :title    "Component"
+ :order    20
+ :example  {:object "component:table"}
+ :props    {:object {:type :object :required true :doc "the component"}}
+ :sources  {:info     {:query  [:find ?name ?ckind ?doc
+                                :in $ ?c
+                                :where [?c :moldable/name ?name]
+                                [?c :moldable/component-kind ?ckind]
+                                [(get-else $ ?c :moldable/doc "") ?doc]]
+                       :inputs [[:prop :object]]}
+            :needs    {:query  [:find ?cap :in $ ?c :where [?c :moldable/needs ?cap]]
+                       :inputs [[:prop :object]]}
+            :props    {:query  [:find ?p :in $ ?c :where [?c :moldable/prop ?p]]
+                       :inputs [[:prop :object]]}
+            :provides {:query  [:find ?r :in $ ?c :where [?c :moldable/provides ?r]]
+                       :inputs [[:prop :object]]}
+            :used-by  {:query  [:find ?u ?kind
+                                :in $ ?c
+                                :where [?u :moldable/uses ?c] [?u :moldable/kind ?kind]]
+                       :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:table {:source :info :title "Component" :columns ["name" "kind" "doc"]}]
+            [:row
+             [:list {:source :needs :title "Needs"}]
+             [:list {:source :props :title "Props"}]
+             [:list {:source :provides :title "Provides"}]]
+            [:table {:source :used-by :title "Used by" :columns ["caller" "kind"]}]]}

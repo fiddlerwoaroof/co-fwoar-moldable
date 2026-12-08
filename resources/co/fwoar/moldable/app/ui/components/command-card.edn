@@ -1,0 +1,26 @@
+;; A command in the graph: its documentation, parameters, effects, and global
+;; translator bindings that dispatch to it.
+{:doc      "a command: its documentation, parameters, effects, and translator bindings"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e :where [?e :moldable/kind "command"]]
+ :title    "Command"
+ :order    20
+ :example  {:object "command:open"}
+ :props    {:object {:type :object :required true :doc "the command"}}
+ :sources  {:info        {:query  [:find ?name ?doc
+                                   :in $ ?c
+                                   :where [?c :moldable/name ?name]
+                                   [(get-else $ ?c :moldable/doc "") ?doc]]
+                          :inputs [[:prop :object]]}
+            :args        {:query  [:find ?a :in $ ?c :where [?c :moldable/arg ?a]]
+                          :inputs [[:prop :object]]}
+            :effects     {:query  [:find ?fx :in $ ?c :where [?c :moldable/effect ?fx]]
+                          :inputs [[:prop :object]]}
+            :translators {:query  [:find ?t :in $ ?c :where [?c :moldable/translator ?t]]
+                          :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:table {:source :info :title "Command" :columns ["name" "doc"]}]
+            [:row
+             [:list {:source :args :title "Arguments"}]
+             [:list {:source :effects :title "Effects"}]]
+            [:list {:source :translators :title "Global translators"}]]}

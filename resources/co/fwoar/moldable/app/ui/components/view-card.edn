@@ -1,0 +1,30 @@
+;; A composite view in the graph: the presentation type it presents, its :when
+;; applicability predicate, its props and sources, and the components it uses.
+{:doc      "a view: what type it presents, when it applies, its props, sources, and components"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e :where [?e :moldable/kind "view"]]
+ :title    "View"
+ :order    20
+ :example  {:object "view:object-text"}
+ :props    {:object {:type :object :required true :doc "the view"}}
+ :sources  {:info    {:query  [:find ?name ?presents ?when ?doc
+                               :in $ ?v
+                               :where [?v :moldable/name ?name]
+                               [(get-else $ ?v :moldable/presents "") ?presents]
+                               [(get-else $ ?v :moldable/when "") ?when]
+                               [(get-else $ ?v :moldable/doc "") ?doc]]
+                      :inputs [[:prop :object]]}
+            :props   {:query  [:find ?p :in $ ?v :where [?v :moldable/prop ?p]]
+                      :inputs [[:prop :object]]}
+            :sources {:query  [:find ?s :in $ ?v :where [?v :moldable/source ?s]]
+                      :inputs [[:prop :object]]}
+            :uses    {:query  [:find ?c ?kind
+                               :in $ ?v
+                               :where [?v :moldable/uses ?c] [?c :moldable/kind ?kind]]
+                      :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:table {:source :info :title "View" :columns ["name" "presents" "when" "doc"]}]
+            [:row
+             [:list {:source :props :title "Props"}]
+             [:list {:source :sources :title "Sources"}]]
+            [:table {:source :uses :title "Components used" :columns ["component" "kind"]}]]}

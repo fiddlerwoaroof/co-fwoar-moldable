@@ -1,0 +1,23 @@
+;; A transaction in the graph: its provenance metadata and the non-sensitive
+;; entities and attributes it asserted.
+{:doc      "a transaction: its source, label, file, date, and asserted facts"
+ :presents :transaction
+ :title    "Transaction"
+ :order    20
+ :props    {:object {:type :object :required true :doc "the transaction"}}
+ :sources  {:meta   {:query  [:find ?src ?label ?file ?date
+                              :in $ ?tx
+                              :where [?tx :tx/source ?src]
+                              [(get-else $ ?tx :tx/label "") ?label]
+                              [(get-else $ ?tx :tx/file "") ?file]
+                              [(get-else $ ?tx :tx/committed "") ?date]]
+                     :inputs [[:prop :object]]}
+            :datoms {:query  [:find ?e ?a
+                              :in $ ?tx
+                              :where [?e ?a _ ?tx]
+                              [?s :attr/ident ?a]
+                              (not [?s :attr/sensitive true])]
+                     :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:table {:source :meta :title "Provenance" :columns ["source" "label" "file" "committed"]}]
+            [:table {:source :datoms :title "Asserted attributes" :columns ["entity" "attribute"]}]]}

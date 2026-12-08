@@ -22,14 +22,25 @@
 (defn describe
   "An entity as the framework describes one: {:eid :ref :title :ns :exists}."
   [db eid]
-  (let [e (d/entity db eid)]
+  (let [e     (d/entity db eid)
+        label (:tx/label e)
+        src   (:tx/source e)]
     {:eid    eid
      :ref    (:object/id e)
-     :title  (or (not-empty (:object/title e)) (:type/name e) (some-> (:attr/ident e) str)
-                 (:object/id e) (str "#" eid))
-     :ns     (cond (:object/id e) (or (:object/type e) "object")
-                   (:type/name e) "type"
-                   (:attr/ident e) "attr")
+     :title  (or (not-empty (:object/title e))
+                 (when (or (not-empty label) (not-empty src))
+                   (str "tx: " (or src "authored") (when (not-empty label) (str " · " label))))
+                 (not-empty (:type/name e))
+                 (some-> (:attr/ident e) str not-empty)
+                 (not-empty (:moldable/title e))
+                 (not-empty (:moldable/name e))
+                 (not-empty (:object/id e))
+                 (str "#" eid))
+     :ns     (cond (:type/name e) "type"
+                   (:attr/ident e) "attr"
+                   (or (not-empty label) (not-empty src)) "tx"
+                   (:moldable/kind e) (:moldable/kind e)
+                   (:object/id e) (or (:object/type e) "object"))
      :exists true}))
 
 (def adapter

@@ -424,7 +424,13 @@
             {:keys [db warnings]}
             (g/build-db {:schema   schema
                          :base     (cond-> (conj (mapv #(json/read-str (slurp %)) base)
-                                                 (into (vec (for [k meta/kinds] {":type/name" k})) parts))
+                                                 (into (vec (concat
+                                                             [{":type/name" "moldable"}
+                                                              {":type/name" "attribute-def"}
+                                                              {":type/name" "type-def"}
+                                                              {":type/name" "transaction"}]
+                                                             (for [k meta/kinds] {":type/name" k ":type/isa" ["moldable"]})))
+                                                       parts))
                                      ;; the imported rows: their types and every object by name
                                      ;; first — one may point at another the same file makes,
                                      ;; whichever comes first — then the objects in full

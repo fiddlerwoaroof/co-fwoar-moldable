@@ -35,9 +35,11 @@
   ([table type value?] (ancestors-of table type value? nil))
   ([table type value? also]
    ;; `also`: the entity's computed types (author, classified, …), after its own
-   (chain-from #(get-in table ["types" %])
-               (if value? (get table "value-root" "value") (get table "root"))
-               (cons type also))))
+   (let [root  (if value? (get table "value-root" "value") (get table "root"))
+         seeds (remove nil? (cons type also))]
+     (chain-from #(get-in table ["types" %])
+                 root
+                 (if (seq seeds) seeds [root])))))
 
 (defn path-query
   "The query a path of attributes stands for, for a designer who dug from an

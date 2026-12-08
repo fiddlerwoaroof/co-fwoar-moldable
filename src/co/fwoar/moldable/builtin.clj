@@ -35,6 +35,8 @@
   (if-let [t (text "guide.edn")] {"guide" t} {}))
 
 (defn components "The views the framework comes with -> {tag-name EDN-text}." []
-  (into (sorted-map) (for [n ["object-facts" "object-text"]
+  (into (sorted-map) (for [n ["object-facts" "object-text"
+                              "document-card" "view-card" "component-card"
+                              "command-card" "tx-card"]
                            :let [t (text (str "components/" n ".edn"))] :when t]
                        [n t])))

@@ -503,5 +503,22 @@
         (is (str/includes? html "data-pt=\"item\""))
         (is (str/includes? html "data-pobj=\"item:2\""))
         (is (not (str/includes? html ":item/secret"))))
+      (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
+            draw (fn [name state] (get (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html"))
+            txid (ffirst (q "[:find ?id :where [?t :object/id ?id] [?t :object/type \"transaction\"]]"))]
+        (is (some? (ffirst (q "[:find ?e :where [?e :object/id \"attr:object/title\"] [?e :object/type \"attribute-def\"]]"))))
+        (is (some? (ffirst (q "[:find ?e :where [?e :object/id \"type:item\"] [?e :object/type \"type-def\"]]"))))
+        (is (some? txid))
+        (is (some #{"arg"} (map first (q "[:find ?a :where [?c :moldable/ident \"command:open\"] [?c :moldable/arg _] [(ground \"arg\") ?a]]"))))
+        (is (some #{"table"} (map first (q "[:find ?n :where [?c :moldable/ident \"component:table\"] [?c :moldable/prop _] [?c :moldable/name ?n]]"))))
+        (is (some #{"type"} (map first (q "[:find ?s :where [?d :moldable/ident \"document:browse\"] [?d :moldable/slot ?s]]"))))
+        (doseq [[target needle] [["document:browse" "Slots"]
+                                 ["view:object-facts" "entity"]
+                                 ["component:table" "Needs"]
+                                 ["command:open" "Global translators"]
+                                 [txid "Asserted attributes"]]]
+          (let [html (draw "inspect" {"path" target})]
+            (is (str/includes? html needle) (str target " inspect includes " needle))
+            (is (not (str/includes? html "query error")) (str target " inspect has no query error")))))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))

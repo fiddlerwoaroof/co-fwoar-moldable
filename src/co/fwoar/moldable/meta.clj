@@ -44,7 +44,22 @@
      ":moldable/uses"  (a "Of a document or a view: the components its layout is made of."
                           ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
      ":moldable/needs" (a "Of a component: the capabilities it is granted."
-                          ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many"))))
+                          ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
+     ":moldable/when"  (a "Of a view: the Datalog predicate query saying when it applies.")
+     ":moldable/prop"  (a "Of a view or component: a prop it accepts."
+                          ":db/cardinality" ":db.cardinality/many")
+     ":moldable/provides" (a "Of a component: a live relation it provides."
+                              ":db/cardinality" ":db.cardinality/many")
+     ":moldable/slot"  (a "Of a document: a slot of its initial state."
+                          ":db/cardinality" ":db.cardinality/many")
+     ":moldable/source" (a "Of a document or a view: a data source it defines."
+                           ":db/cardinality" ":db.cardinality/many")
+     ":moldable/arg"   (a "Of a command: a parameter (name:type) it asks for."
+                          ":db/cardinality" ":db.cardinality/many")
+     ":moldable/effect" (a "Of a command: an effect it performs."
+                           ":db/cardinality" ":db.cardinality/many")
+     ":moldable/translator" (a "Of a document or command: a translator binding (from gesture -> command)."
+                               ":db/cardinality" ":db.cardinality/many"))))
 
 (def kinds "The kinds of thing described." ["document" "view" "component" "command" "capability"])
 
@@ -54,6 +69,17 @@
   (distinct (for [node (tree-seq sequential? seq layout)
                   :when (and (vector? node) (keyword? (first node)) (not (#{:prop :children :state} (first node))))]
               (first node))))
+
+(defn- format-translator
+  "A UI or global translator entry as a human-readable binding string."
+  [{:keys [from to gesture command] :as t}]
+  (let [f    (or from (get t "from"))
+        to-t (or to (get t "to"))
+        g    (or gesture (get t "gesture"))
+        c    (or command (get t "command"))]
+    (if c
+      (str (some-> f name) " " (some-> g name) " -> " (pr-str c))
+      (str (some-> f name) " -> " (some-> to-t name)))))
 
 (defn transaction
   "What the moldable UI is made of, as transaction data (JSON-shaped: string
@@ -67,7 +93,10 @@
          entity  (fn [kind n title & kvs]
                    (apply array-map ":moldable/ident" (ident kind n) ":moldable/kind" kind ":moldable/name" n
                           (concat (mapcat identity (extra (ident kind n) kind (or title n)))
-                                  (mapcat (fn [[k v]] (when (and (some? v) (not= "" v)) [k v])) (partition 2 kvs)))))
+                                  (mapcat (fn [[k v]]
+                                            (when (and (some? v) (not= "" v) (or (not (coll? v)) (seq v)))
+                                              [k v]))
+                                          (partition 2 kvs)))))
          code    (sort-by key @ui/registry)
          views   (sort-by key components)
          known   (into (set (map key code)) (map key views))
@@ -77,24 +106,47 @@
                        :let [d (try (ui/parse (store/source n)) (catch Exception _ nil))]
                        :when (map? d)]
                    [n d])
-         builtin (set (map #(get % "name") (filter #(get % "builtin") (store/listing))))]
+         builtin (set (map #(get % "name") (filter #(get % "builtin") (store/listing))))
+         tbl     (ui/table {})
+         trs     (get tbl "translators")
+         cmds    (get tbl "commands")]
      (vec
       (concat
        (for [[need {:keys [doc]}] (sort-by key @ui/capabilities)]
          (entity "capability" (name need) nil ":moldable/doc" doc))
        ;; (the command table is JSON-shaped: string keys)
-       (for [[cmd spec] (sort-by key (get (ui/table {}) "commands"))]
-         (entity "command" (str cmd) nil ":moldable/doc" (get spec "doc")))
-       (for [[tag {:keys [kind doc]}] code]
-         (entity "component" (name tag) nil ":moldable/component-kind" (name kind) ":moldable/doc" doc))
-       (for [[tag {:keys [doc title presents]}] views]
-         (entity "view" (name tag) title ":moldable/title" title ":moldable/doc" doc
+       (for [[cmd spec] (sort-by key cmds)
+             :let [args (vec (for [[a t] (get spec "args")] (str (name a) ":" (name t))))
+                   fxs  (vec (distinct (for [[fx & _] (get spec "do")] (name fx))))
+                   ctrs (vec (for [t trs :when (= (str cmd) (str (first (get t "command"))))]
+                               (format-translator t)))]]
+         (entity "command" (str cmd) nil
+                 ":moldable/doc" (get spec "doc")
+                 ":moldable/arg" args
+                 ":moldable/effect" fxs
+                 ":moldable/translator" ctrs))
+       (for [[tag {:keys [kind doc props provides]}] code]
+         (entity "component" (name tag) nil
+                 ":moldable/component-kind" (name kind)
+                 ":moldable/doc" doc
+                 ":moldable/prop" (vec (map name (sort (keys props))))
+                 ":moldable/provides" (vec (map name (sort (keys provides))))))
+       (for [[tag {when-q :when :keys [doc title presents props sources]}] views]
+         (entity "view" (name tag) title
+                 ":moldable/title" title
+                 ":moldable/doc" doc
                  ":moldable/presents" (when presents (name presents))
+                 ":moldable/when" (when when-q (pr-str when-q))
+                 ":moldable/prop" (vec (map name (sort (keys props))))
+                 ":moldable/source" (vec (map name (sort (keys sources))))
                  ":moldable/builtin" (when-not (.isFile (io/file ((:dir @store/config)) "components" (str (name tag) ".edn"))) true)))
        (for [[n d] docs]
          (entity "document" n (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/title" (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/doc" (when (string? (:ui/doc d)) (:ui/doc d))
+                 ":moldable/slot" (vec (map name (sort (keys (:ui/state d)))))
+                 ":moldable/source" (vec (map name (sort (keys (:ui/sources d)))))
+                 ":moldable/translator" (vec (map format-translator (:ui/translators d)))
                  ":moldable/builtin" (when (builtin n) true)
                  ":moldable/internal" (when (:ui/internal d) true)))
        ;; then the edges

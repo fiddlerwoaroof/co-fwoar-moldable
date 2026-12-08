@@ -639,16 +639,24 @@
   {:types} too.
   -> {:db, :warnings [strings], :llm-report [{:file :datoms :minted}]}."
   [{:keys [schema base authored opts]}]
-  (let [vocab (vocabulary schema)
-        conn  (d/create-conn (:ds vocab))]
+  (let [vocab     (vocabulary schema)
+        conn      (d/create-conn (:ds vocab))
+        ident     (:ident @host)
+        stamp?    (and ident (contains? (:ds vocab) ident) (contains? (:ds vocab) :attr/ident))
+        type-attr (cond
+                    (contains? (:ds vocab) :entity/type) :entity/type
+                    (contains? (:ds vocab) :object/type) :object/type)]
     ;; the vocabulary describes itself: one entity per attribute of the schema, so a
     ;; query can ask which attributes are references, or belong to a layer, instead
     ;; of carrying a list of them that goes stale
     (when (contains? (:ds vocab) :attr/ident)
       (d/transact! conn
-                   (conj (vec (for [[a spec] (sort-by key schema)]
+                   (conj (vec (for [[a spec] (sort-by key schema)
+                                    :let [aname (if (str/starts-with? (str a) ":") (subs (str a) 1) (str a))]]
                                 (cond-> {:attr/ident (kw a)
                                          :attr/kind  (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")}
+                                  stamp? (assoc ident (str "attr:" aname))
+                                  (and stamp? type-attr) (assoc type-attr "attribute-def")
                                   (get spec ":graph/layer") (assoc :attr/layer (get spec ":graph/layer"))
                                   (true? (get spec ":graph/sensitive")) (assoc :attr/sensitive true)
                                   ;; what the application uses it for (an object's title, its text …)
@@ -683,12 +691,33 @@
                              (str file ": transaction failed (" (ex-message e)
                                   ") — skipped")))))))
            {:warnings [] :report []}
-           authored)
-          ;; what follows from the two layers: every node's types (see `derived-types`)
-          {:keys [tx] derived-warnings :warnings} (derived-types @conn (get-in opts [:names :types]))]
-      (when (seq tx)
-        (d/transact! conn (conj tx {:db/id "datomic.tx" :tx/source "derived" :tx/label "types"})))
-      {:db @conn :warnings (into warnings derived-warnings) :llm-report report})))
+           authored)]
+      ;; give :type/* and :tx/* entities host presentation identity before deriving :entity/isa
+      (when stamp?
+        (let [type-stamps (for [[e tn] (d/q '[:find ?e ?n :in $ ?a :where [?e :type/name ?n] (not [?e ?a])]
+                                            @conn ident)]
+                            (cond-> {:db/id e ident (str "type:" tn)}
+                              type-attr (assoc type-attr "type-def")))
+              tx-stamps   (for [[tx] (d/q '[:find ?tx :in $ ?a :where (or [?tx :tx/source _] [?tx :tx/label _]) (not [?tx ?a])]
+                                          @conn ident)]
+                            (cond-> {:db/id tx ident (str "tx:" tx)}
+                              type-attr (assoc type-attr "transaction")))
+              stamps      (vec (concat type-stamps tx-stamps))]
+          (when (seq stamps)
+            (let [rep (d/transact! conn (conj stamps {:db/id "datomic.tx" :tx/source "derived" :tx/label "vocabulary"}))
+                  vtx (:tx (first (:tx-data rep)))]
+              (when vtx
+                (d/transact! conn [(cond-> {:db/id vtx ident (str "tx:" vtx)}
+                                     type-attr (assoc type-attr "transaction"))]))))))
+      ;; what follows from the two layers: every node's types (see `derived-types`)
+      (let [{:keys [tx] derived-warnings :warnings} (derived-types @conn (get-in opts [:names :types]))]
+        (when (seq tx)
+          (let [rep (d/transact! conn (conj tx {:db/id "datomic.tx" :tx/source "derived" :tx/label "types"}))
+                dtx (when stamp? (:tx (first (:tx-data rep))))]
+            (when dtx
+              (d/transact! conn [(cond-> {:db/id dtx ident (str "tx:" dtx) :entity/isa ["transaction" "entity"]}
+                                   type-attr (assoc type-attr "transaction"))]))))
+        {:db @conn :warnings (into warnings derived-warnings) :llm-report report}))))
 
 (defn derived-types
   "What the graph adds once its layers are in: for every object (an entity

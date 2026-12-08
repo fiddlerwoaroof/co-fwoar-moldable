@@ -1,0 +1,32 @@
+;; A UI document in the graph: what it is for, the slots and sources it declares,
+;; the components its layout uses, its translators, and what built-in flags it carries.
+{:doc      "a UI document: its title, slots, sources, components, and translators"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e :where [?e :moldable/kind "document"]]
+ :title    "Document"
+ :order    20
+ :example  {:object "document:browse"}
+ :props    {:object {:type :object :required true :doc "the UI document"}}
+ :sources  {:info        {:query  [:find ?name ?title ?doc
+                                   :in $ ?d
+                                   :where [?d :moldable/name ?name]
+                                   [(get-else $ ?d :moldable/title "") ?title]
+                                   [(get-else $ ?d :moldable/doc "") ?doc]]
+                          :inputs [[:prop :object]]}
+            :uses        {:query  [:find ?c ?kind
+                                   :in $ ?d
+                                   :where [?d :moldable/uses ?c] [?c :moldable/kind ?kind]]
+                          :inputs [[:prop :object]]}
+            :slots       {:query  [:find ?s :in $ ?d :where [?d :moldable/slot ?s]]
+                          :inputs [[:prop :object]]}
+            :sources     {:query  [:find ?s :in $ ?d :where [?d :moldable/source ?s]]
+                          :inputs [[:prop :object]]}
+            :translators {:query  [:find ?t :in $ ?d :where [?d :moldable/translator ?t]]
+                          :inputs [[:prop :object]]}}
+ :layout   [:stack
+            [:table {:source :info :title "Document" :columns ["name" "title" "doc"]}]
+            [:row
+             [:list {:source :slots :title "Slots"}]
+             [:list {:source :sources :title "Sources"}]]
+            [:table {:source :uses :title "Components used" :columns ["component" "kind"]}]
+            [:list {:source :translators :title "Translators"}]]}
