@@ -35,19 +35,36 @@
   (str/join
    "\n"
    (concat
-    (for [{:keys [tag kind doc props presents]} vocabulary
+    (for [{:keys [tag kind doc props presents accepts edits provides]} vocabulary
           :let [props (remove :common props)]]
-      (str "- " (name tag) " (" (name kind) (when presents (str ", a view of " (name presents))) "): " doc
+      (str "- " (name tag) " (" (name kind) (when presents (str ", a view of " (name presents)))
+           (when accepts (str ", gathers the arguments of the command " (name accepts)))
+           (when edits (str ", edits values of the kind " edits)) "): " doc
            (when (seq props)
              (str "\n" (str/join "\n" (for [{:keys [name type required] pdoc :doc} props]
                                         (str "    " (clojure.core/name name) " — " (clojure.core/name type)
-                                             (when required ", required") (when pdoc (str ": " pdoc)))))))))
+                                             (when required ", required") (when pdoc (str ": " pdoc)))))))
+           (when (seq provides)
+             (str "\n" (str/join "\n" (for [{:keys [relation live] rdoc :doc} provides]
+                                        (str "    provides " (name relation) (when live " (live: read in the browser)")
+                                             (when rdoc (str " — " rdoc))
+                                             "; name the node with `as` and read it with set-data-source")))))))
     [(str "Every component also takes: "
           (str/join "; " (for [[k {:keys [doc]}] (sort-by key ui/common-props)] (str (name k) " — " doc))))])))
 
 (defn- commands-text []
   (str/join "\n" (for [[n {:keys [args doc]}] (sort-by key ui/edit-commands)]
                    (str "- " n " " (str/join ", " (map #(str "<" % ">") args)) " — " doc))))
+
+(defn- app-commands-text
+  "The commands every UI inherits, as a model is told of them: what a :command
+  prop, a translator or a view's :accepts may name."
+  []
+  (str/join "\n"
+            (for [[n {:keys [doc args sheet]}] (sort-by (comp str key) (ui/app-commands))]
+              (str "- " (name n)
+                   (when (seq args) (str " " (str/join " " (for [[a t] args] (str (name a) " " (name t))))))
+                   " — " doc (when sheet " (asks for its arguments in a sheet: a view that :accepts it is that sheet)")))))
 
 (defn- effects-text []
   (str/join "\n"
@@ -90,6 +107,8 @@
      (remove nil?
              [(str "## Components\n" (components-text (ui/vocabulary library)))
               (str "## Designer commands\n" (commands-text))
+              (str "## Application commands (what a :command prop, a translator or a view's :accepts may name)\n"
+                   (app-commands-text))
               (str "## Command effects (for :do in :ui/commands)\n" (effects-text))
               (str "## Graph schema (attributes a query may use)\n" ((or describe schema-text) snapshot))
               (str "## The document now\n" (pr-str doc))

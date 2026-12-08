@@ -431,6 +431,13 @@
     {:from :link       :gesture :select :command [:open-link :object]}
     {:from :link       :gesture :menu   :command [:copy-text :object]}]})
 
+(defn app-commands
+  "The commands every UI inherits — the global table's and the application's
+  (`extend-table!`) — name -> {:doc :args :do :sheet …}: what a :command prop, a
+  translator or a view's :accepts may name."
+  []
+  (merge (:commands global-table) (:commands @added)))
+
 (defn- commands-of [doc]
   (merge (:commands global-table) (:commands @added) (when (map? (:ui/commands doc)) (:ui/commands doc))))
 
@@ -2309,17 +2316,22 @@
 (defn vocabulary
   "Every component a document may use, as plain data for a designer's palette and
   inspector or a model's prompt: [{:tag :kind :doc :props [{:name :type :doc
-  :required}] :composite?} ...], code components and then `library`'s composites."
+  :required}] :provides [{:relation :doc :live}] :composite?} ...], code
+  components and then `library`'s composites (with what they :present, :accept
+  or :edit)."
   ([] (vocabulary nil))
   ([library]
    (let [props (fn [m] (vec (for [[k p] (sort-by key m)]
                               (assoc (select-keys p [:type :doc :required :default :is :common]) :name k))))]
      (vec (concat
-           (for [[tag {:keys [kind doc]}] (sort-by key @registry)]
-             {:tag tag :kind kind :doc doc :props (props (props-of tag))})
+           (for [[tag {:keys [kind doc provides]}] (sort-by key @registry)]
+             (cond-> {:tag tag :kind kind :doc doc :props (props (props-of tag))}
+               (seq provides) (assoc :provides (vec (for [[r {rdoc :doc :keys [live]}] (sort-by key provides)]
+                                                      (cond-> {:relation r :doc rdoc} live (assoc :live true)))))))
            (for [[tag {:keys [doc] ps :props}] (sort-by key library)]
              (cond-> {:tag tag :kind :composite :doc doc :props (props (merge common-props ps)) :composite? true}
                (:presents (library tag)) (assoc :presents (:presents (library tag)))
+               (:accepts (library tag)) (assoc :accepts (:accepts (library tag)))
                (:edits (library tag)) (assoc :edits (:edits (library tag))))))))))
 
 ;; ------------------------------------------- the capabilities a component may need
@@ -3934,6 +3946,8 @@
    "set-prop"      {:args ["path" "prop" "value"] :doc "set (or with no value, remove) a prop of a node"}
    "set-text"      {:args ["path" "strings"] :doc "set the strings of a :text or :heading"}
    "set-source"    {:args ["name" "query" "inputs"] :doc "add or change a data source: a Datalog query and the inputs for its :in"}
+   "set-data-source" {:args ["name" "node" "relation"]
+                      :doc "add or change a data source that is what a component provides: the node named with its `as` prop, and one of the relations it provides (a field's text is \"value\")"}
    "remove-source" {:args ["name"] :doc "remove a data source"}
    "set-slot"      {:args ["name" "initial value"] :doc "add or change a slot of the state; the value is EDN, or an object's id written plainly"}
    "remove-slot"   {:args ["name"] :doc "remove a slot of the state"}
@@ -4041,6 +4055,13 @@
                   (cond-> (assoc (get-in doc [:ui/sources (kw n)] {}) :query q)
                     (seq ins) (assoc :inputs ins)
                     (empty? ins) (dissoc :inputs))))
+
+      "set-data-source"
+      (let [[n node relation] args]
+        (when (str/blank? (str n)) (fail "a source needs a name"))
+        (when (or (str/blank? (str node)) (str/blank? (str relation)))
+          (fail "a data source names a node (its `as`) and a relation it provides"))
+        (assoc-in doc [:ui/sources (kw n)] {:from (kw node) :relation (kw relation)}))
 
       "remove-source" (update doc :ui/sources dissoc (kw (first args)))
 
