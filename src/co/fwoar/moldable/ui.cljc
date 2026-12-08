@@ -199,7 +199,7 @@
     tag))
 
 (def ^:private doc-keys
-  #{:ui/title :ui/doc :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
+  #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
     :ui/commands :ui/translators :ui/view})
 
 (def ^:private source-keys #{:query :inputs :doc :from :relation})
@@ -1198,6 +1198,8 @@
          [{:path [:ui/title] :message "must be a string"}])
        (when (and (contains? doc :ui/doc) (not (string? (:ui/doc doc))))
          [{:path [:ui/doc] :message "must be a string"}])
+       (when (and (contains? doc :ui/internal) (not (boolean? (:ui/internal doc))))
+         [{:path [:ui/internal] :message "must be a boolean"}])
        (when (and (contains? doc :ui/exemplifies)
                   (not (and (sequential? (:ui/exemplifies doc)) (every? keyword? (:ui/exemplifies doc)))))
          [{:path [:ui/exemplifies] :message "must be a vector of the component tags this document is an example of"}])

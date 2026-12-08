@@ -1132,15 +1132,21 @@
                               "</td><td>" (esc (or doc "")) "</td>"
                               "<td class=\"mono\">"
                               (str/join " " (for [{:strs [name required]} props] (esc (str name (when required "*")))))
-                              "</td><td>" (examples tag) "</td></tr>"))]
-               (dom/set-content!
-                (str "<h1>UIs</h1>"
-                     "<p class=\"g-intro\">Moldable UIs: each is one EDN document in <code>ui/</code> — named "
-                     "Datalog queries, a tree of components over them, and the commands that act on what "
-                     "they show (see <a class=\"wl\" href=\"/moldable-ui\">moldable UI</a>).</p>"
-                     (if (seq uis)
-                       (str "<ul class=\"ui-list ui-index\">" (str/join (map item uis)) "</ul>")
-                       "<p class=\"g-empty\">no UI documents yet (ui/&lt;name&gt;.edn)</p>")
+                              "</td><td>" (examples tag) "</td></tr>"))
+                    primary   (remove #(get % "internal") uis)
+                    templates (filter #(get % "internal") uis)]
+                (dom/set-content!
+                 (str "<h1>UIs</h1>"
+                      "<p class=\"g-intro\">Moldable UIs: each is one EDN document in <code>ui/</code> — named "
+                      "Datalog queries, a tree of components over them, and the commands that act on what "
+                      "they show (see <a class=\"wl\" href=\"/moldable-ui\">moldable UI</a>).</p>"
+                      (if (empty? uis)
+                        "<p class=\"g-empty\">no UI documents yet (ui/&lt;name&gt;.edn)</p>"
+                        (str (when (seq primary)
+                               (str "<ul class=\"ui-list ui-index\">" (str/join (map item primary)) "</ul>"))
+                             (when (seq templates)
+                               (str "<details class=\"ui-internal\"><summary>Templates &amp; views (" (count templates) ")</summary>"
+                                    "<ul class=\"ui-list ui-index\">" (str/join (map item templates)) "</ul></details>"))))
                      ;; prompt first: say what to find and show, and a model designs it
                      "<form id=\"ui-ask\" class=\"ui-new ui-ask\"><input name=\"ask\" autocomplete=\"off\" required "
                      "placeholder=\"Ask for a UI — “the wines I should drink this year, by country”\" /> "

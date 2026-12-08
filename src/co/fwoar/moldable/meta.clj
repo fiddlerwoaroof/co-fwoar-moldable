@@ -13,6 +13,7 @@
     :moldable/component-kind  of a component: container, view, text, control, island, behaviour
     :moldable/presents   of a view: the type whose objects it shows
     :moldable/builtin    true of a document or view the application comes with
+    :moldable/internal   true of a UI document that is an internal template rather than a destination
     :moldable/uses       of a document or view: the components its layout is made of
     :moldable/needs      of a component: the capabilities it is granted
 
@@ -39,6 +40,7 @@
      ":moldable/component-kind" (a "Of a component: container, view, text, control, island or behaviour.")
      ":moldable/presents" (a "Of a view: the type whose objects it shows.")
      ":moldable/builtin"  (a "true of a document or a view the application comes with, where it has not made its own.")
+     ":moldable/internal" (a "true of a UI document that is an internal template or view host rather than a standalone destination.")
      ":moldable/uses"  (a "Of a document or a view: the components its layout is made of."
                           ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
      ":moldable/needs" (a "Of a component: the capabilities it is granted."
@@ -93,7 +95,8 @@
          (entity "document" n (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/title" (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/doc" (when (string? (:ui/doc d)) (:ui/doc d))
-                 ":moldable/builtin" (when (builtin n) true)))
+                 ":moldable/builtin" (when (builtin n) true)
+                 ":moldable/internal" (when (:ui/internal d) true)))
        ;; then the edges
        (for [[tag {:keys [needs]}] code :when (seq needs)]
          (array-map ":moldable/ident" (ident "component" (name tag))

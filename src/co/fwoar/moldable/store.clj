@@ -276,6 +276,7 @@
           "exemplifies" (if (sequential? (:ui/exemplifies doc))
                           (mapv #(subs (str %) 1) (filter keyword? (:ui/exemplifies doc)))
                           [])}
+           (:ui/internal doc) (assoc "internal" true)
            ;; one the application comes with, which the directory has no file for
            (not (.isFile (dir (str n ".edn")))) (assoc "builtin" true)))))
 
@@ -287,7 +288,7 @@
 ;; ------------------------------------------------------------------ designing
 
 (def ^:private key-order
-  [:ui/title :ui/doc :ui/exemplifies :ui/view :ui/state :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
+  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
    :ui/components :ui/layout])
 
 (defn print-doc

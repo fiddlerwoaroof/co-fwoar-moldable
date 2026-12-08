@@ -81,6 +81,8 @@
              :ui/layout [:row {} [:table {:source :people}] [:list {:source :known}]]}]
     (testing "a document is checked and drawn with no wiki in sight"
       (is (empty? (ui/check doc nil)))
+      (is (empty? (ui/check (assoc doc :ui/internal true) nil)))
+      (is (= [:ui/internal] (:path (first (ui/check (assoc doc :ui/internal "yes") nil)))))
       (let [{:keys [html problems title]} (ui/render {:db db :schema {}} doc {:state {:who "ada"}})]
         (is (= "People" title))
         (is (empty? problems))
