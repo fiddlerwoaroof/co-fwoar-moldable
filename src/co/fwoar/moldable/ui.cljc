@@ -2009,6 +2009,148 @@
       ;; what its :region components drew, by the place each names
       :regions  @regions})))
 
+(defn- split-record-parts
+  "Split container HTML rendered with null-delimited sentinel markers
+  (`\\u0000MREC:<i>\\u0000`) into alternating HTML fragments and {\"child\" i}
+  references, or nil when any child index is absent or duplicated."
+  [html n]
+  (let [prefix "\u0000MREC:"
+        plen   (count prefix)]
+    (loop [from 0 seen #{} acc (transient [])]
+      (if-let [at (str/index-of html prefix from)]
+        (when-let [end (str/index-of html "\u0000" (+ at plen))]
+          (let [idx-s (subs html (+ at plen) end)
+                idx   (try #?(:clj (Integer/parseInt idx-s)
+                              :cljs (let [x (js/parseInt idx-s 10)] (when-not (js/isNaN x) x)))
+                           (catch #?(:clj Exception :cljs :default) _ nil))]
+            (when (and (integer? idx) (<= 0 idx) (< idx n) (not (contains? seen idx)))
+              (let [before (subs html from at)
+                    acc    (cond-> acc (pos? (count before)) (conj! before))]
+                (recur (inc end) (conj seen idx) (conj! acc {"child" idx}))))))
+        (when (= (count seen) n)
+          (let [tail (subs html from)]
+            (persistent! (cond-> acc (pos? (count tail)) (conj! tail)))))))))
+
+(defn- draw-record
+  "Draw an expanded node into a structured CLIM output-record tree. Reuses
+  entries matching `known-tokens` as {\"reuse\" true} stubs without serializing
+  subtrees, and splits pure container wrappers into \"parts\" + \"children\"."
+  [env node]
+  (let [[tag props children] (node-parts node)
+        {:keys [render kind main]} (@registry tag)
+        uid      (:ui/uid (meta node))
+        k        (cache-key env node)
+        tok      (when k (pr-str k))
+        region?  (:region? (:ui/deps (meta node)))
+        known?   (and uid tok (= tok (get (:known-tokens env) uid))
+                      (or (not region?) (contains? (:prev-records env) uid)))
+        apply-id (fn [html]
+                   (let [h (identified html main props)
+                         h (if (and (:design? env) (= :behaviour kind))
+                             (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" h)
+                             h)
+                         {:ui/keys [path] at-tag :ui/tag} (meta node)]
+                     (if (and (:design? env) path)
+                       (str "<div class=\"ui-node\" data-path=\"" (str/join "," path) "\" data-tag=\"" (esc (name at-tag)) "\">" h "</div>")
+                       h)))]
+    (if known?
+      (do
+        ;; Retain cached :regions replay and descendant cache entries when reusing client subtree
+        (when (and (:next-records env) (contains? (:prev-records env) uid))
+          (cached-eval env node (fn [] {"uid" uid "token" tok})))
+        {"uid" uid "token" tok "reuse" true})
+      (cached-eval
+       env node
+       (fn []
+         (let [container? (and (= :container kind) (not (#{:region :standoff} tag)) (seq children))
+               parts      (when container?
+                            (let [idx  (volatile! -1)
+                                  sctx (assoc (context env tag)
+                                              :draw (fn [_] (str "\u0000MREC:" (vswap! idx inc) "\u0000")))]
+                              (try
+                                (let [skeleton (apply-id (render sctx (hand env tag props) children))]
+                                  (when (= (inc @idx) (count children))
+                                    (split-record-parts skeleton (count children))))
+                                (catch #?(:clj Exception :cljs :default) _ nil))))]
+           (if parts
+             (cond-> {"uid"      uid
+                      "tag"      (name tag)
+                      "kind"     (name kind)
+                      "parts"    parts
+                      "children" (mapv #(draw-record env %) children)}
+               tok (assoc "token" tok))
+             (cond-> {"uid"  uid
+                      "tag"  (name tag)
+                      "kind" (name kind)
+                      "html" (draw (dissoc env :next-records :prev-records) node)}
+               tok (assoc "token" tok)))))))))
+
+(defn render-records
+  "Draw a document into an incremental output-record tree over `snapshot`.
+  Accepts all `render` options plus `:known-tokens` ({uid token}) for subtrees
+  the caller already holds. Returns {:title :problems :state :regions :records}."
+  ([snapshot doc] (render-records snapshot doc nil))
+  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
+   (let [problems (check doc library)
+         title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
+         state    (state doc given)
+         regions  (volatile! {})
+         records  (cond
+                    (seq problems)  {"uid" "root" "html" (problems-html problems)}
+                    (nil? snapshot) {"uid" "root" "html" "<p class=\"g-empty\">the graph is not available here</p>"}
+                    :else (let [{expanded :doc} (expand doc library)
+                                dkey (or doc-key [(hash doc) (db-identity library)])
+                                auth (if (contains? opts :authority) authority g/*granted*)
+                                base {:snapshot     snapshot
+                                      :given        (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
+                                      :layout       (:ui/layout expanded)
+                                      :provided     (volatile! {})
+                                      :once         (volatile! {})
+                                      :regions      regions
+                                      :pages        (volatile! {})
+                                      :state        state
+                                      :design?      design?
+                                      :doc          doc
+                                      :doc-key      dkey
+                                      :cap-version  cap-version
+                                      :authority    auth
+                                      :known-tokens (or known-tokens {})
+                                      :library      (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                                      :sources      (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                                env  (if (and cache (not design?))
+                                       (merge base (begin-redisplay cache :records dkey stats))
+                                       base)
+                                out  (draw-record env (:ui/layout expanded))]
+                            (when (and cache (not design?))
+                              (end-redisplay! cache :records dkey env))
+                            out))]
+     {:title    title
+      :problems problems
+      :state    state
+      :regions  @regions
+      :records  records})))
+
+(defn record->html
+  "Reconstruct the inner HTML string of a UI root from `rec`, resolving
+  {\"reuse\" true} stubs via `(prev-html uid token)` when supplied."
+  ([rec] (record->html rec nil))
+  ([rec prev-html]
+   (cond
+     (nil? rec) ""
+     (get rec "reuse")
+     (let [uid (get rec "uid")
+           tok (get rec "token")]
+       (or (when prev-html (prev-html uid tok))
+           (throw (ex-info (str "missing reused record html for " uid) {:uid uid :token tok}))))
+     (contains? rec "html") (get rec "html")
+     (contains? rec "parts")
+     (let [children (get rec "children")]
+       (apply str (for [p (get rec "parts")]
+                    (if (string? p)
+                      p
+                      (record->html (nth children (get p "child")) prev-html)))))
+     :else "")))
+
 ;; ------------------------------------------------------------------ the pane tree
 ;;
 ;; What `render` draws as HTML, as data any port can draw (in CLIM's terms: the

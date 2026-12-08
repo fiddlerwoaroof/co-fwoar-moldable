@@ -63,6 +63,7 @@
 (defonce ^:private drawings (js/WeakMap.))
 (defonce ^:private uid-marks (js/WeakMap.))
 (defonce ^:private token-marks (js/WeakMap.))
+(defonce ^:private reuse-marks (js/WeakMap.))
 (defonce ^:private evict-hooks (js/WeakMap.))
 (defonce ^:private ephemeral-marks (js/WeakMap.))
 
@@ -127,6 +128,46 @@
 (defn set-token! "Mark output-record token `token` on DOM element `el`." [el token]
   (when (and el token) (.set token-marks el token)))
 
+(defn reuse-token "Reuse token on a placeholder node, or nil." [el]
+  (when el (.get reuse-marks el)))
+
+(defn mark-reuse! "Mark a placeholder node as reusing cached output-record `uid`/`token`." [el uid token]
+  (when (and el uid token)
+    (.set uid-marks el uid)
+    (.set token-marks el token)
+    (.set reuse-marks el token))
+  el)
+
+(defn known-in-drawing
+  "Map of {uid token} for output records present in `el`'s last drawing."
+  [el]
+  (let [out (transient {})]
+    (when-let [before (and el (.get drawings el))]
+      (when (.-querySelectorAll before)
+        (let [all (.querySelectorAll before "*")]
+          (dotimes [i (.-length all)]
+            (let [node (aget all i)
+                  u    (.get uid-marks node)
+                  t    (.get token-marks node)]
+              (when (and u t) (assoc! out u t)))))))
+    (persistent! out)))
+
+(defn- clone-marked
+  "Clone DOM `node` deeply, propagating `uid-marks` and `token-marks` onto the
+  cloned elements so future incremental record reuse recognizes them."
+  [node]
+  (let [copy (.cloneNode node true)]
+    (when (and (= 1 (.-nodeType node)) (.-querySelectorAll node))
+      (when-let [u (.get uid-marks node)] (.set uid-marks copy u))
+      (when-let [t (.get token-marks node)] (.set token-marks copy t))
+      (let [sa (.querySelectorAll node "*")
+            da (.querySelectorAll copy "*")]
+        (dotimes [i (.-length sa)]
+          (let [s (aget sa i) d (aget da i)]
+            (when-let [u (.get uid-marks s)] (.set uid-marks d u))
+            (when-let [t (.get token-marks s)] (.set token-marks d t))))))
+    copy))
+
 (defn- parsed [html]
   (let [t (.createElement js/document "template")]
     (set! (.-innerHTML t) (str html))
@@ -160,7 +201,7 @@
   in its place."
   [l n replaced]
   (evict-tree! l)
-  (let [fresh (.cloneNode n true)
+  (let [fresh (clone-marked n)
         [path [from to] tag] (focus-in l)]
     (.replaceWith l fresh)
     (when path
@@ -291,6 +332,7 @@
   (let [like? (fn [a b] (and (= (.-nodeType a) (.-nodeType b)) (= (.-nodeName a) (.-nodeName b))))]
     (cond
       (.isEqualNode p n) nil
+      (and (token-of p) (= (token-of p) (token-of n))) nil
       (not (and (like? p n) (like? p l))) (replace! l n replaced)
       (not= 1 (.-nodeType n)) (set! (.-data l) (.-data n))
       ;; a part scripts make their own (a view: its graph, its rows) goes whole
@@ -352,7 +394,8 @@
                       nk
                       (when-let [found (.get by-key nk)]
                         (when (and (not @(:used found))
-                                   (= (.-nodeName (:p found)) (.-nodeName n-node)))
+                                   (or (reuse-token n-node)
+                                       (= (.-nodeName (:p found)) (.-nodeName n-node))))
                           found))
                       :else
                       (loop [i @u-idx]
@@ -362,18 +405,39 @@
                               (do (vreset! u-idx (inc i)) cand)
                               (recur (inc i)))))))]
               (if m
-                (let [target (:l m)]
+                (let [target (:l m)
+                      rtok   (reuse-token n-node)]
                   (vreset! (:used m) true)
                   (if (= target @cursor)
                     (vreset! cursor (next-drawn-sibling target))
                     (move-keeping-focus! l target @cursor))
-                  (patch-node! (:p m) n-node target opts))
-                (let [fresh (.cloneNode n-node true)]
+                  (if (and rtok (= rtok (token-of (:p m))))
+                    ;; O(1) output-record reuse: preserve live subtree & splice prior vdom node into next drawings
+                    (.replaceWith n-node (:p m))
+                    (patch-node! (:p m) n-node target opts)))
+                (let [fresh (clone-marked n-node)]
                   (.insertBefore l fresh @cursor)
                   (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))))
           (doseq [pair pairs :when (not @(:used pair))]
             (evict-tree! (:l pair))
             (.remove (:l pair))))))))
+
+(defn draw-fragment!
+  "Reconcile a pre-built DocumentFragment `fresh` into live container `el`
+  using the same CLIM keyed patching and eviction lifecycle as `draw!`."
+  ([el fresh] (draw-fragment! el fresh nil))
+  ([el fresh {:keys [replaced] :as opts}]
+   (when (and el fresh)
+     (let [before (.get drawings el)]
+       (if (and before (= (count (drawn-nodes el)) (count (nodes before))))
+         (patch-children! before fresh el opts)
+         (do (doseq [child (drawn-nodes el)]
+               (evict-tree! child)
+               (.remove child))
+             (doseq [child (array-seq (.-childNodes fresh))]
+               (.insertBefore el (clone-marked child) (first (filter ephemeral? (nodes el)))))
+             (when replaced (replaced el))))
+       (.set drawings el fresh)))))
 
 (defn draw!
   "Draw `html` in `el`: the first time put in whole, after that by changing what
@@ -385,19 +449,9 @@
               its attributes are this one's)
     :replaced (fn [element]) told each element put in new, to give it its behaviour"
   ([el html] (draw! el html nil))
-  ([el html {:keys [replaced] :as opts}]
+  ([el html opts]
    (when el
-     (let [fresh  (parsed html)
-           before (.get drawings el)]
-       (if (and before (= (count (drawn-nodes el)) (count (nodes before))))
-         (patch-children! before fresh el opts)
-         (do (doseq [child (drawn-nodes el)]
-               (evict-tree! child)
-               (.remove child))
-             (doseq [child (array-seq (.-childNodes fresh))]
-               (.insertBefore el (.cloneNode child true) (first (filter ephemeral? (nodes el)))))
-             (when replaced (replaced el))))
-       (.set drawings el fresh)))))
+     (draw-fragment! el (parsed html) opts))))
 (defn class! [el c on?] (when el (.toggle (.-classList el) c (boolean on?))))
 
 (defn on! [el type f] (when el (.addEventListener el type f)))

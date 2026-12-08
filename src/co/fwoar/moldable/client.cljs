@@ -26,6 +26,7 @@
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.live :as live]
+            [co.fwoar.moldable.replay :as replay]
             [co.fwoar.moldable.route :as route]
             [co.fwoar.moldable.sheet :as sheet]))
 
@@ -35,7 +36,7 @@
   ((fn [state]) draws the copy in that state) and :source (its text)."}
   rt
   (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {}
-         :draw nil :source nil}))
+         :draw nil :source nil :history (replay/create-history)}))
 
 (defonce ^{:doc "Escape was just used for something inside a sheet (a menu, a pending
   choice): the sheet it was pressed in stays."} escape-used (atom false))
@@ -289,8 +290,29 @@
   (let [cur (dom/current)]
     (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))))
 
+(def ^:private opaque-selector
+  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
+
+(defn- apply-ui!
+  "Apply a server or local UI response (`records` tree or `html` string) into
+  `root` using CLIM keyed reconciliation, hydration, and column scroll alignment."
+  [root ui]
+  (swap! rt assoc :state (get ui "state"))
+  (let [opts {:opaque   opaque-selector
+              :replaced (fn [el] (hydrate! el) (restore-tabs! el))}]
+    (if-let [recs (get ui "records")]
+      (replay/replay-into! (:history @rt) root recs opts)
+      (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))]
+        (dom/draw! root (.-innerHTML (.-firstElementChild fresh)) opts))))
+  (attach-table-scroll! root)
+  (fit!)
+  ;; a drill-down grows to the right: keep its newest pane in view
+  (doseq [cols ($$ root ".ui-columns")]
+    (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
+  (load-applicable! root))
+
 (defn redraw!
-"Draw the UI again in the current state, changing on the page what differs
+  "Draw the UI again in the current state, changing on the page what differs
   between the last drawing and this one (`dom/draw!`): what the state did not
   change is left as it is — a view's sort order, a dragged graph, a field being
   typed in. -> a promise."
@@ -310,19 +332,7 @@
              (fn [ui]
                (let [root (dom/mount ".ui-root")]
                  (when (and root (showing? name))
-                   (swap! rt assoc :state (get ui "state"))
-                   (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))]
-                     ;; only opaque script-owned islands go whole (regions, force graphs,
-                     ;; timelines, markdown, sheets); structured views reconcile in place
-                     (dom/draw! root (.-innerHTML (.-firstElementChild fresh))
-                                {:opaque   ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet"
-                                 :replaced (fn [el] (hydrate! el) (restore-tabs! el))})
-                     (attach-table-scroll! root)
-                     (fit!)
-                     ;; a drill-down grows to the right: keep its newest pane in view
-                     (doseq [cols ($$ root ".ui-columns")]
-                       (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
-                     (load-applicable! root))))))
+                   (apply-ui! root ui)))))
             (.catch (fn [e] (pointer-doc! (.-message e)))))))))
 
 ;; -------------------------------------------------------------------- commands
@@ -1100,7 +1110,7 @@
   translators. `more` is merged into the runtime (a designer's :draw, :source)."
   [root {:strs [state table]} name more]
   (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
-                     :tested {} :draw nil :source nil}
+                     :tested {} :draw nil :source nil :history (replay/create-history)}
                     more))
   ;; as it came drawn, before anything is added to it: what the next drawing is compared with
   (dom/remember! root)

@@ -1068,3 +1068,56 @@
         (is (= 1 (:hits @s-v1b 0)))
         (is (str/includes? (:html (ui/render snap md {:text text-fn :cache c :cap-version 2 :stats s-v2})) "Heading"))
         (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))))
+
+(deftest render-records-and-incremental-reuse
+  (adapt!)
+  (let [doc {:ui/title "Rec"
+             :ui/state {:a "ada" :b "grace"}
+             :ui/sources {:qa {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :a]]]}
+                          :qb {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :b]]]}}
+             :ui/layout [:stack
+                         [:row
+                          [:table {:source :qa :title "A"}]
+                          [:table {:source :qb :title "B"}]]
+                         [:region {:name "aside"} [:label {:source :qa} "Side:"]]]}
+        snap  {:db db :schema {}}
+        cache (ui/make-output-cache)
+        wrap  #(str "<div class=\"ui-root\">" % "</div>")
+        collect-html (fn collect [rec acc]
+                       (let [acc (if-let [t (get rec "token")]
+                                   (assoc acc [(get rec "uid") t] (ui/record->html rec (fn [u k] (get acc [u k]))))
+                                   acc)]
+                         (reduce #(collect %2 %1) acc (get rec "children"))))]
+    (testing "render-records reconstructs byte-identical HTML and emits reuse stubs for known tokens"
+      (let [r1    (ui/render-records snap doc {:state {:a "ada" :b "grace"} :cache cache})
+            full1 (:html (ui/render snap doc {:state {:a "ada" :b "grace"}}))
+            by-uk (collect-html (:records r1) {})]
+        (is (= full1 (wrap (ui/record->html (:records r1)))))
+        (is (= (:regions (ui/render snap doc {:state {:a "ada" :b "grace"}})) (:regions r1)))
+        (let [known (into {} (map (fn [[[u t] _]] [u t]) by-uk))
+              orig  co.fwoar.moldable.graph/execute
+              runs  (atom 0)]
+          (with-redefs [co.fwoar.moldable.graph/execute (fn [& args] (swap! runs inc) (apply orig args))]
+            ;; Only :b changes -> "0.0" (:qa table) and "1" (:region) emit reuse stubs, only 1 query runs!
+            (let [r2     (ui/render-records snap doc {:state {:a "ada" :b "ada"} :cache cache :known-tokens known})
+                  kids   (get-in r2 [:records "children"])
+                  row-ch (get-in kids [0 "children"])]
+              (is (= 1 @runs))
+              (is (true? (get-in row-ch [0 "reuse"])))
+              (is (true? (get-in kids [1 "reuse"])))
+              (is (not (get-in row-ch [1 "reuse"])))
+              (is (= (:html (ui/render snap doc {:state {:a "ada" :b "ada"}}))
+                     (wrap (ui/record->html (:records r2) (fn [u k] (get by-uk [u k]))))))
+              (is (= (:regions (ui/render snap doc {:state {:a "ada" :b "ada"}}))
+                     (:regions r2))))
+            ;; Unchanged root returns root-level reuse stub immediately with 0 queries
+            (reset! runs 0)
+            (let [r2    (ui/render-records snap doc {:state {:a "ada" :b "ada"} :cache cache})
+                  known2 (into {} (map (fn [[[u t] _]] [u t]) (collect-html (:records r2) by-uk)))
+                  r3    (ui/render-records snap doc {:state {:a "ada" :b "ada"} :cache cache :known-tokens known2})]
+              (is (= 0 @runs))
+              (is (true? (get-in r3 [:records "reuse"])))
+              (is (= (:html (ui/render snap doc {:state {:a "ada" :b "ada"}}))
+                     (wrap (ui/record->html (:records r3) (fn [u k] (get (collect-html (:records r2) by-uk) [u k])))))))))))))
