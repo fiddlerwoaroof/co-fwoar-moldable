@@ -977,3 +977,94 @@
         (is (not (contains? (ui/edit typed library ["set-slot-type" "who" ""]) :ui/slots)))
         (is (not (contains? (ui/edit typed library ["remove-slot" "who"]) :ui/slots)) "a slot removed takes its type with it")
         (is (thrown? Exception (ui/edit doc library ["set-slot-type" "nobody" "person"])))))))
+
+(deftest updating-output-caching-in-render-and-panes
+  (adapt!)
+  (let [doc {:ui/title "Redisplay"
+             :ui/state {:a "ada" :b "grace"}
+             :ui/sources {:qa {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :a]]]}
+                          :qb {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :b]]]}}
+             :ui/layout [:stack
+                         [:table {:source :qa :title "A"}]
+                         [:table {:source :qb :title "B"}]
+                         [:region {:name "aside"} [:label {:source :qa} "Side:"]]]}
+        snap {:db db :schema {}}
+        cache (ui/make-output-cache)]
+    (testing "cached render and panes match uncached output identically across slot updates and preserve regions"
+      (doseq [st [{:a "ada" :b "grace"}
+                  {:a "ada" :b "ada"}
+                  {:a "ada" :b "ada"}
+                  {:a "grace" :b "ada"}]]
+        (let [stats-h (atom {})
+              stats-p (atom {})
+              uncached-h (ui/render snap doc {:state st})
+              cached-h   (ui/render snap doc {:state st :cache cache :stats stats-h})
+              uncached-p (ui/panes snap doc {:state st})
+              cached-p   (ui/panes snap doc {:state st :cache cache :stats stats-p})]
+          (is (= uncached-h cached-h))
+          (is (= uncached-p cached-p)))))
+    (testing "unchanged subtrees skip query execution and survive intermediate root cache hits"
+      (let [c     (ui/make-output-cache)
+            orig  co.fwoar.moldable.graph/execute
+            runs  (atom 0)
+            s1    (atom {})
+            s2    (atom {})
+            s3    (atom {})
+            s4    (atom {})]
+        (with-redefs [co.fwoar.moldable.graph/execute
+                      (fn [& args] (swap! runs inc) (apply orig args))]
+          ;; Step 1 (cold): runs both :qa and :qb (wait: :region also renders :qa, total 3)
+          (ui/render snap doc {:state {:a "ada" :b "grace"} :cache c :stats s1})
+          (is (= 3 @runs))
+          (is (zero? (:hits @s1 0)))
+          ;; Step 2 (only :b changes): :qa table AND :region [:qa] hit cache -> only 1 query runs (:qb)
+          (reset! runs 0)
+          (ui/render snap doc {:state {:a "ada" :b "ada"} :cache c :stats s2})
+          (is (= 1 @runs))
+          (is (= 2 (:hits @s2)))
+          ;; Step 3 (no change): root hits -> 0 queries run
+          (reset! runs 0)
+          (ui/render snap doc {:state {:a "ada" :b "ada"} :cache c :stats s3})
+          (is (= 0 @runs))
+          (is (= 1 (:hits @s3)))
+          ;; Step 4 (only :a changes): :qb STILL hits because carry-descendants! retained it across Step 3's root hit
+          (reset! runs 0)
+          (ui/render snap doc {:state {:a "grace" :b "ada"} :cache c :stats s4})
+          (is (= 2 @runs))
+          (is (= 1 (:hits @s4 0)) "unchanged :qb subtree stays cached after root hit"))))
+    (testing "snapshot changes invalidate cached subtrees"
+      (let [c     (ui/make-output-cache)
+            orig  co.fwoar.moldable.graph/execute
+            runs  (atom 0)
+            db2   (d/db-with db [{:db/id [:person/id "ada"] :person/name "Ada Lovelace"}])
+            snap2 {:db db2 :schema {}}]
+        (with-redefs [co.fwoar.moldable.graph/execute
+                      (fn [& args] (swap! runs inc) (apply orig args))]
+          (let [h1 (:html (ui/render snap doc {:cache c}))
+                _  (reset! runs 0)
+                h2 (:html (ui/render snap2 doc {:cache c}))]
+            (is (= 3 @runs))
+            (is (not= h1 h2))
+            (is (str/includes? h2 "Ada Lovelace"))))))
+    (testing "version-gated capabilities (:text) bypass cache unless :cap-version is supplied"
+      (let [c    (ui/make-output-cache)
+            md   {:ui/title "M" :ui/layout [:markdown {:object "ada"}]}
+            calls (atom 0)
+            text-fn (fn [ref] (swap! calls inc) (str "# Heading for " ref))
+            s-nil (atom {})
+            s-v1a (atom {})
+            s-v1b (atom {})
+            s-v2  (atom {})]
+        (ui/render snap md {:text text-fn :cache c :stats s-nil})
+        (ui/render snap md {:text text-fn :cache c :stats s-nil})
+        (is (= 2 @calls) "nil :cap-version never caches :text")
+        (is (zero? (:hits @s-nil 0)))
+        (reset! calls 0)
+        (ui/render snap md {:text text-fn :cache c :cap-version 1 :stats s-v1a})
+        (ui/render snap md {:text text-fn :cache c :cap-version 1 :stats s-v1b})
+        (is (= 1 @calls) "non-nil :cap-version caches :text across draws")
+        (is (= 1 (:hits @s-v1b 0)))
+        (is (str/includes? (:html (ui/render snap md {:text text-fn :cache c :cap-version 2 :stats s-v2})) "Heading"))
+        (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))))

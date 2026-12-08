@@ -165,6 +165,8 @@
                                :when (map? d)]
                            d))))
 
+(def ^:private output-cache (ui/make-output-cache))
+
 (defn page
   "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
   \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table
@@ -184,7 +186,10 @@
                :html (str "<div class=\"ui-root\">" (ui/problems-html found) "</div>")})
             (binding [mg/*granted* (merge mg/*granted* grant)]
               (ui/render snapshot doc (merge *given* {:library components
-                                       :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                      :cache output-cache
+                                                      :doc-key [name (hash text) (library-stamp)]
+                                                      :authority mg/*granted*
+                                                      :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
       {"name"     name
        "title"    title
        "html"     html
@@ -211,6 +216,9 @@
                   "problems" [{"path" [] "message" (ex-message doc)}]}
                  (binding [mg/*granted* (merge mg/*granted* grant)]
                    (ui/panes snapshot doc (merge *given* {:library components
+                                                         :cache output-cache
+                                                         :doc-key [name (hash text) (library-stamp)]
+                                                         :authority mg/*granted*
                                                          :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
       (cond-> (assoc out "name" name "source" text)
         (seq (get out "problems"))

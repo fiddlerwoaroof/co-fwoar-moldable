@@ -898,6 +898,7 @@
                               (cond-> child-provs
                                 as-name
                                 (assoc as-name {:node node :live? live?
+                                                :needs (set (:needs (@registry tag)))
                                                 :direct (direct-node-slots tag props sources)})))))]
           (walk-prov layout))
         from-sources (fn [tag props]
@@ -937,6 +938,11 @@
                                               (when-let [from (:from (sources s))]
                                                 (get provider-slots from #{})))
                                             direct-srcs))
+                  src-needs   (into #{}
+                                    (mapcat (fn [s]
+                                              (when-let [from (:from (sources s))]
+                                                (:needs (raw-providers from) #{})))
+                                            direct-srcs))
                   from-live?  (boolean (some (fn [s]
                                                (when-let [from (:from (sources s))]
                                                  (:live? (raw-providers from))))
@@ -944,7 +950,7 @@
                   deps        {:slots     (into (into (direct-node-slots tag props sources) src-slots)
                                                 (mapcat :slots child-deps))
                                :sources   (into direct-srcs (mapcat :sources child-deps))
-                               :needs     (into (set needs) (mapcat :needs child-deps))
+                               :needs     (into (into (set needs) src-needs) (mapcat :needs child-deps))
                                :provides? (boolean (or (and (:as props) (seq provides))
                                                        (some :provides? child-deps)))
                                :region?   (boolean (or (= :region tag) (some :region? child-deps)))
@@ -965,17 +971,26 @@
   [node]
   (:ui/deps (meta node)))
 
+(def ^:private uncacheable-needs #{:import :schema :facts :model-registry})
+(def ^:private gated-needs #{:page :text :listing :search :models})
+
 (defn cache-key
   "Cache key for an expanded output-record node under `env`, or nil when the
-  node cannot be cached (missing uid, missing snapshot, designer mode, or :import)."
+  node cannot be cached (missing uid, missing snapshot, designer mode, or
+  capabilities whose backing data is not versioned in `env`)."
   [env node]
   (let [m   (meta node)
         uid (:ui/uid m)]
     (when (and uid (not (:design? env)) (:snapshot env))
       (let [{:keys [slots needs]} (:ui/deps m)]
-        (when-not (contains? needs :import)
+        (when (and (not (some uncacheable-needs needs))
+                   (or (not (some gated-needs needs))
+                       (some? (:cap-version env))))
           [(snapshot-token (:snapshot env))
+           (:doc-key env)
            uid
+           (:authority env)
+           (when (some gated-needs needs) (:cap-version env))
            (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
 
 (defn expand
@@ -1804,25 +1819,109 @@
                   ia       (str (subs html 0 ia) (esc id) (subs html ib))
                   :else    (str (subs html 0 at) " id=\"" (esc id) "\"" (subs html at)))))))))
 
+(defn make-output-cache
+  "Create a retained CLIM output-record cache for incremental redisplay across
+  redraws of UI documents and pane trees."
+  []
+  (atom {:order [] :buckets {}}))
+
+(defn- diff-map
+  "Entries in `after` that differ from or were absent in `before`."
+  [before after]
+  (when (and (map? after) (seq after))
+    (let [changed (persistent!
+                   (reduce-kv (fn [acc k v]
+                                (if (and before (= v (get before k ::missing)))
+                                  acc
+                                  (assoc! acc k v)))
+                              (transient {})
+                              after))]
+      (when (seq changed) changed))))
+
+(defn- carry-descendants!
+  "Retain cached descendant records under `uid` from `prev-records` in
+  `next-records` when `uid` itself is reused on a cache hit."
+  [next-records prev-records uid]
+  (let [prefix (str uid ".")]
+    (doseq [[k v] prev-records
+            :when (and (not= k uid)
+                       (or (= uid "root") (str/starts-with? k prefix)))]
+      (vswap! next-records assoc k v))))
+
+(defn- begin-redisplay
+  "Start an incremental redisplay session over `cache` for `[mode doc-key]`."
+  [cache mode doc-key stats]
+  {:prev-records (get-in @cache [:buckets [mode doc-key]] {})
+   :next-records (volatile! {})
+   :stats        stats})
+
+(defn- end-redisplay!
+  "Commit the output records recorded during a redisplay session into `cache`,
+  retaining at most 32 document buckets."
+  [cache mode doc-key env]
+  (when (and cache (:next-records env))
+    (let [bucket  [mode doc-key]
+          records @(:next-records env)]
+      (swap! cache
+             (fn [{:keys [order buckets]}]
+               (let [order   (into [] (remove #{bucket}) order)
+                     order   (conj order bucket)
+                     evict   (when (> (count order) 32) (first order))
+                     order   (if evict (subvec order 1) order)
+                     buckets (cond-> (assoc buckets bucket records)
+                               evict (dissoc evict))]
+                 {:order order :buckets buckets}))))))
+
+(defn- cached-eval
+  "Evaluate `compute-fn` for expanded `node`, reusing its retained record in
+  `env` when `cache-key` matches and replaying recorded side effects
+  (`:regions`)."
+  [env node compute-fn]
+  (if-not (:next-records env)
+    (compute-fn)
+    (let [k   (cache-key env node)
+          uid (:ui/uid (meta node))]
+      (if-not k
+        (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
+            (compute-fn))
+        (let [prev (get (:prev-records env) uid)]
+          (if (and prev (= k (:key prev)))
+            (do
+              (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
+              (when (seq (:regions prev))
+                (vswap! (:regions env) merge (:regions prev)))
+              (vswap! (:next-records env) assoc uid prev)
+              (carry-descendants! (:next-records env) (:prev-records env) uid)
+              (:value prev))
+            (let [r0  (when-let [r (:regions env)] @r)
+                  val (compute-fn)
+                  dr  (when-let [r (:regions env)] (diff-map r0 @r))]
+              (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
+              (vswap! (:next-records env) assoc uid {:uid uid :key k :value val :regions dr})
+              val)))))))
+
 (defn- draw
   "Draw a node. `env` is the framework's own (the graph, the bound sources, the
   state, the library); the component sees none of it — only its props, with
   handles where they name a source or a slot, and a context of `:tag`, `:draw`
   and whatever it declared it needs."
   [env node]
-  (let [[tag props children] (node-parts node)
-        {:keys [render kind main]} (@registry tag)
-        html   (identified (render (context env tag) (hand env tag props) children) main props)
-        ;; an invisible component can still be seen, picked and moved where a UI is designed
-        html   (if (and (:design? env) (= :behaviour kind))
-                 (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)
-                 html)
-        {:ui/keys [path] at-tag :ui/tag} (meta node)]
-    ;; for a designer: each node of the document's own layout in a box that says
-    ;; which node it is
-    (if (and (:design? env) path)
-      (str "<div class=\"ui-node\" data-path=\"" (str/join "," path) "\" data-tag=\"" (esc (name at-tag)) "\">" html "</div>")
-      html)))
+  (cached-eval
+   env node
+   (fn []
+     (let [[tag props children] (node-parts node)
+           {:keys [render kind main]} (@registry tag)
+           html   (identified (render (context env tag) (hand env tag props) children) main props)
+           ;; an invisible component can still be seen, picked and moved where a UI is designed
+           html   (if (and (:design? env) (= :behaviour kind))
+                    (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)
+                    html)
+           {:ui/keys [path] at-tag :ui/tag} (meta node)]
+       ;; for a designer: each node of the document's own layout in a box that says
+       ;; which node it is
+       (if (and (:design? env) path)
+         (str "<div class=\"ui-node\" data-path=\"" (str/join "," path) "\" data-tag=\"" (esc (name at-tag)) "\">" html "</div>")
+         html)))))
 
 (defn- instance
   "One more node — an instance of a composite chosen while drawing, as the
@@ -1834,8 +1933,9 @@
                      (seq (check-node {:sources (:ui/sources doc) :slots state :commands {}} [] (:ui/layout doc))))]
     (if problems
       {:problems problems}
-      {:env    (assoc env :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
-                      :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {}))
+      {:env    (-> (dissoc env :next-records :prev-records)
+                   (assoc :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
+                          :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {})))
        :layout (:ui/layout doc)})))
 
 (defn- draw-instance
@@ -1862,10 +1962,11 @@
   no graph authority) -> {:title :html :problems :state :regions}. opts: :library (the
   composite components available besides the document's own), :state (slot ->
   value, over the document's initial ones), :design? (wrap each node of the
-  document's layout in a box carrying its path, for the designer's canvas). A
-  document with problems draws as the list of them, not as a partial UI."
+  document's layout in a box carrying its path, for the designer's canvas),
+  :cache (retained output-record cache from `make-output-cache`). A document
+  with problems draws as the list of them, not as a partial UI."
   ([snapshot doc] (render snapshot doc nil))
-  ([snapshot doc {:keys [library design?] given :state :as opts}]
+  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats] given :state :as opts}]
    (let [problems (check doc library)
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
          state    (state doc given)
@@ -1874,21 +1975,32 @@
                      (cond
                        (seq problems)  (problems-html problems)
                        (nil? snapshot) "<p class=\"g-empty\">the graph is not available here</p>"
-                       :else (let [{expanded :doc} (expand doc library)]
-                               (draw {:snapshot snapshot
-                                      ;; what whoever draws passed for the capabilities (:text, :search …)
-                                      :given    (dissoc opts :library :state :design?)
-                                      :layout   (:ui/layout expanded)
-                                      :provided (volatile! {})
-                                      :once     (volatile! {})
-                                      :regions  regions
-                                      :pages    (volatile! {})
-                                      :state    state
-                                      :design?  design?
-                                      :doc      doc
-                                      :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
-                                      :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
-                                     (:ui/layout expanded))))
+                       :else (let [{expanded :doc} (expand doc library)
+                                   dkey (or doc-key [(hash doc) (db-identity library)])
+                                   auth (if (contains? opts :authority) authority g/*granted*)
+                                   base {:snapshot snapshot
+                                         ;; what whoever draws passed for the capabilities (:text, :search …)
+                                         :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats)
+                                         :layout   (:ui/layout expanded)
+                                         :provided (volatile! {})
+                                         :once     (volatile! {})
+                                         :regions  regions
+                                         :pages    (volatile! {})
+                                         :state    state
+                                         :design?  design?
+                                         :doc      doc
+                                         :doc-key  dkey
+                                         :cap-version cap-version
+                                         :authority auth
+                                         :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                                         :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                                   env  (if (and cache (not design?))
+                                          (merge base (begin-redisplay cache :html dkey stats))
+                                          base)
+                                   out  (draw env (:ui/layout expanded))]
+                               (when (and cache (not design?))
+                                 (end-redisplay! cache :html dkey env))
+                               out))
                      "</div>")]
      {:title    title
       :problems problems
@@ -1953,21 +2065,24 @@
   component's \"text\" are added for it — or, for a component with no `:pane`,
   \"html\": what `draw` draws for this node."
   [env node]
-  (let [[tag props children] (node-parts node)
-        {:keys [kind] make :pane} (@registry tag)
-        {:ui/keys [path] at-tag :ui/tag} (meta node)
-        base (cond-> {"tag" (name tag) "kind" (name kind)}
-               path                   (assoc "path" (vec path))
-               (and at-tag (not= at-tag tag)) (assoc "of" (name at-tag))
-               (seq props)            (assoc "props" (pane-props props)))]
-    (if make
-      (merge base
-             (case kind
-               :container {"children" (mapv #(pane env %) children)}
-               :text      {"text" (mapv str children)}
-               {})
-             (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
-      (assoc base "html" (draw env node)))))
+  (cached-eval
+   env node
+   (fn []
+     (let [[tag props children] (node-parts node)
+           {:keys [kind] make :pane} (@registry tag)
+           {:ui/keys [path] at-tag :ui/tag} (meta node)
+           base (cond-> {"tag" (name tag) "kind" (name kind)}
+                  path                   (assoc "path" (vec path))
+                  (and at-tag (not= at-tag tag)) (assoc "of" (name at-tag))
+                  (seq props)            (assoc "props" (pane-props props)))]
+       (if make
+         (merge base
+                (case kind
+                  :container {"children" (mapv #(pane env %) children)}
+                  :text      {"text" (mapv str children)}
+                  {})
+                (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
+         (assoc base "html" (draw (dissoc env :next-records :prev-records) node)))))))
 
 (defn- pane-instance
   "The pane of one more node (see `instance`); a node with problems is a pane
@@ -1994,26 +2109,37 @@
   HTML island of a pane is exactly what `render` draws for that node, and a port
   drawing every pane as its island draws what `render` draws."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats] given :state :as opts}]
    (let [problems (check doc library)
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
          state    (state doc given)
          regions  (volatile! {})
          root     (when (and (empty? problems) snapshot)
-                    (let [{expanded :doc} (expand doc library)]
-                      (pane {:snapshot snapshot
-                             :given    (dissoc opts :library :state :design?)
-                             :layout   (:ui/layout expanded)
-                             :provided (volatile! {})
-                             :once     (volatile! {})
-                             :regions  regions
-                             :pages    (volatile! {})
-                             :state    state
-                             :design?  false
-                             :doc      doc
-                             :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
-                             :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
-                            (:ui/layout expanded))))]
+                    (let [{expanded :doc} (expand doc library)
+                          dkey (or doc-key [(hash doc) (db-identity library)])
+                          auth (if (contains? opts :authority) authority g/*granted*)
+                          base {:snapshot snapshot
+                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats)
+                                :layout   (:ui/layout expanded)
+                                :provided (volatile! {})
+                                :once     (volatile! {})
+                                :regions  regions
+                                :pages    (volatile! {})
+                                :state    state
+                                :design?  false
+                                :doc      doc
+                                :doc-key  dkey
+                                :cap-version cap-version
+                                :authority auth
+                                :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                                :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                          env  (if cache
+                                 (merge base (begin-redisplay cache :pane dkey stats))
+                                 base)
+                          out  (pane env (:ui/layout expanded))]
+                      (when cache
+                        (end-redisplay! cache :pane dkey env))
+                      out))]
      (cond-> {"title"    title
               "state"    (plain state)
               "table"    (table (if (seq problems) {} doc) (:db snapshot))
