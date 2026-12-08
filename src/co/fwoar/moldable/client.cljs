@@ -165,6 +165,14 @@
             (.catch (fn [e] (pointer-doc! (.-message e))))
             (.finally (fn [] (.removeAttribute out "data-loading"))))))))
 
+(defn- attach-table-scroll!
+  "Attach passive lazy-row scroll listeners to table views under `root`."
+  [root]
+  (doseq [out ($$ (or (dom/closest root ".ui-root") root) ".ui-view[data-view=\"table\"] > .dl-out")
+          :when (not (dom/data out "rows"))]
+    (dom/data! out "rows" "1")
+    (.addEventListener out "scroll" (fn [_] (more-rows! out)) #js {:passive true})))
+
 (defn hydrate!
   "Direct manipulation, which is not a command: a force graph can be dragged,
   panned and zoomed (graph.js). Everything else is whole as the server drew it,
@@ -176,10 +184,7 @@
    (fit!)
    ;; a table's box scrolls: near its end, the next rows are asked for (scroll does
    ;; not bubble, so each box listens; once)
-   (doseq [out ($$ (or (dom/closest root ".ui-root") root) ".ui-view[data-view=\"table\"] > .dl-out")
-           :when (not (dom/data out "rows"))]
-     (dom/data! out "rows" "1")
-     (.addEventListener out "scroll" (fn [_] (more-rows! out)) #js {:passive true}))
+   (attach-table-scroll! root)
    ;; a :dialog whose slot holds something is shown as a sheet
    (sheet/attach! (or (dom/closest root ".ui-root") root) (fn [] @escape-used))
    (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))
@@ -187,20 +192,26 @@
            :when (and (= "graph" view)
                       (not (dom/data fig "waiting"))
                       (or shown? (not (dom/closest fig ".ui-tab-panel[hidden]"))))]
-     (dom/hydrate-view!
-      ($ fig ".dl-out")
-      {:src    (dom/data fig "q")
-       :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
-       :view   view
-       :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
-      ;; a draggable graph takes its nodes' clicks itself: hand a plain click
-      ;; back as the select gesture on that node's presentation
-      (fn [eid]
-        (let [el   ($ fig (str ".g-node[data-eid=\"" eid "\"]"))
-              root (dom/closest fig ".ui-root")
-              p    (when (and el root) (presentation-at el root))
-              hit  (when p (first (interact/applicable (env) p "select")))]
-          (when hit (fire! hit p))))))))
+     (let [res (dom/hydrate-view!
+                ($ fig ".dl-out")
+                {:src    (dom/data fig "q")
+                 :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
+                 :view   view
+                 :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
+                ;; a draggable graph takes its nodes' clicks itself: hand a plain click
+                ;; back as the select gesture on that node's presentation
+                (fn [eid]
+                  (let [el   ($ fig (str ".g-node[data-eid=\"" eid "\"]"))
+                        root (dom/closest fig ".ui-root")
+                        p    (when (and el root) (presentation-at el root))
+                        hit  (when p (first (interact/applicable (env) p "select")))]
+                    (when hit (fire! hit p)))))]
+       (when (and res (.-then res))
+         (.then res (fn [sim]
+                      (when sim
+                        (if (.-isConnected fig)
+                          (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
+                          (when (.-stop sim) (.stop sim)))))))))))
 
 (defn- show-tab!
   "An inspector shows one of its views at a time."
@@ -301,11 +312,13 @@
                  (when (and root (showing? name))
                    (swap! rt assoc :state (get ui "state"))
                    (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))]
-                     ;; the parts scripts make their own go whole: a region (what is in
-                     ;; it goes with it), a view, drawn Markdown, a sheet
+                     ;; only opaque script-owned islands go whole (regions, force graphs,
+                     ;; timelines, markdown, sheets); structured views reconcile in place
                      (dom/draw! root (.-innerHTML (.-firstElementChild fresh))
-                                {:opaque   ".ui-region, .ui-view, .ui-markdown, .ui-sheet"
+                                {:opaque   ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet"
                                  :replaced (fn [el] (hydrate! el) (restore-tabs! el))})
+                     (attach-table-scroll! root)
+                     (fit!)
                      ;; a drill-down grows to the right: keep its newest pane in view
                      (doseq [cols ($$ root ".ui-columns")]
                        (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
@@ -474,10 +487,11 @@
        ;; one at a time: a sheet left open by a command given up is cancelled
        (when-let [{old :reject el :el} (:sheet @rt)]
          (old (js/Error. "cancelled"))
+         (dom/evict-tree! el)
          (.remove el))
        (swap! rt assoc :sheet {:el sheet :resolve resolve :reject reject})
        (if root
-         (.appendChild root sheet)
+         (.appendChild root (dom/mark-ephemeral! sheet))
          (do (.appendChild (.-body js/document) sheet)
              (listen! sheet)))
        ;; Escape: the innermost thing first (a menu in the sheet), else the sheet's cancel
@@ -497,7 +511,7 @@
     (if accepted? (resolve el) (reject (js/Error. "cancelled")))
     (when (.-open el) (.close el))
     ;; what was accepted is read by whoever waits, then the sheet goes
-    (js/setTimeout (fn [] (.remove el)) 0)))
+    (js/setTimeout (fn [] (dom/evict-tree! el) (.remove el)) 0)))
 
 (defn- accept-values!
   "A command's arguments, asked for in one sheet -> a promise of {argument
@@ -617,7 +631,9 @@
                             (cond-> {:sort column :desc (.contains (.-classList th) "asc")}
                               (dom/data fig "types") (assoc :types (js->clj (js/JSON.parse (dom/data fig "types"))))
                               (dom/data fig "headings") (assoc :headings (js->clj (js/JSON.parse (dom/data fig "headings"))))))
-          (.then (fn [html] (dom/html! out html)))
+          (.then (fn [html]
+                   (when-not (dom/drawn? out) (dom/remember! out))
+                   (dom/draw! out html)))
           (.catch (fn [e] (pointer-doc! (.-message e))))))))
 
 ;; ------------------------------------------------------------------ explaining
@@ -653,6 +669,7 @@
                                  (set! (.-textContent o) (or (get m "label") (get m "id")))
                                  (when (= (get m "id") (get models "default")) (set! (.-selected o) true))
                                  (.appendChild sel o)))
+                             (dom/mark-ephemeral! sel)
                              (.insertBefore (.-parentNode button) sel button)
                              (set! (.-textContent button) "explain with this model"))))))))
 

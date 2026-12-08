@@ -139,10 +139,20 @@ try {
       const head = document.querySelector('.ui-view[data-source="attributes"] > .ui-view-head');
       const chip = head.querySelector(".ui-chip"); const said = [head.querySelector(".ui-title").textContent, chip.dataset.slot, chip.querySelector(".ui-chip-value").textContent];
       const ths = [...document.querySelectorAll('.ui-view[data-source="kinds"] thead th')].map((t) => [t.textContent, t.title]);
+      const attrView = document.querySelector('.ui-view[data-source="attributes"]');
+      const firstAttrRow = attrView.querySelector("tbody tr");
+      const firstAttrText = firstAttrRow.textContent;
+      click(attrView.querySelector('thead th[data-col="0"]'));
+      await until(() => attrView.querySelector('thead th[data-col="0"]').classList.contains("asc"));
+      click(attrView.querySelector('thead th[data-col="0"]'));
+      await until(() => attrView.querySelector('thead th[data-col="0"]').classList.contains("desc"));
+      const attrOrderChanged = attrView.querySelector("tbody tr").textContent !== firstAttrText;
+      const attrRowMovedSame = [...attrView.querySelectorAll("tbody tr")].some((tr) => tr === firstAttrRow);
       click(chip.querySelector(".ui-clear"));
       await until(() => !new URLSearchParams(location.search).get("type"));
-      return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]')]`),
-    [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true]);
+      const attrViewKeptAfterClear = attrView === document.querySelector('.ui-view[data-source="attributes"]');
+      return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]'), attrOrderChanged, attrRowMovedSame, attrViewKeptAfterClear]`),
+    [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true, true, true, true]);
 
   await goto("/ui/inspect?path=person%3A1");
   check("the inspector is the one of many columns: an object's views in a pane, a fact asserted in it, and an object clicked there opened in the next pane",

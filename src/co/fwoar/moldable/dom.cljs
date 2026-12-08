@@ -63,6 +63,57 @@
 (defonce ^:private drawings (js/WeakMap.))
 (defonce ^:private uid-marks (js/WeakMap.))
 (defonce ^:private token-marks (js/WeakMap.))
+(defonce ^:private evict-hooks (js/WeakMap.))
+(defonce ^:private ephemeral-marks (js/WeakMap.))
+
+(defn drawn? "Does `el` have a remembered previous drawing?" [el]
+  (boolean (and el (.has drawings el))))
+
+(defn mark-ephemeral!
+  "Mark script-inserted sibling `el` as ephemeral so `draw!` ignores it when
+  pairing drawn children with `p`."
+  [el]
+  (when el (.set ephemeral-marks el true))
+  el)
+
+(defn ephemeral? "Is `el` a script-inserted ephemeral sibling node?" [el]
+  (boolean (and el (.get ephemeral-marks el))))
+
+(defn on-evict!
+  "Register a teardown callback `f` to run when `el` (or any ancestor containing
+  it) is evicted or replaced by `draw!`. Returns an idempotent unregister fn."
+  [el f]
+  (if-not (and el f)
+    (fn [] nil)
+    (let [entry (volatile! true)
+          prev  (or (.get evict-hooks el) [])]
+      (.set evict-hooks el (conj prev entry))
+      ;; store fn in metadata/map via atom or pair? Keep simple vector of [active? f]
+      (vreset! entry f)
+      (fn []
+        (vreset! entry nil)
+        nil))))
+
+(defn evict-tree!
+  "Invoke all registered `on-evict!` callbacks across `node`'s subtree in
+  bottom-up order (descendants before ancestors), clearing hooks so each runs
+  at most once."
+  [node]
+  (when (and node (= 1 (.-nodeType node)))
+    (let [run! (fn [el]
+                 (when-let [hooks (.get evict-hooks el)]
+                   (.delete evict-hooks el)
+                   (doseq [entry hooks]
+                     (when-let [f @entry]
+                       (vreset! entry nil)
+                       (try (f) (catch :default e (js/console.warn "onEvict failed:" e)))))))]
+      (when (.-querySelectorAll node)
+        (let [all (.querySelectorAll node "*")]
+          (loop [i (dec (.-length all))]
+            (when (>= i 0)
+              (run! (aget all i))
+              (recur (dec i))))))
+      (run! node))))
 
 (defn uid-of "Output-record UID marked on DOM element `el`, or nil." [el]
   (when el (or (.get uid-marks el) (when (.-getAttribute el) (.getAttribute el "data-uid")))))
@@ -89,6 +140,8 @@
 
 (defn- nodes [el] (vec (array-seq (.-childNodes el))))
 
+(defn- drawn-nodes [el] (into [] (remove ephemeral?) (nodes el)))
+
 (defn- focus-in
   "Where the focus is inside `el` -> [the indexes down to it, its selection], or nil."
   [el]
@@ -106,6 +159,7 @@
   "Put a copy of `n` where `l` is. The focus, if it was inside, is given to what is
   in its place."
   [l n replaced]
+  (evict-tree! l)
   (let [fresh (.cloneNode n true)
         [path [from to] tag] (focus-in l)]
     (.replaceWith l fresh)
@@ -249,13 +303,19 @@
             ;; a place another drawing fills: what is in it is that drawing's
             (and held (.matches n held)) nil
             ;; no longer what was drawn (a script added to it): it cannot be matched up
-            (not= (count (nodes l)) (count (nodes p))) (replace! l n replaced)
+            (not= (count (drawn-nodes l)) (count (nodes p))) (replace! l n replaced)
             :else (patch-children! p n l opts))))))
+
+(defn- next-drawn-sibling [node]
+  (loop [cur (some-> node .-nextSibling)]
+    (if (and cur (ephemeral? cur))
+      (recur (.-nextSibling cur))
+      cur)))
 
 (defn- patch-children! [p n l {:keys [replaced] :as opts}]
   (let [was    (nodes p)
         now    (nodes n)
-        live   (nodes l)
+        live   (drawn-nodes l)
         w-keys (key-entries was)
         n-keys (key-entries now)]
     (if-not (or (some second w-keys) (some second n-keys))
@@ -268,6 +328,7 @@
             (.appendChild l fresh)
             (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))
         (doseq [gone (drop (count now) live)]
+          (evict-tree! gone)
           (.remove gone)))
       ;; CLIM keyed + structural fragment reconciliation (no wrapper elements inside tbody/ul)
       (let [by-key  (js/Map.)
@@ -275,7 +336,9 @@
             pairs   (mapv (fn [[p-node k] l-node] {:p p-node :l l-node :k k :used (volatile! false)})
                           w-keys live)
             u-idx   (volatile! 0)
-            cursor  (volatile! (.-firstChild l))]
+            first-d (loop [cur (.-firstChild l)]
+                      (if (and cur (ephemeral? cur)) (recur (.-nextSibling cur)) cur))
+            cursor  (volatile! first-d)]
         (doseq [pair pairs]
           (if-let [k (:k pair)]
             (.set by-key k pair)
@@ -283,6 +346,8 @@
         (let [u-list (persistent! unkeyed)
               u-len  (count u-list)]
           (doseq [[n-node nk] n-keys]
+            (while (and @cursor (ephemeral? @cursor))
+              (vreset! cursor (.-nextSibling @cursor)))
             (let [m (cond
                       nk
                       (when-let [found (.get by-key nk)]
@@ -300,13 +365,14 @@
                 (let [target (:l m)]
                   (vreset! (:used m) true)
                   (if (= target @cursor)
-                    (vreset! cursor (.-nextSibling target))
+                    (vreset! cursor (next-drawn-sibling target))
                     (move-keeping-focus! l target @cursor))
                   (patch-node! (:p m) n-node target opts))
                 (let [fresh (.cloneNode n-node true)]
                   (.insertBefore l fresh @cursor)
                   (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))))
           (doseq [pair pairs :when (not @(:used pair))]
+            (evict-tree! (:l pair))
             (.remove (:l pair))))))))
 
 (defn draw!
@@ -323,9 +389,13 @@
    (when el
      (let [fresh  (parsed html)
            before (.get drawings el)]
-       (if (and before (= (count (nodes el)) (count (nodes before))))
+       (if (and before (= (count (drawn-nodes el)) (count (nodes before))))
          (patch-children! before fresh el opts)
-         (do (html! el html)
+         (do (doseq [child (drawn-nodes el)]
+               (evict-tree! child)
+               (.remove child))
+             (doseq [child (array-seq (.-childNodes fresh))]
+               (.insertBefore el (.cloneNode child true) (first (filter ephemeral? (nodes el)))))
              (when replaced (replaced el))))
        (.set drawings el fresh)))))
 (defn class! [el c on?] (when el (.toggle (.-classList el) c (boolean on?))))
