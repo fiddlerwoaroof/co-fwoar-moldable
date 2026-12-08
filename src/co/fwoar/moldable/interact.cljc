@@ -301,8 +301,13 @@
 (defn prepare-sheet
   "Prepare a sheet's title, argument->live-source map (`reads`), and initial
   gadget live values (`live`) from `asking` (`{\"command\" \"doc\" \"args\"}`) and
-  the accepting view pane tree `view` (or nil when no view accepts the command)."
-  [asking view]
+  the accepting view pane tree `view` (or nil when no view accepts the command).
+
+  A gadget that says \"remember\" begins on what the port kept under that name
+  (`remembered`: {name value}) where it is still one of its options, and `remember`
+  ({live-name name}) says what the port is to keep when the sheet is accepted."
+  ([asking view] (prepare-sheet asking view nil))
+  ([asking view remembered]
   (let [doc    (or (get asking "doc") (get asking "command") "")
         fields (get asking "args")
         as-text (fn [v]
@@ -317,20 +322,21 @@
                         (string? v)  v
                         :else        (str v)))]
     (if (map? view)
-      (let [held (reduce (fn [acc x]
-                           (if-let [g (and (map? x) (get x "gadget"))]
-                             (if-let [live (get g "live")]
-                               (assoc acc live (as-text (get g "value")))
-                               acc)
-                             acc))
-                         {}
-                         (tree-seq coll? #(if (map? %) (vals %) %) (get view "root")))]
+      (let [gadgets (for [x (tree-seq coll? #(if (map? %) (vals %) %) (get view "root"))
+                          :let [g (and (map? x) (get x "gadget"))]
+                          :when (and g (get g "live"))]
+                      g)
+            kept    (fn [g]
+                      (when-let [v (some->> (get g "remember") (get remembered))]
+                        (when (some #(= (str v) (str (get % "value"))) (get g "options")) (str v))))]
         {"title" (or (get view "title") doc)
          "reads" (into {} (for [[k v] (get view "args") :when (string? v)] [(str k) v]))
-         "live"  held})
+         "live"  (into {} (for [g gadgets] [(get g "live") (or (kept g) (as-text (get g "value")))]))
+         "remember" (into {} (for [g gadgets :when (get g "remember")] [(get g "live") (get g "remember")]))})
       {"title" doc
        "reads" (into {} (for [{:strs [arg]} fields :when (string? arg)] [arg arg]))
-       "live"  (into {} (for [{:strs [arg value]} fields :when (string? arg)] [arg (or value "")]))})))
+       "live"  (into {} (for [{:strs [arg value]} fields :when (string? arg)] [arg (or value "")]))
+       "remember" {}}))))
 
 (defn decode-component [s]
   (try

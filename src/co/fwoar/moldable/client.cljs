@@ -515,6 +515,7 @@
                 (fn [ev]
                   (.preventDefault ev)
                   (when-not @escape-used (run-command! ["sheet-cancel"] {} sheet))))
+       (sheet/recall! sheet)
        (.showModal sheet)
        (sheet/focus-first! sheet)))))
 
@@ -524,6 +525,7 @@
   [accepted?]
   (when-let [{:keys [el resolve reject]} (:sheet @rt)]
     (swap! rt dissoc :sheet)
+    (when accepted? (sheet/keep! el))
     (if accepted? (resolve el) (reject (js/Error. "cancelled")))
     (when (.-open el) (.close el))
     ;; what was accepted is read by whoever waits, then the sheet goes

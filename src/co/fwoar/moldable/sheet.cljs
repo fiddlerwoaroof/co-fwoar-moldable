@@ -45,6 +45,23 @@
                           "<div class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"))
     sheet))
 
+(defn- remembering [sheet] ($$ sheet "select[data-remember]"))
+
+(defn recall!
+  "Begin each menu that remembers on what was last accepted in it, where that is
+  still one of its options."
+  [sheet]
+  (doseq [el (remembering sheet)]
+    (when-let [v (try (.getItem js/localStorage (dom/data el "remember")) (catch :default _ nil))]
+      (when (some #(= v (.-value %)) (array-seq (.-options el)))
+        (set! (.-value el) v)))))
+
+(defn keep!
+  "The sheet is accepted: what each menu that remembers holds is kept for next time."
+  [sheet]
+  (doseq [el (remembering sheet)]
+    (try (.setItem js/localStorage (dom/data el "remember") (.-value el)) (catch :default _ nil))))
+
 (defn focus-first!
   "Give the focus to the first thing still to be filled in."
   [sheet]

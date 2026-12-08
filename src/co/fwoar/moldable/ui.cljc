@@ -827,12 +827,19 @@
             (mapcat (fn [k] (if (= k [:children]) children [(splice-children k children)])) kids)))))
 
 (defn- local-sources
-  "Point a composite's `:source :local` props at its instance's copies."
+  "Point a composite's props that name one of its own sources (`:source :local`, and
+  any other prop its component says is a source) at its instance's copies."
   [node renames]
   (if-not (and (vector? node) (keyword? (first node)))
     node
     (let [[tag props kids] (node-parts node)
-          props (cond-> props (renames (:source props)) (update :source renames))]
+          spec  (props-of tag)
+          props (reduce-kv (fn [m k v]
+                             (if (and (keyword? v) (renames v)
+                                      (or (= :source k) (= :source (:type (get spec k)))))
+                               (assoc m k (renames v))
+                               m))
+                           props props)]
       (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames) kids)))))
 
 (defn- with-common
@@ -2781,7 +2788,7 @@
 (defn gadget-html
   "Draw a `gadget` map as HTML for its class."
   ([g] (gadget-html g nil))
-  ([{:strs [class label value placeholder lines options none live plain]
+  ([{:strs [class label value placeholder lines options none live plain remember]
      activate "activate" value-changed "value-changed" :as g}
     {:keys [button-class]}]
    (case class
@@ -2818,12 +2825,17 @@
      "option-pane"
      (str "<select"
           (when live (str " data-live=\"" (esc live) "\""))
+          (when remember (str " data-remember=\"" (esc remember) "\""))
           (when value-changed (str " data-value-command=\"" (attr-json value-changed) "\""))
           ">"
           (when (some? none) (str "<option value=\"" (esc none) "\">—</option>"))
           (apply str (for [{opt-val "value" text "text"} options]
                        (str "<option value=\"" (esc (str opt-val)) "\""
-                            (when (and value-changed (= opt-val value)) " selected")
+                            ;; a menu that holds its choice begins on its first option
+                            ;; unless told another
+                            (when (and (= opt-val value)
+                                       (or value-changed (not= opt-val (get (first options) "value"))))
+                              " selected")
                             ">" (esc (str text)) "</option>")))
           "</select>"))))
 
@@ -3373,22 +3385,33 @@
                     "<template>" (row []) "</template>"
                     "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button></div>")))})
 
+(defn- menu-choice
+  "What a menu begins on: the first value of `initial` (a source) where it is among
+  `source`'s, else the first row's."
+  [source initial]
+  (let [values (map (comp str first) (rows-of source))
+        want   (some-> initial rows-of ffirst str)]
+    (or (some #{want} values) (first values))))
+
 (register! :menu
   {:kind :view
-   :doc "a menu of a source's rows — the first column the value, the second what is shown — whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. The first row is chosen to begin with"
-   :props {:source {:type :source :required true :doc "what to choose among: value, label"}
-           :label  {:type :string :doc "a label before it"}}
+   :doc "a menu of a source's rows — the first column the value, the second what is shown — whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
+   :props {:source   {:type :source :required true :doc "what to choose among: value, label"}
+           :label    {:type :string :doc "a label before it"}
+           :initial  {:type :source :doc "what is chosen to begin with: this source's first value, where it is one of the options (else the first row)"}
+           :remember {:type :string :doc "a name the port keeps the last choice accepted here under, to begin with it the next time (where it is still one of the options)"}}
    :provides {:value {:doc "the value chosen (read in the browser)" :columns ["value"] :live true
-                      :rows (fn [_ {:keys [source]} _] (if-let [v (ffirst (rows-of source))] [[v]] []))}}
-   ;; a menu holding its choice (the first row's to begin with), provided under its live name
-   :prepare (fn [_ {:keys [source label as]} _]
+                      :rows (fn [_ {:keys [source initial]} _] (if-let [v (menu-choice source initial)] [[v]] []))}}
+   ;; a menu holding its choice, provided under its live name
+   :prepare (fn [_ {:keys [source label as initial remember]} _]
               (cond-> (view-pane source
                                  (fn [source]
                                    (let [options (vec (for [[value shown] (rows-of source)]
                                                         {"value" (str value) "text" (str (if (some? shown) shown value))}))]
                                      {"gadget" (gadget "option-pane"
                                                        :options options
-                                                       :value (get (first options) "value")
+                                                       :value (menu-choice source initial)
+                                                       :remember remember
                                                        :live (when as (live-name as :value)))})))
                 label (assoc "label" label)))
    :html (fn [{:strs [label] g "gadget"} _ {:keys [as]} _]
