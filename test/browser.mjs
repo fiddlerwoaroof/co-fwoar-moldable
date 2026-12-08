@@ -101,15 +101,19 @@ try {
   check("a fact is asserted about an object in the page, and retracted",
     await page(`const form = await until(() => document.querySelector(".ui-facts .ui-form"));
       const before = [...document.querySelectorAll(".ui-facts tbody tr")].map((r) => r.children[0].textContent).sort();
+      const bornRow = [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/born");
       form.querySelector('[data-field="attr"]').value = ":person/nickname";
       form.querySelector('[data-field="value"]').value = "Countess";
       click(form.querySelector("[data-form-command]"));
       const row = () => [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/nickname");
       const added = await until(() => row() && row().children[1].textContent);
+      const bornAfterAdd = [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/born");
+      const noDivInTbody = !document.querySelector(".ui-facts tbody > div");
       click(row().querySelector("[data-command]"));
       const gone = await until(() => !row());
-      return [before.includes(":person/born"), added, !!gone]`),
-    [true, "Countess", true]);
+      const bornAfterRetract = [...document.querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/born");
+      return [before.includes(":person/born"), added, !!gone, bornRow === bornAfterAdd && bornRow === bornAfterRetract, noDivInTbody]`),
+    [true, "Countess", true, true, true]);
 
   await goto("/ui/browse");
   check("the screens are linked — the one being shown is marked — and the graph is browsed: a type clicked shows its objects, an object clicked is shown there, beside the list",
@@ -122,11 +126,13 @@ try {
       if (!held) return ["the attribute's values were not shown"];
       const row = await until(() => [...document.querySelectorAll(".ui-root a[data-pobj]")].find((a) => a.dataset.pobj === "person:1"));
       const type = new URLSearchParams(location.search).get("type");
+      const valuesViewBefore = document.querySelector('.ui-view[data-source="values"]');
       click(row);
       const shown = await until(() => { const i = document.querySelector(".ui-panel .ui-inspecting"); return i && i.textContent.includes("Ada Lovelace"); });
-      return [nav, type, location.pathname, new URLSearchParams(location.search).get("object"), !!shown]`),
+      const valuesViewKept = valuesViewBefore && valuesViewBefore === document.querySelector('.ui-view[data-source="values"]');
+      return [nav, type, location.pathname, new URLSearchParams(location.search).get("object"), !!shown, valuesViewKept]`),
     [[["Home", false], ["UIs", false], ["Browse", true], ["Query", false], ["Facts", false], ["Schema", false], ["Import", false], ["Guide", false]],
-     "=person", "/ui/browse", "person:1", true]);
+     "=person", "/ui/browse", "person:1", true, true]);
   check("views are panels: side by side their bodies begin and end together; a heading says what the view is of, with a ✕ to let go; columns are headed in words",
     await page(`const r = (e) => { const x = e.getBoundingClientRect(); return Math.round(x.top) + ":" + Math.round(x.bottom); };
       const rows = [...document.querySelectorAll(".ui-fill > .ui-row")].map((row) => new Set([...row.querySelectorAll(":scope > .ui-cell .ui-view > .dl-out, :scope > .ui-cell .ui-panel > .ui-inspecting")].filter((e) => !e.parentElement.closest(".ui-inspecting")).map(r)).size);
@@ -142,6 +148,7 @@ try {
   check("the inspector is the one of many columns: an object's views in a pane, a fact asserted in it, and an object clicked there opened in the next pane",
     await page(`const pane = () => [...document.querySelectorAll(".ui-columns .ui-pane")];
       await until(() => pane().length === 1 && pane()[0].querySelector(".ui-facts .ui-form"));
+      const pane0Before = pane()[0];
       const tabs = [...pane()[0].querySelectorAll('[role="tab"]')].map((t) => t.textContent);
       const form = pane()[0].querySelector(".ui-facts .ui-form");
       form.querySelector('[data-field="attr"]').value = ":object/links";
@@ -150,13 +157,15 @@ try {
       const link = await until(() => [...pane()[0].querySelectorAll('.ui-view a[data-pobj="person:2"]')][0]);
       click(link);
       await until(() => pane().length === 2);
+      const pane0KeptOnOpen = pane0Before === pane()[0];
       const second = await until(() => [...pane()[1].querySelectorAll(".ui-facts tbody tr")].find((r) => r.children[0].textContent === ":person/name"));
       const back = await until(() => [...pane()[1].querySelectorAll('.ui-view a[data-pobj="person:1"]')][0]);
       const path = new URLSearchParams(location.search).get("path");
       click(pane()[1].querySelector(".ui-pane-close"));
       await until(() => pane().length === 1);
-      return [tabs, pane().length, path, second && second.children[1].textContent, !!back, new URLSearchParams(location.search).get("path")]`),
-    [["Facts"], 1, "person:1|person:2", "Grace Hopper", true, "person:1"]);
+      const pane0KeptOnClose = pane0Before === pane()[0];
+      return [tabs, pane().length, path, second && second.children[1].textContent, !!back, new URLSearchParams(location.search).get("path"), pane0KeptOnOpen, pane0KeptOnClose]`),
+    [["Facts"], 1, "person:1|person:2", "Grace Hopper", true, "person:1", true, true]);
 
   await goto("/ui/query");
   check("a query is written and run in the page, and is in the address",

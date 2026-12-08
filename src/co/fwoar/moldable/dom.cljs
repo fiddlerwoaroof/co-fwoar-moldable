@@ -61,6 +61,20 @@
 ;; drawn, for each element drawn into.
 
 (defonce ^:private drawings (js/WeakMap.))
+(defonce ^:private uid-marks (js/WeakMap.))
+(defonce ^:private token-marks (js/WeakMap.))
+
+(defn uid-of "Output-record UID marked on DOM element `el`, or nil." [el]
+  (when el (or (.get uid-marks el) (when (.-getAttribute el) (.getAttribute el "data-uid")))))
+
+(defn set-uid! "Mark output-record UID `uid` on DOM element `el`." [el uid]
+  (when (and el uid) (.set uid-marks el uid)))
+
+(defn token-of "Output-record token marked on DOM element `el`, or nil." [el]
+  (when el (.get token-marks el)))
+
+(defn set-token! "Mark output-record token `token` on DOM element `el`." [el token]
+  (when (and el token) (.set token-marks el token)))
 
 (defn- parsed [html]
   (let [t (.createElement js/document "template")]
@@ -128,6 +142,94 @@
 
 (declare patch-children!)
 
+(defn- row-key
+  "Deterministic presentation signature for a <tr> inside a <tbody> without
+  requiring wrapper elements (Safari-safe Light DOM)."
+  [tr]
+  (when (= "TBODY" (some-> (.-parentNode tr) .-tagName))
+    (let [pres (.querySelectorAll tr "td [data-pt][data-pobj]")]
+      (if (pos? (.-length pres))
+        (str "tr:" (str/join "|" (for [el (array-seq pres)]
+                                   (str (.getAttribute el "data-pt") ":" (.getAttribute el "data-pobj")))))
+        (let [tds (.querySelectorAll tr "td")]
+          (when (pos? (.-length tds))
+            (str "tr:txt:" (str/join "|" (map #(str/trim (or (.-textContent %) "")) (take 3 (array-seq tds)))))))))))
+
+(defn- li-key
+  "Deterministic key for an <li> from its primary presentation or link."
+  [li]
+  (if-let [el (.querySelector li "[data-pt][data-pobj]")]
+    (str "li:" (.getAttribute el "data-pt") ":" (.getAttribute el "data-pobj"))
+    (if-let [a (.querySelector li "a[href]")]
+      (str "li:href:" (.getAttribute a "href"))
+      (when-let [k (.querySelector li "[data-key]")]
+        (str "li:k:" (.getAttribute k "data-key"))))))
+
+(defn- node-key
+  "Stable CLIM output-record / presentation identity key for an element, or nil."
+  [node]
+  (when (and node (= 1 (.-nodeType node)))
+    (let [tag (.-tagName node)]
+      (cond
+        (uid-of node)
+        (str "uid:" (uid-of node))
+
+        (not-empty (.getAttribute node "id"))
+        (str "id:" tag ":" (.getAttribute node "id"))
+
+        (not-empty (.getAttribute node "data-key"))
+        (str "key:" tag ":" (.getAttribute node "data-key"))
+
+        (and (.getAttribute node "data-pt")
+             (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
+        (str "pt:" tag ":" (.getAttribute node "data-pt") ":"
+             (or (.getAttribute node "data-pobj") (.getAttribute node "data-value")))
+
+        (and (.getAttribute node "data-view") (.getAttribute node "data-source"))
+        (str "view:" tag ":" (.getAttribute node "data-view") ":" (.getAttribute node "data-source"))
+
+        (not-empty (.getAttribute node "data-tab"))
+        (str "tab:" tag ":" (.getAttribute node "data-tab"))
+
+        (not-empty (.getAttribute node "data-slot"))
+        (str "slot:" tag ":" (.getAttribute node "data-slot"))
+
+        (not-empty (.getAttribute node "data-col"))
+        (str "col:" tag ":" (.getAttribute node "data-col"))
+
+        (and (= "DIV" tag) (.contains (.-classList node) "ui-pane"))
+        (when-let [el (.querySelector node "[data-pt][data-pobj]")]
+          (str "pane:" (.getAttribute el "data-pt") ":" (.getAttribute el "data-pobj")))
+
+        (= "TR" tag) (row-key node)
+        (= "LI" tag) (li-key node)
+        :else nil))))
+
+(defn- key-entries
+  "Pair each child node with an occurrence-disambiguated key (or nil)."
+  [kids]
+  (let [counts (js/Map.)]
+    (mapv (fn [node]
+            (if-let [raw (node-key node)]
+              (let [occ (or (.get counts raw) 0)]
+                (.set counts raw (inc occ))
+                [node (str raw "#" occ)])
+              [node nil]))
+          kids)))
+
+(defn- move-keeping-focus!
+  "Move `child` before `before` inside `parent`, preserving focus and text
+  selection if Chromium or Safari drops activeElement during insertBefore."
+  [parent child before]
+  (let [ae    (.-activeElement js/document)
+        keep? (and ae (= 1 (.-nodeType child)) (.contains child ae))
+        sel   (when keep? (try [(.-selectionStart ae) (.-selectionEnd ae)] (catch :default _ nil)))]
+    (.insertBefore parent child before)
+    (when (and keep? (not= ae (.-activeElement js/document)))
+      (.focus ae #js {:preventScroll true})
+      (when (some? (first sel))
+        (try (.setSelectionRange ae (first sel) (second sel)) (catch :default _ nil))))))
+
 (defn- patch-node!
   "`p` and `n`: a node of the last drawing and of this one; `l`: the node on the page
   drawn from `p`."
@@ -141,6 +243,8 @@
       (and opaque (or (.matches n opaque) (.matches p opaque))) (replace! l n replaced)
       :else
       (do (sync-attributes! p n l)
+          (when-let [u (.get uid-marks n)] (.set uid-marks l u))
+          (when-let [t (.get token-marks n)] (.set token-marks l t))
           (cond
             ;; a place another drawing fills: what is in it is that drawing's
             (and held (.matches n held)) nil
@@ -149,15 +253,61 @@
             :else (patch-children! p n l opts))))))
 
 (defn- patch-children! [p n l {:keys [replaced] :as opts}]
-  (let [was (nodes p) now (nodes n) live (nodes l)]
-    (dotimes [i (min (count was) (count now))]
-      (patch-node! (was i) (now i) (live i) opts))
-    (doseq [extra (drop (count was) now)]
-      (let [fresh (.cloneNode extra true)]
-        (.appendChild l fresh)
-        (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))
-    (doseq [gone (drop (count now) live)]
-      (.remove gone))))
+  (let [was    (nodes p)
+        now    (nodes n)
+        live   (nodes l)
+        w-keys (key-entries was)
+        n-keys (key-entries now)]
+    (if-not (or (some second w-keys) (some second n-keys))
+      ;; pure positional fast path when no child carries an output-record or presentation key
+      (do
+        (dotimes [i (min (count was) (count now))]
+          (patch-node! (was i) (now i) (live i) opts))
+        (doseq [extra (drop (count was) now)]
+          (let [fresh (.cloneNode extra true)]
+            (.appendChild l fresh)
+            (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))
+        (doseq [gone (drop (count now) live)]
+          (.remove gone)))
+      ;; CLIM keyed + structural fragment reconciliation (no wrapper elements inside tbody/ul)
+      (let [by-key  (js/Map.)
+            unkeyed (transient [])
+            pairs   (mapv (fn [[p-node k] l-node] {:p p-node :l l-node :k k :used (volatile! false)})
+                          w-keys live)
+            u-idx   (volatile! 0)
+            cursor  (volatile! (.-firstChild l))]
+        (doseq [pair pairs]
+          (if-let [k (:k pair)]
+            (.set by-key k pair)
+            (conj! unkeyed pair)))
+        (let [u-list (persistent! unkeyed)
+              u-len  (count u-list)]
+          (doseq [[n-node nk] n-keys]
+            (let [m (cond
+                      nk
+                      (when-let [found (.get by-key nk)]
+                        (when (and (not @(:used found))
+                                   (= (.-nodeName (:p found)) (.-nodeName n-node)))
+                          found))
+                      :else
+                      (loop [i @u-idx]
+                        (when (< i u-len)
+                          (let [cand (u-list i)]
+                            (if-not @(:used cand)
+                              (do (vreset! u-idx (inc i)) cand)
+                              (recur (inc i)))))))]
+              (if m
+                (let [target (:l m)]
+                  (vreset! (:used m) true)
+                  (if (= target @cursor)
+                    (vreset! cursor (.-nextSibling target))
+                    (move-keeping-focus! l target @cursor))
+                  (patch-node! (:p m) n-node target opts))
+                (let [fresh (.cloneNode n-node true)]
+                  (.insertBefore l fresh @cursor)
+                  (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))))
+          (doseq [pair pairs :when (not @(:used pair))]
+            (.remove (:l pair))))))))
 
 (defn draw!
   "Draw `html` in `el`: the first time put in whole, after that by changing what
