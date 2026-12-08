@@ -9,9 +9,6 @@
  :ui/doc   "What is in the graph: the types there are; for the type you click, the attributes its objects have and the objects themselves; for the attribute you click, what each object holds; and the object you click, through its views, beside the list it came from."
  :ui/exemplifies [:table :inspector]
  :ui/state {:type nil :attribute nil :object nil}
- ;; a type's name and an attribute's are plain values: presented with a type of their own,
- ;; so that a click on one is a command
- :ui/types {:kind {:isa :value} :attribute {:isa :value}}
  :ui/sources
  {:kinds      {:query [:find ?t (count ?e) :where [?e :entity/isa ?t]]}
   ;; the attributes the objects of the type carry, and how many of them carry each

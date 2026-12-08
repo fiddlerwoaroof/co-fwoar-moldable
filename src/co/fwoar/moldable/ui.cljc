@@ -414,7 +414,7 @@
     :copy-link  {:doc "Copy a link to this section" :args [[:section :heading]] :do [[:copy-link :section]]}
     :open-link  {:doc "Open the link" :args [[:link :link]] :do [[:open-url :link]]}}
    ;; the framework's own presentation types, under the graph's and a document's
-   :types markdown-presentations/types
+   :types (merge markdown-presentations/types {:kind [:value] :attribute [:value]})
    :translators
    [{:from :entity :gesture :select   :command [:open :object]}
     {:from :entity :gesture :menu     :command [:open-window :object]}

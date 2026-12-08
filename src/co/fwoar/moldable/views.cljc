@@ -51,10 +51,14 @@
   [ns]
   (get ((:colors @g/host) ) ns "var(--ink-soft)"))
 
-(defn- fmt-num [x] (if (and (number? x) (== x #?(:clj (Math/rint (double x)) :cljs (js/Math.round x)))
-                              (< (Math/abs (double x)) 1e15))
-                 (str (long x))
-                 #?(:clj (format "%.2f" (double x)) :cljs (.toFixed x 2))))
+(defn- fmt-num [x]
+  (if (and (number? x) (== x (Math/floor (double x))) (< (Math/abs (double x)) 1e15))
+    (str (long x))
+    (let [c (long (Math/round (* 100.0 (double x))))
+          a (Math/abs c)
+          q (quot a 100)
+          r (rem a 100)]
+      (str (when (neg? c) "-") q "." (when (< r 10) "0") r))))
 
 ;; ------------------------------------------------------------------- entities
 
@@ -364,14 +368,17 @@
   (let [n     n-count
         xs    (double-array n) ys (double-array n)
         vx    (double-array n) vy (double-array n)
-        golden (* Math/PI (- 3 (Math/sqrt 5)))
-        _     (dotimes [i n] ; d3's phyllotaxis start
-                (let [r (* 10 (Math/sqrt (+ 0.5 i))) a (* i golden)]
-                  (aset xs i (* r (Math/cos a))) (aset ys i (* r (Math/sin a)))))
+        _     (loop [i 0 cx 1.0 sy 0.0] ; d3's phyllotaxis start, by rotation so JVM and JS agree to the last bit
+                (when (< i n)
+                  (let [r (* 10.0 (Math/sqrt (+ 0.5 i)))]
+                    (aset xs i (* r cx)) (aset ys i (* r sy))
+                    (recur (inc i)
+                           (- (* cx -0.7373688780783198) (* sy 0.6754902942615237))
+                           (+ (* sy -0.7373688780783198) (* cx 0.6754902942615237))))))
         cnt   (let [c (int-array n)]
                 (doseq [{:keys [s t]} edges] (aset c s (inc (aget c s))) (aset c t (inc (aget c t))))
                 c)
-        decay (- 1 (Math/pow 0.001 (/ 1 300.0)))
+        decay 0.02276277904418933 ; 1 - 0.001^(1/300)
         cx (/ w 2.0) cy (/ h 2.0)
         jig   1e-6]
     (loop [alpha 1.0]
@@ -456,7 +463,7 @@
             (apply str (for [{:keys [s t label]} ie
                              :let [[x1 y1] (pos s) [x2 y2] (pos t)
                                    dx (- x2 x1) dy (- y2 y1)
-                                   len (let [l (Math/hypot dx dy)] (if (zero? l) 1 l))
+                                   len (let [l (Math/sqrt (+ (* dx dx) (* dy dy)))] (if (zero? l) 1 l))
                                    r (+ (radii t) 1)]]
                          (str "<line class=\"g-link\" marker-end=\"url(#g-arrow)\" data-s=\"" s "\" data-t=\"" t "\""
                               " x1=\"" (fmt-num x1) "\" y1=\"" (fmt-num y1) "\" x2=\"" (fmt-num (- x2 (* (/ dx len) r))) "\" y2=\"" (fmt-num (- y2 (* (/ dy len) r))) "\">"
