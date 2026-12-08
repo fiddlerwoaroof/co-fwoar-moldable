@@ -113,6 +113,7 @@
 (declare fire!)
 
 (declare pointer-doc!)
+(declare node-click!)
 
 ;; ------------------------------------------------------------------- layout
 ;;
@@ -199,14 +200,9 @@
                  :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
                  :view   view
                  :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
-                ;; a draggable graph takes its nodes' clicks itself: hand a plain click
-                ;; back as the select gesture on that node's presentation
-                (fn [eid]
-                  (let [el   ($ fig (str ".g-node[data-eid=\"" eid "\"]"))
-                        root (dom/closest fig ".ui-root")
-                        p    (when (and el root) (presentation-at el root))
-                        hit  (when p (first (interact/applicable (env) p "select")))]
-                    (when hit (fire! hit p)))))]
+                ;; a draggable graph takes its nodes' clicks itself: hand a click
+                ;; back through the command loop on that node's presentation
+                (fn [eid & [ev]] (node-click! fig eid ev)))]
        (when (and res (.-then res))
          (.then res (fn [sim]
                       (when sim
@@ -941,7 +937,17 @@
   (when-not (or (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev) (not= 0 (.-button ev)))
     (if (.-altKey ev) "describe" "select")))
 
-(defn- listen!
+(defn node-click!
+  "Handle a click gesture on a force-graph node inside `box` through the command loop."
+  [box eid & [ev]]
+  (let [g    (if ev (gesture ev) "select")
+        el   (when g ($ box (str ".g-node[data-eid=\"" eid "\"]")))
+        root (when el (or (dom/closest el "[data-ui-listening]") (dom/closest el ".ui-root") box))
+        p    (when (and el root) (presentation-at el root))
+        hit  (when p (first (interact/applicable (env) p g)))]
+    (when hit (fire! hit p))))
+
+(defn listen!
   "The one listener, on an element: everything a UI's events do is decided here
   — a gadget's command, a gesture on a presentation, a control's new value — for
   whatever is inside the element, a sheet included. (A UI's root has it; so has
@@ -973,8 +979,14 @@
       (dom/on! root "click"
                (fn [ev]
                  (let [target (.-target ev)
-                       ;; a gadget: an element naming the command it issues
-                       gadget (dom/closest target "[data-command]")
+                       ;; a gadget: an element naming the command it issues (unmodified click only;
+                       ;; an inner link, button, or field inside a container gadget keeps its own click)
+                       gadget (when-not (or (.-altKey ev) (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev)
+                                            (not= 0 (.-button ev)) (:accepting @rt))
+                                (when-let [g (dom/closest target "[data-command]")]
+                                  (let [inner (dom/closest target "a[href], button, textarea, input, select")]
+                                    (when (or (nil? inner) (= inner g) (not (.contains g inner)))
+                                      g))))
                        header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
                    (cond
                      ;; a gadget that sends what was typed beside it: its command,
