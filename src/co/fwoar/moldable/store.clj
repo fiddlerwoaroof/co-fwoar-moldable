@@ -595,13 +595,15 @@
   `propose` is who asks: (fn [snapshot doc components opts]) -> what
   co.fwoar.moldable.prompt/propose returns — the caller's, closed over the model
   the person chose."
-  [snapshot source {:keys [request selected model state]} grant propose]
+  [snapshot source {:keys [request selected model state history]} grant propose]
   (let [{:keys [components]} (library)
         doc   (ui/parse source)
         {:keys [commands error reply looked advice] after :doc}
         (propose
          snapshot doc components
          {:request request :selected selected :model model :problems (ui/check doc components)
+          ;; the designer's earlier requests in this session, and what became of them
+          :history history
           ;; the model may look before it designs: a query of its, run with the
           ;; reader's authority, a few rows shown
           :look (when snapshot

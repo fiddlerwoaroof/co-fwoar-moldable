@@ -691,7 +691,8 @@
                                               {:request  (str (get @req "prompt" ""))
                                                :selected (let [p (get @req "selected")] (when (sequential? p) (vec p)))
                                                :model    model
-                                               :state    (let [st (get @req "state")] (if (map? st) st {}))}
+                                               :state    (let [st (get @req "state")] (if (map? st) st {}))
+                                               :history  (get @req "history")}
                                               nil
                                               (fn [snapshot doc components opts]
                                                 (prompt/propose snapshot doc components opts ask)))))

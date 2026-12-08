@@ -95,10 +95,32 @@
                   (mapcat walk children)))]
     (str/join "\n" (walk o))))
 
+(def ^:private max-history "How many earlier requests a model is told of." 8)
+
+(defn- history-text
+  "The designer's earlier requests in this session, as a model is told of them:
+  each request, what became of the answer (accepted, discarded, set aside, could
+  not be used…) and the commands it was. `history` is what the client sent — a
+  sequence of maps with request, outcome and commands, keyed by strings or
+  keywords — and anything else in it is left out."
+  [history]
+  (let [field (fn [h k] (get h (name k) (get h k)))
+        clip  (fn [s n] (if (> (count s) n) (str (subs s 0 n) "…") s))]
+    (str/join "\n"
+              (for [h (take-last max-history (if (sequential? history) history []))
+                    :when (map? h)
+                    :let [request (str (or (field h :request) ""))
+                          outcome (str (or (field h :outcome) ""))
+                          cmds    (field h :commands)]
+                    :when (seq request)]
+                (str "- " (pr-str (clip request 500)) " → " (if (seq outcome) (clip outcome 300) "no answer")
+                     (when (and (sequential? cmds) (seq cmds))
+                       (str "\n    " (clip (json/write-str cmds) 1200))))))))
+
 (defn messages
   "The conversation for one request: the system prompt, then everything the model
   may use and the document as it stands."
-  [snapshot doc library {:keys [request selected problems] describe :schema-text}]
+  [snapshot doc library {:keys [request selected problems history] describe :schema-text}]
   [{"role" "system" "content" (get (config) "system")}
    {"role" "user"
     "content"
@@ -111,6 +133,8 @@
                    (app-commands-text))
               (str "## Command effects (for :do in :ui/commands)\n" (effects-text))
               (str "## Graph schema (attributes a query may use)\n" ((or describe schema-text) snapshot))
+              (when-let [h (not-empty (history-text history))]
+                (str "## Earlier requests in this session (oldest first; the document now already holds what was accepted or taken)\n" h))
               (str "## The document now\n" (pr-str doc))
               (when-let [o (ui/outline doc library)]
                 (str "## Its layout, by path\n" (outline-text o)))
@@ -124,10 +148,53 @@
               (str "## Request\n" request)
               "Answer with the JSON array of commands now."]))}])
 
+(defn lenient-json
+  "A model's JSON with what models commonly break mended, from its first `[`:
+  a comma before a closing bracket (or at the end) dropped, a bare nil made null, and brackets
+  (and a string) left open at the end closed. -> the mended text, or nil when
+  there is nothing to mend. Only ever a second reading: what it gives is parsed
+  and applied like any answer."
+  [text]
+  (when-let [start (str/index-of (str text) "[")]
+    (let [t (subs (str text) start) n (count t) sb (StringBuilder.)]
+      (loop [i 0 in-str? false esc? false stack []]
+        (if (>= i n)
+          (do (when in-str? (.append sb \"))
+              (doseq [c (rseq stack)] (.append sb (if (= c \[) \] \})))
+              (let [out (str sb)] (when (not= out t) out)))
+          (let [c (.charAt t i)]
+            (cond
+              in-str? (do (.append sb c)
+                          (recur (inc i) (not (and (= c \") (not esc?))) (and (= c \\) (not esc?)) stack))
+              (= c \") (do (.append sb c) (recur (inc i) true false stack))
+              (or (= c \[) (= c \{)) (do (.append sb c) (recur (inc i) false false (conj stack c)))
+              (or (= c \]) (= c \})) (if (seq stack)
+                                       (do (.append sb c) (recur (inc i) false false (pop stack)))
+                                       (recur n false false stack)) ; past the last value: stop
+              (= c \,) (let [j (loop [j (inc i)] (if (and (< j n) (Character/isWhitespace (.charAt t j))) (recur (inc j)) j))]
+                         (when-not (or (>= j n) (#{\] \}} (.charAt t j))) (.append sb c))
+                         (recur (inc i) false false stack))
+              (and (str/starts-with? (subs t i) "nil")
+                   (not (and (pos? i) (Character/isLetterOrDigit (.charAt t (dec i)))))
+                   (not (and (< (+ i 3) n) (Character/isLetterOrDigit (.charAt t (+ i 3))))))
+              (do (.append sb "null") (recur (+ i 3) false false stack))
+              :else (do (.append sb c) (recur (inc i) false false stack)))))))))
+
+(declare parse-commands*)
+
 (defn parse-commands
   "The commands in a model's reply: a JSON array of command arrays, or — as
   models also answer — one command array after another, with or without a code
-  fence or prose around them. Throws ex-info when there is none."
+  fence or prose around them. JSON that cannot be read is read again mended
+  (`lenient-json`). Throws ex-info when there is none."
+  [reply]
+  (try (parse-commands* reply)
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [mended (lenient-json (str/replace (str reply) #"```(?:json)?" ""))]
+           (try (parse-commands* mended) (catch clojure.lang.ExceptionInfo _ (throw e)))
+           (throw e)))))
+
+(defn- parse-commands*
   [reply]
   (let [text (str/replace (str reply) #"```(?:json)?" "")
         rdr  (java.io.PushbackReader. (java.io.StringReader. text) 64)
@@ -157,6 +224,10 @@
        (catch clojure.lang.ExceptionInfo e [nil (ex-message e)])))
 
 (def ^:private max-looks "How many times a model may look at the data before answering." 3)
+
+(def ^:private max-repairs
+  "How many times an answer that cannot be used — not JSON, a command that does
+  not apply, a result that does not hold up — goes back to the model, told why." 2)
 
 (defn- look-ups
   "The queries a reply asks to have run: [\"query\", \"[:find …]\"] entries."
@@ -247,12 +318,15 @@
                   kept       (if (or (:error second-try) (empty? (:commands second-try))) first-try second-try)]
               (assoc kept :reply (if (= kept second-try) reply2 reply) :advised true :looked @looked
                      :advice (advise (:doc kept))))))
-        ;; one chance to correct it, told what went wrong
-        (let [reply2 (ask-fn (conj msgs
-                                   {"role" "assistant" "content" reply}
-                                   {"role" "user" "content" (str/replace (get (config) "repair") "{error}" (:error first-try))}))
-              second-try (attempt reply2)]
-          (assoc second-try :reply reply2 :retried true :looked @looked))))))
+        ;; a few chances to correct it, each told what went wrong
+        (loop [msgs msgs reply reply result first-try n 0]
+          (if (or (not (:error result)) (>= n max-repairs))
+            (assoc result :reply reply :retried true :repairs n :looked @looked)
+            (let [msgs (conj msgs
+                             {"role" "assistant" "content" reply}
+                             {"role" "user" "content" (str/replace (get (config) "repair") "{error}" (:error result))})
+                  reply (ask-fn msgs)]
+              (recur msgs reply (attempt reply) (inc n)))))))))
 
 ;; ----------------------------------------------------------------- explaining
 

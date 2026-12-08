@@ -525,6 +525,25 @@
     (draw-palette!)
     (draw-pane!)))
 
+;; -------------------------------------------------------------------- history
+
+(def ^:private pending "proposed, not yet accepted or discarded")
+
+(defn- remember!
+  "Note a request to the model and what became of its answer, for the next Ask."
+  [request out outcome]
+  (swap! ud update :history (fnil conj [])
+         {:request request :commands (or (get out "commands") []) :outcome outcome}))
+
+(defn- settle!
+  "Say what became of the proposal still pending (the last request's)."
+  [outcome]
+  (swap! ud (fn [{:keys [history] :as m}]
+              (let [i (dec (count history))]
+                (if (and (>= i 0) (= pending (get-in history [i :outcome])))
+                  (assoc-in m [:history i :outcome] outcome)
+                  m)))))
+
 ;; -------------------------------------------------------------------- changing
 
 (defn- apply!
@@ -533,6 +552,7 @@
   ([commands] (apply! commands true))
   ([commands undoable?]
    (let [before (:source @ud)]
+     (when (:proposal @ud) (settle! "set aside: the designer changed the document by hand instead"))
      (swap! ud dissoc :proposal) ; any edit of one's own sets a proposal aside
      (-> (dom/post-json (dom/api "ui-draft")
                         {:source before
@@ -589,7 +609,8 @@
 
       ;; a proposal accepted is one undoable change, like any other
       (and (on "[data-accept]") (:proposal @ud))
-      (do (swap! ud (fn [{:keys [proposal source] :as m}]
+      (do (settle! "accepted")
+          (swap! ud (fn [{:keys [proposal source] :as m}]
                       (-> m
                           (update :undo conj source)
                           (assoc :redo [] :source (get proposal "source") :draft proposal :selected nil)
@@ -597,7 +618,8 @@
           (draw!))
 
       (on "[data-discard]")
-      (do (swap! ud dissoc :proposal) (draw!))
+      (do (when (:proposal @ud) (settle! "discarded"))
+          (swap! ud dissoc :proposal) (draw!))
 
       (on "#ud-save")
       (-> (dom/post-json (dom/api "ui-save") {:name (:name @ud) :source (:source @ud)})
@@ -738,20 +760,24 @@
       (set! (.-disabled ($ "#ud-ask button")) true)
       (-> (dom/post-json (dom/api "ui-prompt")
                          {:source (:source @ud) :prompt request :model model
-                          :selected (:selected @ud) :state {}})
+                          :selected (:selected @ud) :state {}
+                          :history (vec (take-last 8 (:history @ud)))})
           (.then
            (fn [out]
              (cond
                (not (get (dom/current) "design")) nil
                (get out "error")
-               (do (draw!)
+               (do (remember! request out (str "could not be used: " (get out "error")))
+                   (draw!)
                    (status! (str "the model's answer could not be applied: " (get out "error")) true))
                (empty? (get out "commands"))
-               (do (draw!) (status! "the model proposed no change" true))
+               (do (remember! request out "no change proposed")
+                   (draw!) (status! "the model proposed no change" true))
                ;; prompt first: what was asked for from nothing is simply taken (it can
                ;; be undone, or asked for again); later answers are proposals as usual
                (:take-next? @ud)
-               (do (swap! ud (fn [{:keys [source] :as m}]
+               (do (remember! request out "taken")
+                   (swap! ud (fn [{:keys [source] :as m}]
                                (-> m
                                    (update :undo conj source)
                                    (assoc :redo [] :source (get out "source") :draft out :selected nil :take-next? false))))
@@ -761,12 +787,13 @@
                      (status! (str (count (get out "commands")) " change(s) made, but " advice) true)
                      (status! (str (count (get out "commands")) " change(s) made — ask for more, or save") false)))
                :else
-               (do (swap! ud assoc :proposal out)
+               (do (remember! request out pending)
+                   (swap! ud assoc :proposal out)
                    (draw!)
                    (if-let [advice (get out "advice")]
                      (status! (str "a proposal: accept or discard — but " advice) true)
                      (status! "a proposal: accept or discard" false))))))
-          (.catch (fn [e] (status! (.-message e) true)))
+          (.catch (fn [e] (remember! request nil (str "failed: " (.-message e))) (status! (.-message e) true)))
           (.finally (fn []
                       (swap! ud assoc :asking? false)
                       (some-> ($ "#ud-ask button") (-> .-disabled (set! false)))))))))
@@ -863,6 +890,9 @@
                        :can-save? (boolean (some #{"design"} (get session "ops")))
                        :draft nil :selected nil :undo [] :redo [] :pane "node" :source-name nil
                        :trying? false
+                       ;; this session's requests to the model and what became of each:
+                       ;; sent with the next Ask, so a request can build on the last
+                       :history []
                        ;; prompt first (?first=prompt): the designer with only its prompt
                        ;; and the result, the rest a click away
                        :prompt-first? (= "prompt" (get (dom/search-params) "first"))})
