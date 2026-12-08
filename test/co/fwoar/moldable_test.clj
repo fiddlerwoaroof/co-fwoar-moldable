@@ -1121,3 +1121,89 @@
               (is (true? (get-in r3 [:records "reuse"])))
               (is (= (:html (ui/render snap doc {:state {:a "ada" :b "ada"}}))
                      (wrap (ui/record->html (:records r3) (fn [u k] (get (collect-html (:records r2) by-uk) [u k])))))))))))))
+
+(deftest clim-incremental-redisplay-conformance-and-benchmark
+  (adapt!)
+  (let [doc {:ui/title "CLIM Benchmark Dashboard"
+             :ui/state {:a "ada" :b "grace" :c "ada" :d "grace"}
+             :ui/sources {:sa {:query '[:find ?n ?y :in $ ?p :where [?p :person/name ?n] [?p :person/born ?y]]
+                               :inputs [[:object [:state :a]]]}
+                          :sb {:query '[:find ?n ?y :in $ ?p :where [?p :person/name ?n] [?p :person/born ?y]]
+                               :inputs [[:object [:state :b]]]}
+                          :sc {:query '[:find ?w ?y :in $ ?p :where [?w :work/author ?p] [?w :work/year ?y]]
+                               :inputs [[:object [:state :c]]]}
+                          :sd {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :d]]]}}
+             :ui/layout [:stack
+                         [:row
+                          [:table {:source :sa :title "Panel A"}]
+                          [:table {:source :sb :title "Panel B"}]]
+                         [:row
+                          [:list {:source :sc}]
+                          [:stat {:source :sd :label "Name"}]]
+                         [:region {:name "summary"} [:label {:source :sa} "Summary:"]]]}
+        snap  {:db db :schema {}}
+        cache (ui/make-output-cache)
+        wrap  #(str "<div class=\"ui-root\">" % "</div>")
+        collect-html (fn collect [rec acc]
+                       (let [acc (if-let [t (get rec "token")]
+                                   (assoc acc [(get rec "uid") t]
+                                          (ui/record->html rec (fn [u k] (get acc [u k]))))
+                                   acc)]
+                         (reduce #(collect %2 %1) acc (get rec "children"))))
+        init-state {:a "ada" :b "grace" :c "ada" :d "grace"}
+        r0         (ui/render-records snap doc {:state init-state :cache cache})
+        _          (ui/panes snap doc {:state init-state :cache cache})
+        steps      (vec (for [i (range 24)]
+                          (let [slot (nth [:a :b :c :d] (mod i 4))
+                                val  (if (even? (quot i 4)) "grace" "ada")]
+                            [slot val])))]
+    (testing "24 single-slot redisplays match uncached render, panes, and records with <35% query runs"
+      (let [orig        co.fwoar.moldable.graph/execute
+            runs-cached (atom 0)
+            runs-fresh  (atom 0)
+            by-uk       (atom (collect-html (:records r0) {}))
+            state       (atom init-state)]
+        (doseq [[slot val] steps]
+          (let [st         (swap! state assoc slot val)
+                known      (into {} (map (fn [[[u t] _]] [u t]) @by-uk))
+                uncached-r (with-redefs [co.fwoar.moldable.graph/execute
+                                         (fn [& args] (swap! runs-fresh inc) (apply orig args))]
+                             (ui/render snap doc {:state st}))
+                uncached-p (ui/panes snap doc {:state st})
+                cached-rec (with-redefs [co.fwoar.moldable.graph/execute
+                                         (fn [& args] (swap! runs-cached inc) (apply orig args))]
+                             (ui/render-records snap doc {:state st :cache cache :known-tokens known}))
+                cached-r   (ui/render snap doc {:state st :cache cache})
+                cached-p   (ui/panes snap doc {:state st :cache cache})]
+            (is (= (:html uncached-r) (:html cached-r)))
+            (is (= (:regions uncached-r) (:regions cached-r)))
+            (is (= uncached-p cached-p))
+            (is (= (:html uncached-r)
+                   (wrap (ui/record->html (:records cached-rec)
+                                          (fn [u k] (get @by-uk [u k]))))))
+            (swap! by-uk #(collect-html (:records cached-rec) %))))
+        (is (< @runs-cached (* 0.35 @runs-fresh))
+            (format "expected cached query runs (%d) < 35%% of uncached (%d)"
+                    @runs-cached @runs-fresh))))
+    (testing "benchmark: cached incremental redisplay outperforms uncached full redraw"
+      (let [bench-cache (ui/make-output-cache)
+            _      (ui/render snap doc {:state init-state :cache bench-cache})
+            _      (dotimes [_ 8]
+                     (ui/render snap doc {:state (assoc init-state :b "ada") :cache bench-cache})
+                     (ui/render snap doc {:state (assoc init-state :b "grace") :cache bench-cache}))
+            iters  48
+            states (mapv (fn [i] (assoc init-state :b (if (even? i) "ada" "grace")))
+                         (range iters))
+            t0     (System/nanoTime)
+            _      (doseq [st states]
+                     (ui/render snap doc {:state st}))
+            t1     (System/nanoTime)
+            _      (doseq [st states]
+                     (ui/render snap doc {:state st :cache bench-cache}))
+            t2     (System/nanoTime)
+            uncached-ns (- t1 t0)
+            cached-ns   (- t2 t1)]
+        (is (pos? cached-ns))
+        (is (<= cached-ns uncached-ns)
+            (format "expected cached (%d ns) <= uncached (%d ns)" cached-ns uncached-ns))))))
