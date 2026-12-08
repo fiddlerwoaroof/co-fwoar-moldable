@@ -224,7 +224,8 @@
         (.then (fn [out]
                  (when (.-isConnected box)
                    (.setAttribute box "data-live-value" (get out "value"))
-                   (dom/html! box (get out "html")))))
+                   ;; changed where it differs: the field being typed in keeps the focus
+                   (dom/draw! box (get out "html")))))
         (.catch (fn [e] (dom/html! box (str "<span class=\"g-err mono\">" (esc (.-message e)) "</span>")))))))
 
 (defn- run-source!
@@ -335,6 +336,12 @@
                    (swap! ud assoc :source-name name)
                    (status! (str "added the source " name ": place a component and give it this source") false)))))))
 
+(defn- pane!
+  "Draw the pane: changed where it differs from what it showed, so a field being
+  typed in keeps the focus; the place of a property's editor is that editor's."
+  [el html]
+  (dom/draw! el html {:keep ".ud-editor"}))
+
 (defn- draw-pane! []
   (let [{:keys [pane draft selected source-name source]} @ud
         {:strs [problems sources slots keys]} draft
@@ -349,7 +356,7 @@
         (let [{:strs [tag kind path props text]} n
               spec  (spec-of tag)
               root? (empty? path)]
-          (dom/html!
+          (pane!
            el
            (str "<h4><code>" (esc tag) "</code> <span class=\"mono ud-doc\">" (esc kind) "</span></h4>"
                 "<p class=\"ud-doc\">" (esc (or (get spec "doc") "")) "</p>"
@@ -375,7 +382,7 @@
                 "<button data-wrap=\"section\" title=\"Put it in a section\">in section</button>"
                 "<button data-remove" (when root? " disabled") " class=\"ud-danger\">remove</button>"
                 "</div>")))
-        (dom/html!
+        (pane!
          el
          (str "<p class=\"g-empty\">Click a component on the canvas or in the outline. A palette click adds one.</p>"
               (when (seq problems)
@@ -386,7 +393,7 @@
 
       "sources"
       (let [cur (first (filter #(= source-name (get % "name")) sources))]
-        (dom/html!
+        (pane!
          el
          (str "<div class=\"ud-list\">"
               (str/join (for [{:strs [name]} sources]
@@ -409,13 +416,13 @@
           (run-source!)))
 
       "dig"
-      (do (dom/html! el (dig-html))
+      (do (pane! el (dig-html))
           ;; the first time, start from the object this UI holds, if it holds one
           (when (and (nil? (:dig @ud)) (seq (slot-refs)))
             (dig! (second (first (slot-refs))) [])))
 
       "state"
-      (dom/html!
+      (pane!
        el
        (str "<h4>Slots</h4>"
             "<p class=\"ud-doc\">A slot remembers a choice — which composer was clicked. What is written here is "
@@ -449,7 +456,7 @@
                     "<textarea data-key=\"" k "\" rows=\"" (if (= k "types") 2 6) "\" spellcheck=\"false\">"
                     (esc (or (get keys k) "")) "</textarea>")))))
 
-      (dom/html!
+      (pane!
        el
        (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">" (esc source) "</textarea>"
             "<div class=\"ud-actions\"><button data-edn-apply class=\"ud-primary\">Apply</button></div>"))))

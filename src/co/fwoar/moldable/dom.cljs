@@ -48,6 +48,136 @@
 
 (defn html! [el s] (when el (set! (.-innerHTML el) s)))
 (defn text! [el s] (when el (set! (.-textContent el) s)))
+
+;; ------------------------------------------------------------------ drawing again
+;;
+;; A drawing is made again by applying **what changed between the last drawing and
+;; this one** to what is on the page — never by comparing the page with the new
+;; drawing, and never by putting the new one in whole. What is on the page is the
+;; last drawing plus what scripts and the person have done to it since (a formula
+;; typeset, a graph dragged, a table sorted, text typed, the focus): none of that is
+;; in either drawing, so a part the two drawings agree on is not touched, and one
+;; they differ on is changed where they differ. The last drawing is kept, as it was
+;; drawn, for each element drawn into.
+
+(defonce ^:private drawings (js/WeakMap.))
+
+(defn- parsed [html]
+  (let [t (.createElement js/document "template")]
+    (set! (.-innerHTML t) (str html))
+    (.-content t)))
+
+(defn remember!
+  "Take what is in `el` now as its last drawing (it came drawn: a server's first
+  render), before any script adds to it."
+  [el]
+  (when el (.set drawings el (.cloneNode el true))))
+
+(defn- nodes [el] (vec (array-seq (.-childNodes el))))
+
+(defn- focus-in
+  "Where the focus is inside `el` -> [the indexes down to it, its selection], or nil."
+  [el]
+  (let [a (.-activeElement js/document)]
+    (when (and a (= 1 (.-nodeType el)) (.contains el a))
+      [(loop [n a path ()]
+         (if (= n el)
+           (vec path)
+           (let [parent (.-parentNode n)]
+             (recur parent (cons (.indexOf (nodes parent) n) path)))))
+       (try [(.-selectionStart a) (.-selectionEnd a)] (catch :default _ nil))
+       (.-tagName a)])))
+
+(defn- replace!
+  "Put a copy of `n` where `l` is. The focus, if it was inside, is given to what is
+  in its place."
+  [l n replaced]
+  (let [fresh (.cloneNode n true)
+        [path [from to] tag] (focus-in l)]
+    (.replaceWith l fresh)
+    (when path
+      (let [at (reduce (fn [x i] (some-> x .-childNodes (aget i))) fresh path)]
+        (when (and at (= tag (.-tagName at)))
+          (.focus at)
+          (when (some? from) (try (.setSelectionRange at from to) (catch :default _ nil))))))
+    (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))
+
+(defn- sync-attributes!
+  "The attributes that differ between the drawings, changed on the page; one a
+  script set there, and neither drawing has, stays."
+  [p n l]
+  (doseq [a (array-seq (.-attributes n))
+          :when (not= (.-value a) (.getAttribute p (.-name a)))]
+    (.setAttribute l (.-name a) (.-value a)))
+  (doseq [a (array-seq (.-attributes p))
+          :when (not (.hasAttribute n (.-name a)))]
+    (.removeAttribute l (.-name a)))
+  ;; what a field holds is not its attribute once it has been typed in; and what is
+  ;; being typed in is the person's
+  (when-not (= l (.-activeElement js/document))
+    (case (.-tagName n)
+      "INPUT"    (do (when (not= (.getAttribute p "value") (.getAttribute n "value"))
+                       (set! (.-value l) (or (.getAttribute n "value") "")))
+                     (when (not= (.hasAttribute p "checked") (.hasAttribute n "checked"))
+                       (set! (.-checked l) (.hasAttribute n "checked"))))
+      "TEXTAREA" (when (not= (.-textContent p) (.-textContent n))
+                   (set! (.-value l) (.-textContent n)))
+      "OPTION"   (when (not= (.hasAttribute p "selected") (.hasAttribute n "selected"))
+                   (set! (.-selected l) (.hasAttribute n "selected")))
+      nil)))
+
+(declare patch-children!)
+
+(defn- patch-node!
+  "`p` and `n`: a node of the last drawing and of this one; `l`: the node on the page
+  drawn from `p`."
+  [p n l {:keys [opaque replaced] held :keep :as opts}]
+  (let [like? (fn [a b] (and (= (.-nodeType a) (.-nodeType b)) (= (.-nodeName a) (.-nodeName b))))]
+    (cond
+      (.isEqualNode p n) nil
+      (not (and (like? p n) (like? p l))) (replace! l n replaced)
+      (not= 1 (.-nodeType n)) (set! (.-data l) (.-data n))
+      ;; a part scripts make their own (a view: its graph, its rows) goes whole
+      (and opaque (or (.matches n opaque) (.matches p opaque))) (replace! l n replaced)
+      :else
+      (do (sync-attributes! p n l)
+          (cond
+            ;; a place another drawing fills: what is in it is that drawing's
+            (and held (.matches n held)) nil
+            ;; no longer what was drawn (a script added to it): it cannot be matched up
+            (not= (count (nodes l)) (count (nodes p))) (replace! l n replaced)
+            :else (patch-children! p n l opts))))))
+
+(defn- patch-children! [p n l {:keys [replaced] :as opts}]
+  (let [was (nodes p) now (nodes n) live (nodes l)]
+    (dotimes [i (min (count was) (count now))]
+      (patch-node! (was i) (now i) (live i) opts))
+    (doseq [extra (drop (count was) now)]
+      (let [fresh (.cloneNode extra true)]
+        (.appendChild l fresh)
+        (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))
+    (doseq [gone (drop (count now) live)]
+      (.remove gone))))
+
+(defn draw!
+  "Draw `html` in `el`: the first time put in whole, after that by changing what
+  differs from the last drawing (see above), so what did not change keeps what
+  scripts and the person did to it, the focus included. `opts`:
+    :opaque   a selector: a part matched whole — left alone if the drawings agree
+              on it, replaced if not
+    :keep     a selector: an element whose contents are another drawing's (only
+              its attributes are this one's)
+    :replaced (fn [element]) told each element put in new, to give it its behaviour"
+  ([el html] (draw! el html nil))
+  ([el html {:keys [replaced] :as opts}]
+   (when el
+     (let [fresh  (parsed html)
+           before (.get drawings el)]
+       (if (and before (= (count (nodes el)) (count (nodes before))))
+         (patch-children! before fresh el opts)
+         (do (html! el html)
+             (when replaced (replaced el))))
+       (.set drawings el fresh)))))
 (defn class! [el c on?] (when el (.toggle (.-classList el) c (boolean on?))))
 
 (defn on! [el type f] (when el (.addEventListener el type f)))

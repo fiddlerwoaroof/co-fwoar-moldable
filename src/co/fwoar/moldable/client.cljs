@@ -271,12 +271,6 @@
       (dom/text! line text))
     (dom/text! ($ "#ui-pointer-doc") text)))
 
-(defn- signature
-  "What makes a drawn part what it is: redrawn only when this differs."
-  [el]
-  ;; …and whether a sheet is open: its contents are the same either way
-  (str (dom/data el "in") (dom/data el "slot") (dom/data el "open") (.-innerHTML el)))
-
 (defn- showing?
   "Is the UI called `name` still what the viewer shows? As /ui/<name>, or as a
   page's view (show-page)."
@@ -285,9 +279,10 @@
     (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))))
 
 (defn redraw!
-  "Draw the UI again in the current state and swap in what differs: the views
-  and slots are matched up in order, and one whose markup is unchanged is left
-  alone (its sort order, a dragged graph). -> a promise."
+"Draw the UI again in the current state, changing on the page what differs
+  between the last drawing and this one (`dom/draw!`): what the state did not
+  change is left as it is — a view's sort order, a dragged graph, a field being
+  typed in. -> a promise."
   []
   (let [{:keys [name draw]} @rt
         given (into {} (remove (comp nil? val) (:state @rt)))]
@@ -305,23 +300,12 @@
                (let [root (dom/mount ".ui-root")]
                  (when (and root (showing? name))
                    (swap! rt assoc :state (get ui "state"))
-                   (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))
-                         ;; a region is matched whole: what is in it goes with it
-                         ;; (.ui-part: any component whose drawing follows the state marks itself so)
-                         parts ".ui-region, .ui-view, .ui-value, .ui-markdown, .ui-sheet, .ui-part"
-                         outer (fn [el] (remove #(some-> (.-parentElement %) (dom/closest ".ui-region")) ($$ el parts)))
-                         olds  (outer root)
-                         news  (outer fresh)]
-                     (if (not= (count olds) (count news))
-                       (do (dom/html! root (.-innerHTML (.-firstElementChild fresh)))
-                           (hydrate! root)
-                           (restore-tabs! root))
-                       (doseq [[old new] (map vector olds news)
-                               ;; a view inside a swapped view went with its parent
-                               :when (and (.-isConnected old) (not= (signature old) (signature new)))]
-                         (.replaceWith old new)
-                         (hydrate! new)
-                         (restore-tabs! new)))
+                   (let [fresh (doto (.createElement js/document "div") (dom/html! (get ui "html")))]
+                     ;; the parts scripts make their own go whole: a region (what is in
+                     ;; it goes with it), a view, drawn Markdown, a sheet
+                     (dom/draw! root (.-innerHTML (.-firstElementChild fresh))
+                                {:opaque   ".ui-region, .ui-view, .ui-markdown, .ui-sheet"
+                                 :replaced (fn [el] (hydrate! el) (restore-tabs! el))})
                      ;; a drill-down grows to the right: keep its newest pane in view
                      (doseq [cols ($$ root ".ui-columns")]
                        (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
@@ -1101,6 +1085,8 @@
   (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
                      :tested {} :draw nil :source nil}
                     more))
+  ;; as it came drawn, before anything is added to it: what the next drawing is compared with
+  (dom/remember! root)
   (hydrate! root)
   (restore-tabs! root)
   (interact! root)
