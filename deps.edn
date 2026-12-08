@@ -13,7 +13,7 @@
         ;; the Markdown the :markdown component draws
         ;; (an application that keeps both in its own tree names them itself, by path)
         co.fwoar/markdown {:git/url "https://github.com/fiddlerwoaroof/co-fwoar-markdown"
-                           :git/sha "a97df2e45c84168c53d19034ad2ea53b4e4ab409"}
+                           :git/sha "11624b039868dca8138509ea809a7a529c78d437"}
         ;; Anthropic's models through their own API (the provider plugin
         ;; resources/plugins/anthropic.clj, loaded only when ANTHROPIC_API_KEY is set): the official Java SDK
         com.anthropic/anthropic-java {:mvn/version "3.3.0"}
