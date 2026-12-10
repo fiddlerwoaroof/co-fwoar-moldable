@@ -16,7 +16,23 @@
   (:require [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike-limits]
             [datahike.api :as dh]
+            [datahike.db]
             [datahike.db.utils :as dbu]))
+
+;; A database value must stay as it is while others are made from it. Datahike edits its
+;; indexes in place within a transaction (transients), and the sorted set it does that with
+;; (io.replikativ/persistent-sorted-set 0.3.116) then writes into nodes the value before still
+;; has: after a removal and an insertion, lookups in the old value miss what it holds, and
+;; what is worked out from it is wrong. (Datascript's own build of the set does not.) Edited
+;; by copying, the set is sound; so the indexes are never made transient here. The test
+;; `a-value-stays-as-it-is` fails without this.
+(doseq [sym '[datahike.db/db-transient datahike.db/db-persistent!]]
+  (if-let [v (resolve sym)]
+    (alter-var-root v (constantly identity))
+    (throw (ex-info (str "datahike no longer has " sym " (see co.fwoar.moldable.db.datahike)") {}))))
+(let [db (datahike.db/empty-db)]
+  (when-not (identical? db (transient db))
+    (throw (ex-info "datahike still edits its indexes in place; refusing to load (see co.fwoar.moldable.db.datahike)" {}))))
 
 (def ^:private schema-id "The first of the schema's entity ids." 2000000000)
 
@@ -100,11 +116,26 @@
       (update (dh/transact conn (worked-out @conn schema tx-data)) :tx-data #(remove own? %)))))
 
 (defn connect
-  "A connection to a new, empty store of this configuration (datahike.api's)."
+  "A connection to the store of this configuration (datahike.api's), which is made if there
+  is none. A store keeps the schema it was made with: one that is not this schema is refused."
   [config schema]
   (let [config (merge {:schema-flexibility :read} config)]
-    (dh/create-database config)
-    (Conn. (dh/connect config) schema)))
+    (when-not (dh/database-exists? config) (dh/create-database config))
+    (let [conn (dh/connect config)
+          has  (:schema @conn)
+          kept (fn [spec] (merge {:db/cardinality :db.cardinality/one} (select-keys spec [:db/valueType :db/cardinality :db/unique])))]
+      (when (and (seq schema) (contains? has (ffirst schema)))
+        (when-let [other (seq (for [[a spec] schema :when (not= (kept spec) (kept (get has a)))] a))]
+          (dh/release conn)
+          (throw (ex-info (str "the store was made with another schema (" (first other)
+                               (when (next other) (str " and " (dec (count other)) " more")) "): make it again")
+                          {:attributes (vec other)}))))
+      (Conn. conn schema))))
+
+(defn release
+  "Let go of a connection; the store stays."
+  [^Conn conn]
+  (dh/release (.-conn conn)))
 
 (defn connect-memory
   "A connection to a new store in memory, without history."

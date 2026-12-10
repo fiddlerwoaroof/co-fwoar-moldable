@@ -1,9 +1,12 @@
 (ns co.fwoar.moldable-datahike-test
-  "What a query on Datahike may call (co.fwoar.moldable.db.datahike-limits). Run with
+  "Datahike behind co.fwoar.moldable.db, and what a query on it may call
+  (co.fwoar.moldable.db.datahike-limits). Run with
   Datahike named: clojure -M:test:datahike -e \"(require 'co.fwoar.moldable-datahike-test)
   (clojure.test/run-tests 'co.fwoar.moldable-datahike-test)\""
-  (:require [clojure.test :refer [deftest is testing]]
-            [co.fwoar.moldable.db.datahike-limits]
+  (:require [clojure.java.io]
+            [clojure.test :refer [deftest is testing]]
+            [co.fwoar.moldable.db :as db]
+            [co.fwoar.moldable.db.datahike :as datahike]
             [co.fwoar.moldable.graph :as graph]
             [datahike.api :as dh]
             [datascript.core :as ds]
@@ -52,3 +55,48 @@
     (testing "datascript's limits hold beside them"
       (is (thrown? Exception (ds/q '[:find ?x . :in $ :where [(clojure.core/slurp "deps.edn") ?x]] (ds/empty-db))))
       (is (= 2 (ds/q '[:find ?x . :in $ :where [(inc 1) ?x]] (ds/empty-db)))))))
+
+(deftest a-value-stays-as-it-is
+  ;; random transactions, each worked out and then written, against a map: neither may
+  ;; change the value that was there before (Datahike's own in-place edits do)
+  (doseq [history? [true false] seed [1 2 4]]
+    (let [r     (java.util.Random. seed)
+          n     400
+          attrs [:a/a :a/b :a/c :a/d :a/e :a/f]
+          ks    (for [e (range 1 (inc n)) a attrs] [e a])
+          conn  (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? history?}
+                                  {:a/ref {:db/unique :db.unique/identity}})
+          holds (fn [v model] (every? (fn [[e a :as k]] (= (map :v (db/datoms v :eavt e a)) (if-let [x (model k)] [x] []))) ks))
+          start (into {} (for [e (range 1 (inc n)) a (take 4 attrs)] [[e a] (str "i" e)]))]
+      (db/transact! conn (for [[[e a] v] (sort start)] [:db/add e a v]))
+      (loop [k 0, model start]
+        (let [before @conn
+              picked (distinct (repeatedly (inc (.nextInt r 8)) #(vector (inc (.nextInt r n)) (attrs (.nextInt r 6)))))
+              tx     (vec (for [[e a :as k] picked]
+                            (if (and (model k) (.nextBoolean r)) [:db/retract e a (model k)] [:db/add e a (str "v" (.nextInt r 1000000))])))
+              after  (reduce (fn [m [op e a v]] (if (= :db/retract op) (dissoc m [e a]) (assoc m [e a] v))) model tx)]
+          (db/db-with before tx)
+          (db/transact! conn tx)
+          (if (and (holds before model) (holds @conn after))
+            (when (< k 25) (recur (inc k) after))
+            (is false (str "history " history? ", seed " seed ", round " k ": a value changed"))))))
+    (is true)))
+
+(deftest a-store-on-disk
+  (let [dir    (.toFile (java.nio.file.Files/createTempDirectory "store" (make-array java.nio.file.attribute.FileAttribute 0)))
+        config {:store {:backend :file :path (str dir "/db") :id (random-uuid)}}
+        schema {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many}}
+        conn   (datahike/connect config schema)]
+    (db/transact! conn [{:thing/name "a" :thing/tag ["x" "y"]}])
+    (let [was (db/serializable @conn)]
+      (datahike/release conn)
+      (testing "opened again, it is what it was, and goes on"
+        (let [conn (datahike/connect config schema)]
+          (is (= was (db/serializable @conn)))
+          (db/transact! conn [{:thing/name "a" :thing/tag ["z"]}])
+          (is (= #{"x" "y" "z"} (set (:thing/tag (db/entity @conn [:thing/name "a"])))))
+          (datahike/release conn))))
+    (testing "with another schema it is refused"
+      (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/up {:db/valueType :db.type/ref}))))
+      (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/tag {})))))
+    (run! clojure.java.io/delete-file (reverse (file-seq dir)))))

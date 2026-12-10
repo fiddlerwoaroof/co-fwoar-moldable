@@ -630,23 +630,25 @@
 
 (declare derived-types)
 
-(defn build-db
-  "Build the graph from its layers: the schema, then the *base* transactions (what
-  a program extracted, taken as they are), then the *authored* files in order
-  (each validated: `prepare-tx`), and last what follows from them (each object's
-  types). All inputs are JSON-shaped data: `schema` is {\":attr\" {\":db/…\"
-  \":graph/layer\" …}}, `base` a seq of transactions, `authored` a seq of {:file
-  :data tx-json :committed iso-string}; `opts` is `prepare-tx`'s, with :names
-  {:types} too.
-  -> {:db, :warnings [strings], :llm-report [{:file :datoms :minted}]}."
-  [{:keys [schema base authored opts]}]
-  (let [vocab     (vocabulary schema)
-        conn      (d/create-conn (:ds vocab))
-        ident     (:ident @host)
-        stamp?    (and ident (contains? (:ds vocab) ident) (contains? (:ds vocab) :attr/ident))
-        type-attr (cond
-                    (contains? (:ds vocab) :entity/type) :entity/type
-                    (contains? (:ds vocab) :object/type) :object/type)]
+;; Building the graph is three steps, each on a connection, so that a store that lasts can
+;; take one without the others: the schema and the base (`load-base!`), an authored file
+;; (`apply-tx!`), what follows from them (`derive!`). `build-db` is all three, from nothing.
+
+(defn- type-attr-of [vocab]
+  (cond
+    (contains? (:ds vocab) :entity/type) :entity/type
+    (contains? (:ds vocab) :object/type) :object/type))
+
+(defn- stamp? [vocab]
+  (let [ident (:ident @host)]
+    (and ident (contains? (:ds vocab) ident) (contains? (:ds vocab) :attr/ident))))
+
+(defn load-base!
+  "The schema's own entities, then the *base* transactions, as they are."
+  [conn vocab {:keys [schema base]}]
+  (let [ident     (:ident @host)
+        stamp?    (stamp? vocab)
+        type-attr (type-attr-of vocab)]
     ;; the vocabulary describes itself: one entity per attribute of the schema, so a
     ;; query can ask which attributes are references, or belong to a layer, instead
     ;; of carrying a list of them that goes stale
@@ -666,59 +668,87 @@
                                   (get spec ":graph/doc")   (assoc :attr/doc (get spec ":graph/doc")))))
                          {:db/id "datomic.tx" :tx/source "schema" :tx/label "attributes"})))
     (doseq [tx base]
-      (d/transact! conn (tx->edn (:refs vocab) tx)))
-    (let [{:keys [warnings report]}
-          (reduce
-           (fn [acc {:keys [file data committed]}]
-             (if-not (sequential? data)
-               (update acc :warnings conj
-                       (str file ": must be a JSON array of tx-data — skipped"))
-               (let [prep (prepare-tx @conn vocab opts data file committed)
-                     acc  (update acc :warnings into (:warnings prep))]
-                 (try
-                   (when (seq (:mint-tx prep))
-                     (d/transact! conn (conj (:mint-tx prep)
-                                             {:db/id     "datomic.tx"
-                                              :tx/source (or (:source opts) "authored")
-                                              :tx/label  "minted refs"
-                                              :tx/file   file})))
-                   (let [rep (d/transact! conn (:tx prep))]
-                     (update acc :report conj
-                             {:file   file
-                              :datoms (count (:tx-data rep))
-                              :minted (count (:minted prep))}))
-                   (catch #?(:clj Throwable :cljs :default) e
-                     (update acc :warnings conj
-                             (str file ": transaction failed (" (ex-message e)
-                                  ") — skipped")))))))
-           {:warnings [] :report []}
-           authored)]
-      ;; give :type/* and :tx/* entities host presentation identity before deriving :entity/isa
-      (when stamp?
-        (let [type-stamps (for [[e tn] (d/q '[:find ?e ?n :in $ ?a :where [?e :type/name ?n] (not [?e ?a])]
-                                            @conn ident)]
-                            (cond-> {:db/id e ident (str "type:" tn)}
-                              type-attr (assoc type-attr "type-def")))
-              tx-stamps   (for [[tx] (d/q '[:find ?tx :in $ ?a :where (or [?tx :tx/source _] [?tx :tx/label _]) (not [?tx ?a])]
+      (d/transact! conn (tx->edn (:refs vocab) tx)))))
+
+(defn apply-tx!
+  "Apply one *authored* file, {:file :data tx-json :committed iso-string}, validated by
+  `prepare-tx` (whose `opts` these are). What cannot be applied is not, and said.
+  -> {:warnings [strings], :report {:file :datoms :minted}}, or with no :report the
+  :error (a string) for which nothing of it was applied."
+  [conn vocab opts {:keys [file data committed]}]
+  (if-not (sequential? data)
+    {:warnings [(str file ": must be a JSON array of tx-data — skipped")]
+     :error    "must be a JSON array of tx-data"}
+    (let [prep (prepare-tx @conn vocab opts data file committed)]
+      (try
+        (when (seq (:mint-tx prep))
+          (d/transact! conn (conj (:mint-tx prep)
+                                  {:db/id     "datomic.tx"
+                                   :tx/source (or (:source opts) "authored")
+                                   :tx/label  "minted refs"
+                                   :tx/file   file})))
+        (let [rep (d/transact! conn (:tx prep))]
+          {:warnings (:warnings prep)
+           :report   {:file   file
+                      :datoms (count (:tx-data rep))
+                      :minted (count (:minted prep))}})
+        (catch #?(:clj Throwable :cljs :default) e
+          {:warnings (conj (:warnings prep)
+                           (str file ": transaction failed (" (ex-message e) ") — skipped"))
+           :error    (str "transaction failed (" (ex-message e) ")")})))))
+
+(defn derive!
+  "What follows from the layers: the identity of types and transactions as objects, and
+  every object's types (`derived-types`). -> [warnings]."
+  [conn vocab opts]
+  (let [ident     (:ident @host)
+        stamp?    (stamp? vocab)
+        type-attr (type-attr-of vocab)]
+    ;; give :type/* and :tx/* entities host presentation identity before deriving :entity/isa
+    (when stamp?
+      (let [type-stamps (for [[e tn] (d/q '[:find ?e ?n :in $ ?a :where [?e :type/name ?n] (not [?e ?a])]
                                           @conn ident)]
-                            (cond-> {:db/id tx ident (str "tx:" tx)}
-                              type-attr (assoc type-attr "transaction")))
-              stamps      (vec (concat type-stamps tx-stamps))]
-          (when (seq stamps)
-            (let [rep (d/transact! conn (conj stamps {:db/id "datomic.tx" :tx/source "derived" :tx/label "vocabulary"}))
-                  vtx (:tx (first (:tx-data rep)))]
-              (when vtx
-                (d/transact! conn [(cond-> {:db/id vtx ident (str "tx:" vtx)}
-                                     type-attr (assoc type-attr "transaction"))]))))))
-      ;; what follows from the two layers: every node's types (see `derived-types`)
-      (let [{:keys [tx] derived-warnings :warnings} (derived-types @conn (get-in opts [:names :types]))]
-        (when (seq tx)
-          (let [rep (d/transact! conn (conj tx {:db/id "datomic.tx" :tx/source "derived" :tx/label "types"}))
-                dtx (when stamp? (:tx (first (:tx-data rep))))]
-            (when dtx
-              (d/transact! conn [(cond-> {:db/id dtx ident (str "tx:" dtx) :entity/isa ["transaction" "entity"]}
-                                   type-attr (assoc type-attr "transaction"))]))))
-        {:db @conn :warnings (into warnings derived-warnings) :llm-report report}))))
+                          (cond-> {:db/id e ident (str "type:" tn)}
+                            type-attr (assoc type-attr "type-def")))
+            tx-stamps   (for [[tx] (d/q '[:find ?tx :in $ ?a :where (or [?tx :tx/source _] [?tx :tx/label _]) (not [?tx ?a])]
+                                        @conn ident)]
+                          (cond-> {:db/id tx ident (str "tx:" tx)}
+                            type-attr (assoc type-attr "transaction")))
+            stamps      (vec (concat type-stamps tx-stamps))]
+        (when (seq stamps)
+          (let [rep (d/transact! conn (conj stamps {:db/id "datomic.tx" :tx/source "derived" :tx/label "vocabulary"}))
+                vtx (:tx (first (:tx-data rep)))]
+            (when vtx
+              (d/transact! conn [(cond-> {:db/id vtx ident (str "tx:" vtx)}
+                                   type-attr (assoc type-attr "transaction"))]))))))
+    ;; what follows from the two layers: every node's types (see `derived-types`)
+    (let [{:keys [tx] derived-warnings :warnings} (derived-types @conn (get-in opts [:names :types]))]
+      (when (seq tx)
+        (let [rep (d/transact! conn (conj tx {:db/id "datomic.tx" :tx/source "derived" :tx/label "types"}))
+              dtx (when stamp? (:tx (first (:tx-data rep))))]
+          (when dtx
+            (d/transact! conn [(cond-> {:db/id dtx ident (str "tx:" dtx) :entity/isa ["transaction" "entity"]}
+                                 type-attr (assoc type-attr "transaction"))]))))
+      derived-warnings)))
+
+(defn build-db
+  "Build the graph from its layers: the schema, then the *base* transactions (what
+  a program extracted, taken as they are), then the *authored* files in order
+  (each validated: `prepare-tx`), and last what follows from them (each object's
+  types). All inputs are JSON-shaped data: `schema` is {\":attr\" {\":db/…\"
+  \":graph/layer\" …}}, `base` a seq of transactions, `authored` a seq of {:file
+  :data tx-json :committed iso-string}; `opts` is `prepare-tx`'s, with :names
+  {:types} too.
+  -> {:db, :warnings [strings], :llm-report [{:file :datoms :minted}]}."
+  [{:keys [schema base authored opts]}]
+  (let [vocab   (vocabulary schema)
+        conn    (d/create-conn (:ds vocab))
+        _       (load-base! conn vocab {:schema schema :base base})
+        applied (mapv #(apply-tx! conn vocab opts %) authored)
+        derived (derive! conn vocab opts)]
+    {:db         @conn
+     :warnings   (into (vec (mapcat :warnings applied)) derived)
+     :llm-report (vec (keep :report applied))}))
 
 (defn derived-types
   "What the graph adds once its layers are in: for every object (an entity
