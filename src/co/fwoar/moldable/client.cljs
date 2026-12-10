@@ -187,6 +187,8 @@
    ;; a table's box scrolls: near its end, the next rows are asked for (scroll does
    ;; not bubble, so each box listens; once)
    (attach-table-scroll! root)
+   ;; menus that remember their last choice (outside modal sheets) begin on it
+   (sheet/recall! root)
    ;; a :dialog whose slot holds something is shown as a sheet
    (sheet/attach! (or (dom/closest root ".ui-root") root) (fn [] @escape-used))
    (doseq [fig (if (dom/matches? root ".ui-view") [root] ($$ root ".ui-view"))
@@ -819,29 +821,57 @@
              (or (> (js/Math.abs (- (.-clientX ev) x)) long-press-slop)
                  (> (js/Math.abs (- (.-clientY ev) y)) long-press-slop))))))
 
+(defn- target-el
+  "Resolve an event target (which may be a Text node) to its Element, or nil."
+  [target]
+  (cond (instance? js/Element target) target
+        target (.-parentElement target)
+        :else nil))
+
+(defn- owned?
+  "Whether `root` is the active listening UI root for `target`: the nearest
+  `[data-ui-listening]` ancestor of `target` is `root`, and no `.ud-designing`
+  inert designer canvas sits between `root` and `target`."
+  [target root]
+  (when-let [el (target-el target)]
+    (and (= root (dom/closest el "[data-ui-listening]"))
+         (not (let [inert (dom/closest el ".ud-designing")]
+                (and inert (.contains root inert)))))))
+
+(defn- gadget-for
+  "The gadget matching `[attr]` at `target` inside `root`, skipping inner
+  links, buttons, or fields inside a container gadget."
+  [target root attr]
+  (when-let [g (dom/closest target (str "[" attr "]"))]
+    (when (.contains root g)
+      (let [inner (dom/closest target "a[href], button, textarea, input, select")]
+        (when (or (nil? inner) (= inner g) (not (.contains g inner)))
+          g)))))
+
 (defn- long-press!
   "Watch a UI's root for a finger (or pen) held on a presentation. Not on prose: a
   finger held on text selects it (its menu is a tap away)."
   [root presentation-at]
   (dom/on! root "pointerdown"
            (fn [ev]
-             (cancel-press!)
-             ;; whether text was selected in what was pressed before the press: a right
-             ;; click on macOS selects the word under it before the menu is asked for, and
-             ;; that is not a selection the reader made
-             (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)
-                           :selected? (boolean (some-> (presentation-at (.-target ev) root) :el dom/selection-in?))})
-             (when (not= "mouse" (.-pointerType ev))
-               (when-let [p (some-> (presentation-at (.-target ev) root) (as-> p (when-not (:prose? p) p)))]
-                 (let [x (.-pageX ev) y (.-pageY ev)]
-                   (reset! press {:x x :y y
-                                  :timer (js/setTimeout
-                                          (fn []
-                                            (reset! press nil)
-                                            ;; the finger began a selection instead
-                                            (when (and (not (dom/selection-in? (:el p))) (menu! p x y))
-                                              (reset! pressed-at (js/Date.now))))
-                                          long-press-ms)}))))))
+             (when (owned? (.-target ev) root)
+               (cancel-press!)
+               ;; whether text was selected in what was pressed before the press: a right
+               ;; click on macOS selects the word under it before the menu is asked for, and
+               ;; that is not a selection the reader made
+               (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)
+                             :selected? (boolean (some-> (presentation-at (target-el (.-target ev)) root) :el dom/selection-in?))})
+               (when (not= "mouse" (.-pointerType ev))
+                 (when-let [p (some-> (presentation-at (target-el (.-target ev)) root) (as-> p (when-not (:prose? p) p)))]
+                   (let [x (.-pageX ev) y (.-pageY ev)]
+                     (reset! press {:x x :y y
+                                    :timer (js/setTimeout
+                                            (fn []
+                                              (reset! press nil)
+                                              ;; the finger began a selection instead
+                                              (when (and (not (dom/selection-in? (:el p))) (menu! p x y))
+                                                (reset! pressed-at (js/Date.now))))
+                                            long-press-ms)})))))))
   (dom/on! root "pointermove"
            (fn [ev]
              (when-let [{:keys [x y]} @press]
@@ -883,45 +913,48 @@
     ;; a presentation that is not a link is made draggable as the pointer comes to it
     (dom/on! root "pointerover"
              (fn [ev]
-               (when (drops?)
-                 (when-let [{:keys [el prose?]} (presentation-at (.-target ev) root)]
+               (when (and (owned? (.-target ev) root) (drops?))
+                 (when-let [{:keys [el prose?]} (presentation-at (target-el (.-target ev)) root)]
                    (when-not (or prose? (.hasAttribute el "draggable")) (.setAttribute el "draggable" "true"))))))
     (dom/on! root "dragstart"
              (fn [ev]
-               (when-let [p (and (drops?) (some-> (presentation-at (.-target ev) root) (as-> p (when-not (:prose? p) p))))]
-                 (reset! dragging (carried p))
-                 (doto (.-dataTransfer ev)
-                   (.setData presentation-mime (js/JSON.stringify (clj->js (carried p))))
-                   (.setData "text/plain" (or (some-> (:el p) .-textContent str/trim) (:object p) ""))))))
+               (when (and (owned? (.-target ev) root) (drops?))
+                 (when-let [p (some-> (presentation-at (target-el (.-target ev)) root) (as-> p (when-not (:prose? p) p)))]
+                   (reset! dragging (carried p))
+                   (doto (.-dataTransfer ev)
+                     (.setData presentation-mime (js/JSON.stringify (clj->js (carried p))))
+                     (.setData "text/plain" (or (some-> (:el p) .-textContent str/trim) (:object p) "")))))))
     (dom/on! root "dragend" (fn [_] (reset! dragging nil) (drop-lit! @over false) (reset! over nil)))
     (dom/on! root "dragover"
              (fn [ev]
-               (let [p   (presentation-at (.-target ev) root)
-                     hit (when (and p @dragging (not (:accepting @rt))
-                                    (not= (:object p) (:object @dragging)))
-                           (first (interact/drops (env) @dragging p)))]
-                 (when-not (= (:el p) @over) (drop-lit! @over false) (reset! over nil))
-                 (when hit
-                   (.preventDefault ev)
-                   (set! (.. ev -dataTransfer -dropEffect) "copy")
-                   (reset! over (:el p))
-                   (drop-lit! (:el p) true)
-                   (pointer-doc! (str "drop: " (interact/label (:t hit))))))))
+               (when (owned? (.-target ev) root)
+                 (let [p   (presentation-at (target-el (.-target ev)) root)
+                       hit (when (and p @dragging (not (:accepting @rt))
+                                      (not= (:object p) (:object @dragging)))
+                             (first (interact/drops (env) @dragging p)))]
+                   (when-not (= (:el p) @over) (drop-lit! @over false) (reset! over nil))
+                   (when hit
+                     (.preventDefault ev)
+                     (set! (.. ev -dataTransfer -dropEffect) "copy")
+                     (reset! over (:el p))
+                     (drop-lit! (:el p) true)
+                     (pointer-doc! (str "drop: " (interact/label (:t hit)))))))))
     (dom/on! root "dragleave"
              (fn [ev] (when (= (.-target ev) @over) (drop-lit! @over false) (reset! over nil))))
     (dom/on! root "drop"
              (fn [ev]
-               (let [p       (presentation-at (.-target ev) root)
-                     dragged (or @dragging
-                                 (some-> (.. ev -dataTransfer (getData presentation-mime)) not-empty
-                                         js/JSON.parse (js->clj :keywordize-keys true)))
-                     hit     (when (and p dragged (not (:accepting @rt))) (first (interact/drops (env) dragged p)))]
-                 (drop-lit! @over false)
-                 (reset! over nil)
-                 (when-let [command (get-in hit [:t "command"])]
-                   (.preventDefault ev)
-                   (pointer-doc! "")
-                   (run-command! command {"object" dragged "target" p} (:el p))))))))
+               (when (owned? (.-target ev) root)
+                 (let [p       (presentation-at (target-el (.-target ev)) root)
+                       dragged (or @dragging
+                                   (some-> (.. ev -dataTransfer (getData presentation-mime)) not-empty
+                                           js/JSON.parse (js->clj :keywordize-keys true)))
+                       hit     (when (and p dragged (not (:accepting @rt))) (first (interact/drops (env) dragged p)))]
+                   (drop-lit! @over false)
+                   (reset! over nil)
+                   (when-let [command (get-in hit [:t "command"])]
+                     (.preventDefault ev)
+                     (pointer-doc! "")
+                     (run-command! command {"object" dragged "target" p} (:el p)))))))))
 
 (defn- after-long-press?
   "Is this the click a finger makes on lifting from a long press? It opened the
@@ -951,11 +984,12 @@
   "The one listener, on an element: everything a UI's events do is decided here
   — a gadget's command, a gesture on a presentation, a control's new value — for
   whatever is inside the element, a sheet included. (A UI's root has it; so has
-  a sheet shown where no UI is listening.)"
+  the shell, or a sheet shown where no UI is listening.)"
   [root]
   (when (and root (not (dom/data root "ui-listening")))
     (dom/data! root "ui-listening" "1")
     (let [lit     (atom nil)
+          resting (atom nil)
           unlight (fn []
                     (some-> @lit (dom/class! "ui-sensitive" false))
                     (reset! lit nil)
@@ -964,146 +998,189 @@
                                     "")))]
       (dom/on! root "mouseover"
                (fn [ev]
-                 (let [p (presentation-at (.-target ev) root)]
-                   (when-not (= (:el p) @lit)
-                     (unlight)
-                     ;; nothing applies here: it is not sensitive
-                     (when-let [doc (and p (interact/pointer-doc (env) p (some? (:accepting @rt))))]
-                       (reset! lit (:el p))
-                       ;; marked where a click acts on it: prose with only a menu is
-                       ;; read, not lit up as the pointer crosses it
-                       (when (or (:accepting @rt) (seq (interact/applicable (env) p "select")))
-                         (dom/class! (:el p) "ui-sensitive" true))
-                       (pointer-doc! doc))))))
+                 (when (owned? (.-target ev) root)
+                   (let [p (presentation-at (target-el (.-target ev)) root)]
+                     (when-not (= (:el p) @lit)
+                       (unlight)
+                       ;; nothing applies here: it is not sensitive
+                       (when-let [doc (and p (interact/pointer-doc (env) p (some? (:accepting @rt))))]
+                         (reset! lit (:el p))
+                         ;; marked where a click acts on it: prose with only a menu is
+                         ;; read, not lit up as the pointer crosses it
+                         (when (or (:accepting @rt) (seq (interact/applicable (env) p "select")))
+                           (dom/class! (:el p) "ui-sensitive" true))
+                         (pointer-doc! doc)))))))
       (dom/on! root "mouseleave" unlight)
       (dom/on! root "click"
                (fn [ev]
-                 (let [target (.-target ev)
-                       ;; a gadget: an element naming the command it issues (unmodified click only;
-                       ;; an inner link, button, or field inside a container gadget keeps its own click)
-                       gadget (when-not (or (.-altKey ev) (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev)
-                                            (not= 0 (.-button ev)) (:accepting @rt))
-                                (when-let [g (dom/closest target "[data-command]")]
-                                  (let [inner (dom/closest target "a[href], button, textarea, input, select")]
-                                    (when (or (nil? inner) (= inner g) (not (.contains g inner)))
-                                      g))))
-                       header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
-                   (cond
-                     ;; a gadget that sends what was typed beside it: its command,
-                     ;; with the text last (a plain value)
-                     (when-let [send (dom/closest target "[data-submit-command]")]
-                       (and (.contains root send)
-                            (do (.preventDefault ev)
-                                (when-not (:accepting @rt)
-                                  (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
-                                    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
-                                                        {"value" (str (when area (.-value area)))})
-                                                  {} send)))
-                                true)))
-                     nil
+                 (when (owned? (.-target ev) root)
+                   (let [target (target-el (.-target ev))
+                         ;; a gadget: an element naming the command it issues (unmodified click only;
+                         ;; an inner link, button, or field inside a container gadget keeps its own click)
+                         gadget (when-not (or (.-altKey ev) (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev)
+                                              (not= 0 (.-button ev)) (:accepting @rt))
+                                  (gadget-for target root "data-command"))
+                         header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
+                     (cond
+                       ;; a gadget that sends what was typed beside it: its command,
+                       ;; with the text last (a plain value)
+                       (when-let [send (dom/closest target "[data-submit-command]")]
+                         (and (.contains root send)
+                              (do (.preventDefault ev)
+                                  (when-not (:accepting @rt)
+                                    (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
+                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
+                                                          {"value" (str (when area (.-value area)))})
+                                                    {} send)))
+                                  true)))
+                       nil
 
-                     ;; a gadget that sends a form: its command, with what the fields of
-                     ;; the box it is in hold ({field value}, as JSON) last
-                     (when-let [send (dom/closest target "[data-form-command]")]
-                       (and (.contains root send)
-                            (do (.preventDefault ev)
-                                (when-not (:accepting @rt)
-                                  (let [fields (into {} (for [el ($$ (dom/closest send ".ui-form") "[data-field]")]
-                                                          [(dom/data el "field")
-                                                           (if (= "checkbox" (.-type el)) (.-checked el) (.-value el))]))]
-                                    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "form-command")))
-                                                        {"value" (js/JSON.stringify (clj->js fields))})
-                                                  {} send)))
-                                true)))
-                     nil
+                       ;; a gadget that sends a form: its command, with what the fields of
+                       ;; the box it is in hold ({field value}, as JSON) last
+                       (when-let [send (dom/closest target "[data-form-command]")]
+                         (and (.contains root send)
+                              (do (.preventDefault ev)
+                                  (when-not (:accepting @rt)
+                                    (let [fields (into {} (for [el ($$ (dom/closest send ".ui-form") "[data-field]")]
+                                                            [(dom/data el "field")
+                                                             (if (= "checkbox" (.-type el)) (.-checked el) (.-value el))]))]
+                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data send "form-command")))
+                                                          {"value" (js/JSON.stringify (clj->js fields))})
+                                                    {} send)))
+                                  true)))
+                       nil
 
-                     (and gadget (.contains root gadget))
-                     (do (.preventDefault ev)
-                         (when-not (:accepting @rt)
-                           (run-command! (js->clj (js/JSON.parse (dom/data gadget "command"))) {} gadget)))
+                       gadget
+                       (do (.preventDefault ev)
+                           (when-not (:accepting @rt)
+                             (run-command! (js->clj (js/JSON.parse (dom/data gadget "command"))) {} gadget)))
 
-                     ;; a table's column header is a gadget too (wiki.views draws it
-                     ;; for every table; here it issues the sort command)
-                     (and header (.contains root header))
-                     (when-not (:accepting @rt)
-                       (run-command! ["sort-view" (dom/data header "col")] {} header))
+                       ;; a table's column header is a gadget too (wiki.views draws it
+                       ;; for every table; here it issues the sort command)
+                       (and header (.contains root header))
+                       (when-not (:accepting @rt)
+                         (run-command! ["sort-view" (dom/data header "col")] {} header))
 
-                     :else
-                     (let [g   (gesture ev)
-                           p   (when g (presentation-at target root))
-                           ;; a click that selected text is the browser's
-                           pressed (first (reset-vals! down nil)) ; this click's press, once
-                           ;; (and is not a link's to follow: what follows links leaves it)
-                           p   (if (and p (selecting? ev (:el p) pressed)) (do (.preventDefault ev) nil) p)
-                           hit (when p (first (interact/applicable (env) p g)))]
-                       (cond
-                         hit (do (.preventDefault ev) (.stopPropagation ev) (fire! hit p))
-                         ;; a finger's tap on prose that a click does nothing to: its menu
-                         ;; (a finger held on it selects, so this is a finger's way to it)
-                         (and p (:prose? p) (not (:accepting @rt)) (finger? pressed)
-                              (menu! p (.-pageX ev) (.-pageY ev)))
-                         (do (.preventDefault ev) (.stopPropagation ev))
-                         ;; while accepting, a click that answers nothing does nothing
-                         (and p (:accepting @rt)) (.preventDefault ev)))))))
+                       :else
+                       (let [g   (gesture ev)
+                             p   (when g (presentation-at target root))
+                             ;; a click that selected text is the browser's
+                             pressed (first (reset-vals! down nil)) ; this click's press, once
+                             ;; (and is not a link's to follow: what follows links leaves it)
+                             p   (if (and p (selecting? ev (:el p) pressed)) (do (.preventDefault ev) nil) p)
+                             hit (when p (first (interact/applicable (env) p g)))]
+                         (cond
+                           hit (do (.preventDefault ev) (.stopPropagation ev) (fire! hit p))
+                           ;; a finger's tap on prose that a click does nothing to: its menu
+                           ;; (a finger held on it selects, so this is a finger's way to it)
+                           (and p (:prose? p) (not (:accepting @rt)) (finger? pressed)
+                                (menu! p (.-pageX ev) (.-pageY ev)))
+                           (do (.preventDefault ev) (.stopPropagation ev))
+                           ;; while accepting, a click that answers nothing does nothing
+                           (and p (:accepting @rt)) (.preventDefault ev))))))))
+      ;; a gadget whose double-click issues a command (editing a margin note in place)
+      (dom/on! root "dblclick"
+               (fn [ev]
+                 (when (and (owned? (.-target ev) root) (not (:accepting @rt)))
+                   (when-let [gadget (some-> (target-el (.-target ev)) (gadget-for root "data-double-command"))]
+                     (.preventDefault ev)
+                     (run-command! (js->clj (js/JSON.parse (dom/data gadget "double-command"))) {} gadget)))))
+      ;; a gadget typed into: once typing rests, its text is issued as its last argument
+      (dom/on! root "input"
+               (fn [ev]
+                 (when (owned? (.-target ev) root)
+                   (when-let [gadget (some-> (target-el (.-target ev)) (dom/closest "[data-typing-command]"))]
+                     (when (.contains root gadget)
+                       (js/clearTimeout @resting)
+                       (reset! resting
+                               (js/setTimeout
+                                #(run-command! (conj (js->clj (js/JSON.parse (dom/data gadget "typing-command")))
+                                                     {"value" (.-value gadget)})
+                                               {} gadget)
+                                130)))))))
       ;; a gadget whose value changes: its command, with the new value last
       (dom/on! root "change"
                (fn [ev]
-                 ;; a gadget that takes a file: the file is given to the store to keep
-                 ;; (POST <api>/import-file), and its command is issued with the name it
-                 ;; was kept under last
-                 (when-let [picker (dom/closest (.-target ev) "input[type=file][data-file-command]")]
-                   (when-let [file (aget (.-files picker) 0)]
-                     (-> (dom/fetch-json (str (dom/api "import-file?name=") (enc (.-name file)))
-                                         {:method "POST" :body file})
-                         (.then (fn [{:strs [file]}]
-                                  (run-command! (conj (js->clj (js/JSON.parse (dom/data picker "file-command")))
-                                                      {"value" (str file)})
-                                                {} picker)))
-                         (.catch (fn [e] (pointer-doc! (str "not kept: " (.-message e))))))))
-                 (when-let [control (dom/closest (.-target ev) "[data-value-command]")]
-                   (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
-                                       ;; text typed into a field is a plain value, tagged as one
-                                       ;; (a menu's options carry their own marks)
-                                       (let [v (.-value control)]
-                                         (if (or (dom/data control "value-plain")
-                                                 (#{"INPUT" "TEXTAREA"} (.-tagName control)))
-                                           {"value" v}
-                                           v)))
-                                 {} control))))
+                 (when (owned? (.-target ev) root)
+                   (let [target (target-el (.-target ev))]
+                     ;; a gadget that takes a file: the file is given to the store to keep
+                     ;; (POST <api>/import-file), and its command is issued with the name it
+                     ;; was kept under last
+                     (when-let [picker (dom/closest target "input[type=file][data-file-command]")]
+                       (when-let [file (aget (.-files picker) 0)]
+                         (-> (dom/fetch-json (str (dom/api "import-file?name=") (enc (.-name file)))
+                                             {:method "POST" :body file})
+                             (.then (fn [{:strs [file]}]
+                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data picker "file-command")))
+                                                          {"value" (str file)})
+                                                    {} picker)))
+                             (.catch (fn [e] (pointer-doc! (str "not kept: " (.-message e))))))))
+                     (when-let [mem (dom/closest target "select[data-remember]")]
+                       (when-not (dom/closest mem "dialog.ui-accepting-values")
+                         (try (.setItem js/localStorage (dom/data mem "remember") (.-value mem))
+                              (catch :default _ nil))))
+                     (when-let [control (dom/closest target "[data-value-command]")]
+                       (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
+                                           ;; text typed into a field is a plain value, tagged as one
+                                           ;; (a menu's options carry their own marks)
+                                           (let [v (.-value control)]
+                                             (if (or (dom/data control "value-plain")
+                                                     (#{"INPUT" "TEXTAREA"} (.-tagName control)))
+                                               {"value" v}
+                                               v)))
+                                     {} control))))))
       (dom/on! root "contextmenu"
                (fn [ev]
-                 (when-let [p (presentation-at (.-target ev) root)]
-                   ;; text the reader selected in it: the browser's own menu (copy what is
-                   ;; selected) — as it stood before the press, the word a right click
-                   ;; selects not counted; a finger held on prose selects (Android raises
-                   ;; this too)
-                   (when-not (or (if-let [pressed @down] (:selected? pressed) (dom/selection-in? (:el p)))
-                                 (and (:prose? p) (finger? @down)))
-                     ;; a long press may raise this too (Android): the menu is up already
-                     (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
-                       (.preventDefault ev)
-                       ;; the word the right click selected is not the reader's: let it go
-                       (when (and @down (not (:selected? @down)) (not (finger? @down)))
-                         (some-> (.getSelection js/window) .empty)))))))
-      ;; Enter in a field of a sheet that is asking accepts it
+                 (when (owned? (.-target ev) root)
+                   (when-let [p (presentation-at (target-el (.-target ev)) root)]
+                     ;; text the reader selected in it: the browser's own menu (copy what is
+                     ;; selected) — as it stood before the press, the word a right click
+                     ;; selects not counted; a finger held on prose selects (Android raises
+                     ;; this too)
+                     (when-not (or (if-let [pressed @down] (:selected? pressed) (dom/selection-in? (:el p)))
+                                   (and (:prose? p) (finger? @down)))
+                       ;; a long press may raise this too (Android): the menu is up already
+                       (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
+                         (.preventDefault ev)
+                         ;; the word the right click selected is not the reader's: let it go
+                         (when (and @down (not (:selected? @down)) (not (finger? @down)))
+                           (some-> (.getSelection js/window) .empty))))))))
+      ;; Enter in a field of a sheet that is asking accepts it; in an enter-command
+      ;; gadget (the search box), cancels any typing debounce and issues its command
       (dom/on! root "keydown"
                (fn [ev]
-                 (when (and (= "Enter" (.-key ev))
-                            (dom/matches? (.-target ev) "dialog.ui-accepting-values input[type=text]"))
-                   (.preventDefault ev)
-                   (run-command! ["sheet-accept"] {} (.-target ev)))))
+                 (when (and (owned? (.-target ev) root) (= "Enter" (.-key ev)))
+                   (let [target (target-el (.-target ev))]
+                     (cond
+                       (dom/matches? target "dialog.ui-accepting-values input[type=text]")
+                       (do (.preventDefault ev)
+                           (run-command! ["sheet-accept"] {} target))
+
+                       :else
+                       (when-let [gadget (some-> target (dom/closest "[data-enter-command]"))]
+                         (when (and (.contains root gadget) (seq (str/trim (.-value gadget))))
+                           (.preventDefault ev)
+                           (js/clearTimeout @resting)
+                           (.blur gadget)
+                           (run-command! (conj (js->clj (js/JSON.parse (dom/data gadget "enter-command")))
+                                               {"value" (.-value gadget)})
+                                         {} gadget))))))))
       (long-press! root presentation-at)
       (drag-and-drop! root presentation-at)
       (doseq [[_ f] @attached] (f root)))))
 
 (defn hear!
   "Put the one listener on an element that stays while what is in it changes (a
-  page's article, adopted again on every page): once, with beside it the line
-  saying what a click would do. (An entity described is in a sheet.)"
+  shell, or a UI's root): once, with beside it the line saying what a click
+  would do. (An entity described is in a sheet.)"
   [root]
-  (when (and root (:table @rt))
-    (when-not (some-> (.-nextElementSibling root) (dom/matches? "#ui-pointer-doc"))
-      (.insertAdjacentHTML root "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>"))
+  (when (and root (or (:table @rt) (seq (shell-table))))
+    (let [anchor (let [m (dom/mount)]
+                   (if (and m (not= m root) (.contains root m)) m root))]
+      (when-not (or ($ "#ui-pointer-doc")
+                    (some-> (.-nextElementSibling anchor) (dom/matches? "#ui-pointer-doc")))
+        (.insertAdjacentHTML anchor "afterend" "<div id=\"ui-pointer-doc\" class=\"ui-pointer-doc mono\" aria-live=\"off\"></div>")))
+    (sheet/recall! root)
     (listen! root)))
 
 (defn interact!

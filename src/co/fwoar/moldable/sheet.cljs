@@ -49,11 +49,11 @@
 
 (defn recall!
   "Begin each menu that remembers on what was last accepted in it, where that is
-  still one of its options."
+  still one of its non-disabled options."
   [sheet]
   (doseq [el (remembering sheet)]
     (when-let [v (try (.getItem js/localStorage (dom/data el "remember")) (catch :default _ nil))]
-      (when (some #(= v (.-value %)) (array-seq (.-options el)))
+      (when (some #(and (not (.-disabled %)) (= v (.-value %))) (array-seq (.-options el)))
         (set! (.-value el) v)))))
 
 (defn keep!
