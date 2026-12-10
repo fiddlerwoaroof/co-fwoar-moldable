@@ -1194,6 +1194,60 @@
            (:view :control :behaviour :island) (when (seq children)
                                                  [{:path path :message "takes no children"}])))))))
 
+;; A branch of an (or …) or (or-join …) made only of tests — [(nil? ?chosen)],
+;; [(= ?v ?chosen)] — is read differently by the engines: datascript filters by
+;; it, Datahike drops an or-join's test without an error (every row comes back)
+;; and fails on a plain or's. A wrong answer is worse than an error, so a
+;; document's query is held to what both read alike: every branch binds by a
+;; pattern or a rule.
+
+(def ^:private where-forms '#{or or-join and not not-join})
+
+(defn- source-var? [x] (and (symbol? x) (str/starts-with? (name x) "$")))
+
+(defn- binds-by-pattern?
+  "Whether a :where clause holds a pattern ([?e :attr ?v]) or a rule's call —
+  itself, or under and / or. A test, a function's call and a negation do not."
+  [clause]
+  (cond
+    (vector? clause) (not (seq? (first clause)))
+    (seq? clause)    (let [clause (cond-> clause (source-var? (first clause)) rest)
+                           [head & more] clause]
+                       (case head
+                         (and or)      (boolean (some binds-by-pattern? more))
+                         or-join       (boolean (some binds-by-pattern? (rest more)))
+                         (not not-join) false
+                         true))
+    :else false))
+
+(defn- test-only-branches
+  "The branches of every or / or-join among these clauses, however deep, that
+  bind nothing by a pattern -> [[head branch] ...]."
+  [clauses]
+  (mapcat (fn [clause]
+            (when (seq? clause)
+              (let [clause (cond-> clause (source-var? (first clause)) rest)
+                    [head & more] clause
+                    body (if ('#{or-join not-join} head) (rest more) more)]
+                (when (where-forms head)
+                  (concat (when ('#{or or-join} head)
+                            (for [b body :when (not (binds-by-pattern? b))] [head b]))
+                          (test-only-branches body))))))
+          clauses))
+
+(defn- where-of
+  "A query's :where clauses, the query a vector or a map."
+  [q]
+  (cond (map? q)    (:where q)
+        (vector? q) (->> q (drop-while #(not= :where %)) rest (take-while (complement keyword?)))))
+
+(defn- query-problems [path q]
+  (for [[head branch] (test-only-branches (where-of q))]
+    {:path path
+     :message (str "a branch of (" head " …) binds nothing by a pattern: " (g/print-form branch)
+                   " — the engines read a branch of tests differently. Write the tests as clauses and"
+                   " combine their results: [(nil? ?x) ?none] [(= ?v ?x) ?same] [(or ?none ?same)]")}))
+
 (defn- check-sources [path sources]
   (cond
     (nil? sources) nil
@@ -1220,6 +1274,8 @@
                      [{:path (conj path :query) :message "a source is a query or a component's data (:from), not both"}]))
                   (not (or (vector? (:query src)) (map? (:query src)) (state-ref? (:query src))))
                   [{:path (conj path :query) :message "must be a Datalog query, as data: [:find … :where …] — or [:state :slot], a query typed into that slot — or, for a component's data, {:from <node> :relation <relation>}"}])
+                (when (or (vector? (:query src)) (map? (:query src)))
+                  (query-problems (conj path :query) (:query src)))
                 (when (and (contains? src :inputs) (not (sequential? (:inputs src))))
                   [{:path (conj path :inputs) :message "must be a vector of values for the query's :in"}])))))))
 
@@ -1490,8 +1546,9 @@
   and :waiting [name ...] on a source one of whose inputs is still empty — it
   cannot run yet. An input written `[:optional input]` does not make its source
   wait: while it is empty the query is given nil for it, and says what that
-  means itself — (or-join [?v ?chosen] [(nil? ?chosen)] [(= ?v ?chosen)]) is
-  \"that venue, or any while none is chosen\"."
+  means itself — [(nil? ?chosen) ?none] [(= ?v ?chosen) ?same] [(or ?none ?same)]
+  is \"that venue, or any while none is chosen\". (Not an or-join of the two
+  tests: Datahike drops them without an error; `check` refuses one.)"
   [db sources state]
   (let [optional? (fn [i] (and (vector? i) (= 2 (count i)) (= :optional (first i))))
         bare  (fn [i] (if (optional? i) (second i) i))

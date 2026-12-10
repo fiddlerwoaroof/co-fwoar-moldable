@@ -1207,3 +1207,23 @@
         (is (pos? cached-ns))
         (is (<= cached-ns uncached-ns)
             (format "expected cached (%d ns) <= uncached (%d ns)" cached-ns uncached-ns))))))
+
+(deftest an-or-branch-of-tests-only-is-refused
+  ;; datascript filters by such a branch; Datahike drops an or-join's tests without an
+  ;; error and fails on a plain or's (ticket:65dab61e), so `check` refuses both
+  (let [doc      (fn [where]
+                   {:ui/title "Shows"
+                    :ui/state {:venue nil}
+                    :ui/sources {:shows {:query (into '[:find ?s ?v :in $ ?chosen :where [?s :show/venue ?v]] where)
+                                         :inputs [[:optional [:state :venue]]]}}
+                    :ui/layout [:table {:source :shows}]})
+        problems (fn [where] (filter #(= [:ui/sources :shows :query] (:path %)) (ui/check (doc where) nil)))]
+    (is (= 2 (count (problems '[(or-join [?v ?chosen] [(nil? ?chosen)] [(= ?v ?chosen)])]))))
+    (is (= 2 (count (problems '[(or [(nil? ?chosen)] [(= ?v ?chosen)])]))))
+    (is (= 1 (count (problems '[(not-join [?v] (or [?v :venue/closed true] (not [?v :venue/open true])))])))
+        "found however deep; a negation binds nothing")
+    (is (empty? (problems '[[(nil? ?chosen) ?none] [(= ?v ?chosen) ?same] [(or ?none ?same)]]))
+        "the portable form: each test's result bound, the two combined")
+    (is (empty? (problems '[(or-join [?v ?chosen] (and [?v :venue/in ?chosen] [(some? ?chosen)]) [?chosen :venue/in ?v])]))
+        "a branch that binds by a pattern may test too")
+    (is (empty? (problems '[(or [?v :venue/open true] (open ?v))])) "a rule's call binds")))
