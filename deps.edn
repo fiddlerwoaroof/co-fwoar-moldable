@@ -6,6 +6,7 @@
 ;;   clojure -M:run DIR      serve DIR as an application: an empty one opens in the designer
 ;;   clojure -M:test -e "(require 'co.fwoar.moldable-test) (clojure.test/run-tests 'co.fwoar.moldable-test)"
 ;;   clojure -M:test -e "(require 'co.fwoar.moldable-app-test) (clojure.test/run-tests 'co.fwoar.moldable-app-test)"
+;;   clojure -M:test:datahike -e "(require 'co.fwoar.moldable-datahike-test) (clojure.test/run-tests 'co.fwoar.moldable-datahike-test)"
 {:paths ["src" "resources"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
         datascript/datascript {:mvn/version "1.8.1"}
@@ -20,6 +21,9 @@
         ;; what co.fwoar.moldable.run serves a project with
         http-kit/http-kit {:mvn/version "2.8.0"}}
  :aliases {:test {:extra-paths ["test"]}
+           ;; Datahike, which the library does not depend on: for the namespaces that are
+           ;; loaded only where it is (co.fwoar.moldable.db.datahike-limits) and their test
+           :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}}}
            ;; compiling the ClojureScript: ./build.sh (the page's script), and an application's
            ;; browser plugins (co.fwoar.moldable.build)
            :cljs {:extra-deps {thheller/shadow-cljs {:mvn/version "3.5.14"}}}
