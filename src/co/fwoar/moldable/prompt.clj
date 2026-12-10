@@ -17,7 +17,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [datascript.core :as d]
+            [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.ui :as ui]))
 
 (def default-config

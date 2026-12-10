@@ -14,7 +14,7 @@
   (:require #?(:clj [clojure.data.json :as json])
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as g]
-            [datascript.core :as d])
+            [co.fwoar.moldable.db :as d])
   #?(:clj (:import (java.net URLEncoder)
                    (java.nio.charset StandardCharsets))))
 

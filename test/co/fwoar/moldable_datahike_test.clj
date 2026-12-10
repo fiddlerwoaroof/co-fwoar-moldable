@@ -29,6 +29,8 @@
       (is (= "abc" (dh/q '[:find ?s . :where [?e :thing/name ?s] [(clojure.string/includes? ?s "b")]] db)))
       (is (= :abc (dh/q '[:find ?k . :where [?e :thing/name ?s] [(keyword ?s) ?k]] db)))
       (is (= true (dh/q '[:find ?x . :in $ ?c :where [(empty? ?c) ?x]] db [])))
+      (is (= [5 3] (dh/q '[:find [?hi ?lo] :where [?e :thing/n ?n] [(max ?n 5) ?hi] [(min ?n 5) ?lo]] db)))
+      (is (= 3 (dh/q '[:find (max ?n) . :where [?e :thing/n ?n]] db)) "and the aggregate of the same name")
       (is (= 3 (dh/q '[:find (sum ?n) . :where [?e :thing/n ?n]] db)))
       (is (= "none" (dh/q '[:find ?v . :where [?e :thing/n] [(get-else $ ?e :thing/absent "none") ?v]] db))))
     (testing "a var by name, clojure.core unnamed, a Java method, a nested query"

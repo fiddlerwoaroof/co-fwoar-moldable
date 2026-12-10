@@ -6,7 +6,7 @@
   native port's core, running in a JavaScript engine (libs/moldable-native) — and
   both draw the same thing."
   (:require #?(:cljs [clojure.string :as str])
-            [datascript.core :as d])
+            [co.fwoar.moldable.db :as d])
   #?(:clj (:import (java.net URLEncoder))))
 
 (defn form-encode

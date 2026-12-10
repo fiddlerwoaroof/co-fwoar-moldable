@@ -23,7 +23,10 @@
  :aliases {:test {:extra-paths ["test"]}
            ;; Datahike, which the library does not depend on: for the namespaces that are
            ;; loaded only where it is (co.fwoar.moldable.db.datahike-limits) and their test
-           :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}}}
+           ;; (each engine brings a sorted set of the same class names: Datahike's serves both, and
+           ;; datascript's is left out, or the order of the classpath would decide)
+           :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}
+                                   datascript/datascript {:mvn/version "1.8.1" :exclusions [persistent-sorted-set/persistent-sorted-set]}}}
            ;; compiling the ClojureScript: ./build.sh (the page's script), and an application's
            ;; browser plugins (co.fwoar.moldable.build)
            :cljs {:extra-deps {thheller/shadow-cljs {:mvn/version "3.5.14"}}}

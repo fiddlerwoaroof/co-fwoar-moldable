@@ -16,7 +16,7 @@
             [co.fwoar.moldable.graph :as mg]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.routes :as routes]
-            [datascript.core :as d]
+            [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.ui :as ui])
   (:import (java.io File)))
 

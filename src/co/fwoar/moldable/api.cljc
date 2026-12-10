@@ -10,7 +10,7 @@
   vectors."
   (:require [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.views :as views]
-            [datascript.core :as d]))
+            [co.fwoar.moldable.db :as d]))
 
 (defn ->json
   "Clojure data -> JSON-ready data, spelled as wiki.graph.interop/->js spells it."

@@ -14,7 +14,7 @@
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
-            [datascript.core :as d]))
+            [co.fwoar.moldable.db :as d]))
 
 (def db
   (d/db-with (d/empty-db {:person/id {:db/unique :db.unique/identity}

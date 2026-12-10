@@ -22,7 +22,8 @@
 ;; clojure.core or by name (get, keyword, re-pattern, clojure.string/includes? …);
 ;; those are put into the table from their vars, so a listed name means the same on
 ;; either engine. Its own entry is kept where it has one (its comparisons order
-;; values of different types), except empty?, which it binds to `empty`.
+;; values of different types), except three that are not what they are named for:
+;; empty? is bound to `empty`, and max and min to the aggregates, which take a collection.
 ;;
 ;; As in co.fwoar.moldable.graph it fails closed: if an upgrade renames one of the
 ;; vars or links the calls directly, the probes below throw and this namespace
@@ -31,7 +32,7 @@
 (defn- function-of
   "The function a listed name stands for: Datahike's own, or the var's."
   [own sym]
-  (or (when-not (= sym 'empty?) (get own sym))
+  (or (when-not ('#{empty? max min} sym) (get own sym))
       (some-> (if (namespace sym) (resolve sym) (ns-resolve 'clojure.core sym)) deref)
       (throw (ex-info (str "no function for " sym " in a Datahike query (see co.fwoar.moldable.db.datahike-limits)") {}))))
 

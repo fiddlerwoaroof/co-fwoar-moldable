@@ -3,7 +3,7 @@
   directory is a project, and what the client asks of it is answered. (Its own
   test namespace, run by itself: the application sets the framework's host.)"
   (:require [clojure.data.json :as json]
-            [datascript.core :as d]
+            [co.fwoar.moldable.db :as d]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -390,12 +390,13 @@
 (deftest an-optional-input-does-not-make-its-source-wait
   ;; "the concerts of the composer chosen — at the venue chosen, if one is": the second
   ;; input is optional, so the table shows before a venue is clicked and narrows after
+  ;; (not an or-join of the two tests: Datahike drops them without an error, ticket:65dab61e)
   (let [root (temp-dir)
         h    (app/handler root {:auth? false})
         post (fn [uri body] (json/read-str (:body (h {:request-method :post :uri uri :body (json/write-str body)}))))
         doc  (str "{:ui/title \"T\" :ui/state {:composer nil :venue nil}"
                   " :ui/sources {:shows {:query [:find ?s ?v :in $ ?p ?chosen :where [?s :show/composer ?p] [?s :show/venue ?v]"
-                  "                                (or-join [?v ?chosen] [(nil? ?chosen)] [(= ?v ?chosen)])]"
+                  "                                [(nil? ?chosen) ?none] [(= ?v ?chosen) ?same] [(or ?none ?same)]]"
                   "                       :inputs [[:state :composer] [:optional [:state :venue]]]}}"
                   " :ui/layout [:stack [:table {:source :shows :title \"Shows\"}]]}")
         draw (fn [state] (get (post "/api/ui-draft" {"source" doc "commands" [] "state" state}) "html"))

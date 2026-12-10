@@ -40,7 +40,7 @@
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]
-            [datascript.core :as d])
+            [co.fwoar.moldable.db :as d])
   (:import (java.io File)
            (java.net URLDecoder)))
 

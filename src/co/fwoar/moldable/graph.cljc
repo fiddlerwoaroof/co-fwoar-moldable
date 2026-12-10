@@ -27,8 +27,9 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.walk :as walk]
-            [datascript.core :as d]
+            [co.fwoar.moldable.db :as d]
             #?(:clj [datascript.built-ins])
+            #?(:clj [datascript.core :as datascript])
             #?(:clj [datascript.query])))
 
 ;; ---------------------------------------------------------------- the host
@@ -133,7 +134,7 @@
                     (when-let [gone (seq (remove (set (keys @v)) allowed))]
                       (throw (ex-info (str "datascript no longer provides " (vec gone) " (see co.fwoar.moldable.graph)") {})))
                     (alter-var-root v select-keys allowed))
-         calls?   (fn [q] (try (some? (d/q q (d/empty-db))) (catch Exception _ false)))]
+         calls?   (fn [q] (try (some? (datascript/q q (datascript/empty-db))) (catch Exception _ false)))]
      (restrict #'datascript.built-ins/query-fns query-fns)
      (restrict #'datascript.built-ins/aggregates query-aggregates)
      (alter-var-root #'datascript.query/resolve-sym (constantly (fn [sym] (get *granted* sym))))

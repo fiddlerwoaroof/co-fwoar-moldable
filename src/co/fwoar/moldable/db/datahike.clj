@@ -1,0 +1,131 @@
+(ns co.fwoar.moldable.db.datahike
+  "Datahike behind co.fwoar.moldable.db. `connect` makes a connection to a store; with
+  `use-memory!` every database the process makes or loads from a snapshot is Datahike's, in
+  memory, which is how the tests are run on it.
+
+  Nothing requires this namespace, and the library does not depend on Datahike: who loads it
+  names io.replikativ/datahike (the alias :datahike). What a query may call is held down by
+  co.fwoar.moldable.db.datahike-limits, loaded with it.
+
+  The same transactions give the same entity and transaction ids as in datascript, so that an
+  export of either is the same snapshot. Datahike numbers as datascript does, but keeps the
+  schema as entities; these are therefore written with the first transaction rather than in one
+  of their own, under ids above the transactions', which the numbering of entities passes over.
+  They, and the time Datahike gives each transaction, are the engine's own and left out of
+  `datoms`."
+  (:require [co.fwoar.moldable.db :as db]
+            [co.fwoar.moldable.db.datahike-limits]
+            [datahike.api :as dh]
+            [datahike.db.utils :as dbu]))
+
+(def ^:private schema-id "The first of the schema's entity ids." 2000000000)
+
+(defn- own?
+  "Is this datom one Datahike keeps for itself?"
+  [dt]
+  (or (>= (:e dt) schema-id) (= :db/txInstant (:a dt))))
+
+(defn- schema-tx [schema]
+  (vec (map-indexed (fn [i [a spec]]
+                      (merge {:db/id (+ schema-id i) :db/ident a :db/cardinality :db.cardinality/one} spec))
+                    (sort-by key schema))))
+
+(defn- to-install
+  "The schema's transaction data, while `value` does not have it yet."
+  [value schema]
+  (if (or (empty? schema) (contains? (:schema value) (ffirst schema))) [] (schema-tx schema)))
+
+;; What a transaction changes. Datahike writes a single-valued attribute's value again when
+;; it is asserted again, under the new transaction, and reports no retraction of one that is
+;; replaced: the graph would say of a fact repeated that it was first asserted then. A
+;; transaction is therefore worked out first (`dh/with`, which writes nothing), and only the
+;; difference it makes is written, as datascript would have it.
+
+(defn- changes
+  "The operations that take `value` to what `datoms` (a transaction's, as Datahike worked
+  them out) leave it at: no value that is there already, and a replaced one retracted."
+  [value schema tx datoms]
+  (let [many? (fn [a] (= :db.cardinality/many (get-in schema [a :db/cardinality])))
+        ref?  (fn [a] (= :db.type/ref (get-in schema [a :db/valueType])))
+        ;; the transaction is written in another of the same number: it is named, not numbered
+        id    (fn [e] (if (= tx e) :db/current-tx e))
+        op    (fn [op e a v] [op (id e) a (if (ref? a) (id v) v)])]
+    (first
+     (reduce (fn [[ops held] dt]
+               (let [{:keys [e a v added]} dt
+                     now  (or (get held [e a]) (set (map :v (dh/datoms value :eavt e a))))
+                     gone (cond (not added) (filter #{v} now)
+                                (many? a)   nil
+                                :else       (remove #{v} now))
+                     new? (and added (not (contains? now v)))]
+                 [(cond-> (into ops (map #(op :db/retract e a %)) gone)
+                    new? (conj (op :db/add e a v)))
+                  (assoc held [e a] (cond-> (reduce disj now gone) new? (conj v)))]))
+             [[] {}]
+             datoms))))
+
+(defn- worked-out
+  "Transaction data -> what is to be written over `value` for it."
+  [value schema tx-data]
+  (let [own    (to-install value schema)
+        report (dh/with value (into own tx-data))]
+    (into own (changes (:db-before report) schema (:max-tx (:db-after report)) (remove own? (:tx-data report))))))
+
+;; `value` is what is read; `stored` what is written over. They differ only while the store
+;; is empty, when the schema is laid over the one and not yet in the other.
+(deftype Value [value stored schema]
+  clojure.lang.ILookup
+  (valAt [this k] (.valAt this k nil))
+  (valAt [_ k not-found] (if (= :schema k) schema (get stored k not-found)))
+  db/Database
+  (-q [_ query inputs] (apply dh/q query (map #(if (instance? Value %) (.-value ^Value %) %) inputs)))
+  (-pull [_ pattern eid] (dh/pull value pattern eid))
+  (-entity [_ eid] (dh/entity value eid))
+  (-entid [_ eid] (dbu/entid value eid))
+  (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema tx-data))] (Value. after after schema)))
+  (-datoms [_ index components] (remove own? (apply dh/datoms value index components))))
+
+(defn- value-of [stored schema]
+  (let [own (to-install stored schema)]
+    (Value. (if (seq own) (dh/db-with stored own) stored) stored schema)))
+
+(deftype Conn [conn schema]
+  clojure.lang.IDeref
+  (deref [_] (value-of @conn schema))
+  db/Connection
+  (-transact! [_ tx-data]
+    ;; (one writer at a time through this connection: what is written was worked out from
+    ;; the value before it)
+    (locking conn
+      (update (dh/transact conn (worked-out @conn schema tx-data)) :tx-data #(remove own? %)))))
+
+(defn connect
+  "A connection to a new, empty store of this configuration (datahike.api's)."
+  [config schema]
+  (let [config (merge {:schema-flexibility :read} config)]
+    (dh/create-database config)
+    (Conn. (dh/connect config) schema)))
+
+(defn connect-memory
+  "A connection to a new store in memory, without history."
+  [schema]
+  (connect {:store {:backend :memory :id (random-uuid)} :keep-history? false} schema))
+
+(defn from-snapshot
+  "A datascript database -> the same in a new store in memory: its transactions again, in
+  their order and under their numbers."
+  [snapshot]
+  (let [schema (:schema snapshot)
+        ref?   (fn [a] (= :db.type/ref (get-in schema [a :db/valueType])))
+        by-tx  (group-by :tx (db/datoms snapshot :eavt))
+        conn   (connect-memory schema)]
+    (doseq [tx (range (inc (:max-tx @conn)) (inc (:max-tx snapshot)))
+            :let [id #(if (= tx %) :db/current-tx %)]]
+      (db/transact! conn (mapv (fn [{:keys [e a v]}] [:db/add (id e) a (if (ref? a) (id v) v)]) (by-tx tx))))
+    @conn))
+
+(defn use-memory!
+  "From here on every database made or loaded in this process is Datahike's, in memory."
+  []
+  (alter-var-root #'db/*connect* (constantly connect-memory))
+  (alter-var-root #'db/*open* (constantly from-snapshot)))
