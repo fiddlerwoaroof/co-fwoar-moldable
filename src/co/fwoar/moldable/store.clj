@@ -199,7 +199,7 @@
        "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                          {"path" (mapv pr-str path) "message" message}))
        "state"    (ui/plain (or state {}))
-       "table"    (ui/table (if bad? {} doc) (:db snapshot))
+       "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
        "source"   text})))
 
 (defn page-records
@@ -232,7 +232,7 @@
         "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                           {"path" (mapv pr-str path) "message" message}))
         "state"    (ui/plain (or state {}))
-        "table"    (ui/table (if bad? {} doc) (:db snapshot))}))))
+        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)}))))
 
 (defn panes
   "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
@@ -321,7 +321,7 @@
               (try (ui/parse source) (catch Exception _ nil)))]
     (when (map? doc)
       (binding [mg/*granted* (merge mg/*granted* grant)]
-        (ui/applicable snapshot doc refs)))))
+        (ui/applicable snapshot doc refs (:components (library)))))))
 
 (defn listing
   "Every UI document -> [{\"name\" \"title\" \"doc\" \"exemplifies\" [tag ...]} ...]:
@@ -366,7 +366,7 @@
       (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
 
 (def ^:private composite-key-order
-  [:doc :presents :when :title :order :props :example :sources :layout])
+  [:doc :presents :when :title :order :props :example :sources :commands :translators :layout])
 
 (defn print-composite
   "A composite component as EDN text, its keys in the conventional order."
@@ -402,7 +402,7 @@
              "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                                {"path" (mapv pr-str path) "message" message}))
              "state"    (ui/plain (or state {}))
-             "table"    (ui/table doc (:db snapshot))
+             "table"    (ui/table doc (:db snapshot) components)
              "outline"  (ui/outline doc components)
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)

@@ -197,6 +197,59 @@ try {
       click(sheet.querySelector(".ui-sheet-ok")); await until(() => !document.querySelector(".ud") && document.querySelector(".ui-root"));
       return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-over")]`),
     [[true, "/ui/browse"], "/ui/browse", true, true]);
+
+  // A view with commands and translators of its own, saved as the designer saves one
+  // (a view's document: its table is the document's there), and a document that draws it.
+  const hail = `{:ui/title "Hail"
+ :ui/view {:presents :person :props {:object {:type :object :required true}}}
+ :ui/state {:object "person:1"}
+ :ui/sources {:people {:query [:find ?p :where [?p :person/born _]]}}
+ :ui/commands {:hail {:doc "Hail them" :args [[:who :person]] :do [[:set :hailed :who]]}}
+ :ui/translators [{:from :person :gesture :select :command [:hail :object]}]
+ :ui/layout [:stack [:list {:source :people}] [:button {:command [:hail [:state :object]] :label "Hail"}]]}`;
+  const hailing = `{:ui/title "Hailing"
+ :ui/state {:picked nil :hailed nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}}
+ :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+ :ui/layout [:stack [:table {:source :people}] [:person-hail {:object "person:1"}]
+             [:value {:slot :picked :label "picked"}] [:value {:slot :hailed :label "hailed"}]]}`;
+  check("a view is saved with commands and translators of its own, and a document that draws it has no problems",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      const a = await save("view:person-hail", ${JSON.stringify(hail)});
+      const b = await save("hailing", ${JSON.stringify(hailing)});
+      const ui = await (await fetch("/api/ui/hailing")).json();
+      return [a, b, ui.problems.length, Object.keys(ui.table.commands).filter((c) => c.includes("hail")),
+              ui.table.translators.filter((t) => t.view).map((t) => [t.view, t.command])]`),
+    [0, 0, 0, ["person-hail.hail"], [["person-hail", ["person-hail.hail", "object"]]]]);
+  await goto("/ui/hailing");
+  check("what is done inside a view is the view's: a click on a person there runs its own command, outside it the document's; its menu and its button are its own",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const view = () => document.querySelector('.ui-root [data-scope="person-hail"]');
+      const inside = () => view().querySelector('a[data-pobj="person:2"]');
+      const outside = () => document.querySelector('.ui-root .ui-view[data-source="people"] a[data-pobj="person:2"]');
+      await until(() => view() && inside() && outside());
+      const scoped = [!!view().querySelector('a[data-pobj="person:2"]'), !outside().closest("[data-scope]")];
+      click(outside());
+      await until(() => slot("picked"));
+      const first = [slot("picked"), slot("hailed")];
+      click(inside());
+      await until(() => slot("hailed"));
+      const second = [slot("picked"), slot("hailed")];
+      const menu = async (el) => {
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 40 }));
+        const m = await until(() => document.querySelector(".ui-menu"));
+        const items = m ? [...m.querySelectorAll("button")].map((b) => b.textContent) : [];
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await until(() => !document.querySelector(".ui-menu"));
+        return items;
+      };
+      const inMenu = await menu(inside()), outMenu = await menu(outside());
+      click(view().querySelector("button.ui-button"));
+      await until(() => slot("hailed") === "person:1");
+      return [scoped, first, second, inMenu.some((t) => t.startsWith("Hail them")), outMenu.some((t) => t.startsWith("Hail them")),
+              outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
+    [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

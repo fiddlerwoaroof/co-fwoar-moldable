@@ -481,6 +481,13 @@
                    (json/write-str [{":type/name" "item"}
                                     {":object/id" "item:1" ":object/title" "Bottle" ":object/type" "item" ":item/secret" 420}
                                     {":object/id" "item:2" ":object/title" "Crate" ":object/type" "item"}]))
+        ;; a view with a table of its own: it is in the graph with the rest of the UI
+        _    (.mkdirs (io/file root "ui" "components"))
+        _    (spit (io/file root "ui" "components" "item-hail.edn")
+                   (pr-str '{:presents :item :title "Hail" :props {:object {:type :object :required true}}
+                             :commands {:hail {:doc "Hail it" :args [[:what :item]] :do [[:describe :what]]}}
+                             :translators [{:from :item :gesture :select :command [:hail :object]}]
+                             :layout [:value {:object [:prop :object]}]}))
         h    (app/handler root {:auth? false})
         get* (fn [uri & [qs]] (h {:request-method :get :uri uri :query-string qs}))
         post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
@@ -512,6 +519,13 @@
         (is (some? txid))
         (is (some #{"arg"} (map first (q "[:find ?a :where [?c :moldable/ident \"command:open\"] [?c :moldable/arg _] [(ground \"arg\") ?a]]"))))
         (is (some #{"table"} (map first (q "[:find ?n :where [?c :moldable/ident \"component:table\"] [?c :moldable/prop _] [?c :moldable/name ?n]]"))))
+        (testing "a view's own commands and translators are in the graph: the command under the view's name"
+          (is (= [["item select -> [\"item-hail.hail\" \"object\"]"]]
+                 (q "[:find ?t :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/translator ?t]]")))
+          (is (= [["Hail it" "what:item" "describe" "item select -> [\"item-hail.hail\" \"object\"]"]]
+                 (q "[:find ?doc ?arg ?fx ?t :where [?c :moldable/ident \"command:item-hail.hail\"] [?c :moldable/doc ?doc] [?c :moldable/arg ?arg] [?c :moldable/effect ?fx] [?c :moldable/translator ?t]]")))
+          (is (= "Hail it" (get-in (body (get* "/api/ui/describe")) ["table" "commands" "item-hail.hail" "doc"]))
+              "and in the table of a document the server draws"))
         (is (some #{"type"} (map first (q "[:find ?s :where [?d :moldable/ident \"document:browse\"] [?d :moldable/slot ?s]]"))))
         (doseq [[target needle] [["document:browse" "Slots"]
                                  ["view:object-facts" "entity"]

@@ -8,8 +8,10 @@
   Shared by the server (co.fwoar.moldable.ui walks the lattice with `chain`) and the browser
   (the client runs the test on every hover and click), and tested on the
   JVM. The command table is the JSON-shaped one co.fwoar.moldable.ui/table makes: string
-  keys throughout. A presentation is {:type :object [:value? :eid :el :view]};
-  one of a plain value (`:value?`: an ingredient's name, a year) belongs to the
+  keys throughout. A presentation is {:type :object [:value? :eid :el :view
+  :views]}; `:views` names the views with a table of their own (composites that
+  say `:commands` or `:translators`) it is drawn inside, the innermost first.
+  One of a plain value (`:value?`: an ingredient's name, a year) belongs to the
   lattice under the table's \"value-root\", not under \"root\" (entity), so what
   applies to any entity does not apply to it."
   (:require [clojure.string :as str]))
@@ -83,8 +85,13 @@
 (defn applicable
   "The translators that apply to presentation `p` for a gesture (nil: any) ->
   [{:t translator :result presentation-or-nil} ...], best first: higher
-  priority, then the document's own before the global table's, then the more
-  specific `from` type, then the table's order.
+  priority, then a view's own (the innermost view's first) before the
+  document's, the document's before the global table's, then the more specific
+  `from` type, then the table's order.
+
+  A translator that names a \"view\" is that view's own: it applies only to a
+  presentation drawn inside the view (`:views` of the presentation names it),
+  and there it outranks the document's.
 
   `env` is {:table :context :tested}. The context is \"command\" at the top
   level, where a translator to a command applies; while an argument is being
@@ -93,32 +100,41 @@
   supplies what its query found. A tested translator (a :when or :value query,
   answered by the server per object in :tested) applies only where its answer
   is there; `:result` is the presentation a value translator yields."
-  [{:keys [table context tested]} {:keys [type value? also] :as p} gesture]
+  [{:keys [table context tested]} {:keys [type value? also views] :as p} gesture]
   (let [anc      (ancestors-of table type value? also)
         depth-of (fn [t] (first (keep-indexed (fn [i a] (when (= a t) i)) anc)))
+        ;; how far out the translator's view is from the presentation (0: the
+        ;; innermost); one of no view comes after every view's; nil: a view the
+        ;; presentation is not in
+        scope-of (fn [t] (if-let [v (get t "view")]
+                           (first (keep-indexed (fn [i x] (when (= x v) i)) views))
+                           (count views)))
         command? (= context "command")
         self     (when (and (not command?) (some #{context} anc) (contains? #{nil "select"} gesture))
                    [{:t {"id" -1 "from" type "to" context "gesture" "select" "priority" 1000000 "doc" "Choose this"}
                      :depth 0
+                     :scope 0
                      :result p}])
         others   (for [t (get table "translators")
                        :let [depth   (depth-of (get t "from"))
+                             scope   (scope-of t)
                              answers (if command?
                                        (= "command" (get t "to"))
                                        (and (get t "value")
                                             (some #{context} (ancestors-of table (get t "to")))))
                              found   (when (get t "tested") (get-in tested [(str (get t "id")) (object-key p)]))]
-                       :when (and depth answers
+                       :when (and depth scope answers
                                   (or (nil? gesture) (= gesture (get t "gesture")))
                                   (or (not (get t "tested")) found))]
                    {:t t
                     :depth depth
+                    :scope scope
                     :result (when (and (get t "value") (map? found))
                               (cond-> {:type (get found "type") :object (get found "object") :eid (get found "eid")}
                                 (seq (get found "also")) (assoc :also (get found "also"))))})]
     (->> (concat self others)
-         (sort-by (fn [{:keys [t depth]}] [(- (get t "priority" 0)) (if (get t "global") 1 0) depth]))
-         (mapv #(dissoc % :depth)))))
+         (sort-by (fn [{:keys [t depth scope]}] [(- (get t "priority" 0)) scope (if (get t "global") 1 0) depth]))
+         (mapv #(dissoc % :depth :scope)))))
 
 (defn drops
   "What dropping presentation `dragged` on presentation `target` would run: the
@@ -214,14 +230,17 @@
 (defn presentation
   "A presentation map as the interaction model sees it: browser presentations
   (with keyword `:object`) are returned unchanged (preserving `:el`), while
-  JSON-shaped maps are keywordized into `{:type :object :value? :eid :also :json}`."
+  JSON-shaped maps are keywordized into `{:type :object :value? :eid :also :views
+  :json}` (\"views\": the views with a table of their own it is drawn inside, as a
+  pane tree says them)."
   [p]
   (if (and (map? p) (contains? p :object))
     p
     (cond-> {:type (get p "type") :object (get p "object") :json p}
       (get p "value")      (assoc :value? true)
       (get p "eid")        (assoc :eid (get p "eid"))
-      (seq (get p "also")) (assoc :also (vec (get p "also"))))))
+      (seq (get p "also")) (assoc :also (vec (get p "also")))
+      (seq (get p "views")) (assoc :views (vec (get p "views"))))))
 
 (defn plain-value
   "Unwrap a tagged value (`{\"value\" text}`) or marked string (`\"=text\"`) to its

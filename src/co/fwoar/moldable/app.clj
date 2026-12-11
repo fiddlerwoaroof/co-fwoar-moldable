@@ -456,8 +456,9 @@
     (if (and own (empty? (get own "problems")))
       {"html" (get-in own ["regions" "shell"] "") "table" (get own "table")}
       (let [doc (ui/parse (resource-text "app/shell.edn"))
-            {:keys [regions]} (ui/render snapshot doc {:library (:components (store/library))})]
-        {"html" (get regions "shell" "") "table" (ui/table doc (:db snapshot))}))))
+            library (:components (store/library))
+            {:keys [regions]} (ui/render snapshot doc {:library library})]
+        {"html" (get regions "shell" "") "table" (ui/table doc (:db snapshot) library)}))))
 
 (defn page
   "The one page of the application: its frame, the command table the routes run

@@ -99,13 +99,27 @@
 
 ;; ------------------------------------------------------------------ presenting
 
+(defn- views-of
+  "The views with a table of their own an element is drawn inside, the innermost
+  first: what the elements around it say (`data-scope`, on the first element of
+  what such a view drew; a view that is all of another's drawing shares its
+  element, the inner named first)."
+  [el]
+  (loop [at (dom/closest el "[data-scope]") out []]
+    (if at
+      (recur (some-> (.-parentElement at) (dom/closest "[data-scope]"))
+             (into out (remove str/blank?) (str/split (dom/data at "scope") #" ")))
+      out)))
+
 (defn presentation-at
   "The innermost presentation at an event target -> {:el :type :object :eid
-  :view}, or nil."
+  :view :views}, or nil. `:views`: the views it is drawn inside whose own
+  translators may apply to it (co.fwoar.moldable.interact/applicable)."
   [target root]
   (let [el (dom/closest target "[data-pt]")]
     (when (and el (.contains root el))
       {:el     el
+       :views  (not-empty (views-of el))
        :type   (dom/data el "pt")
        :also   (some-> (dom/data el "pisa") (str/split #" ")) ; its computed types
        :object (dom/data el "pobj")
@@ -940,7 +954,7 @@
 (defn- carried
   "A presentation as a drag carries it: what the interaction model reads of it."
   [p]
-  (select-keys p [:type :object :value? :eid :also]))
+  (select-keys p [:type :object :value? :eid :also :views]))
 
 (defn- drop-lit! [el on?] (some-> el (dom/class! "ui-drop-target" on?)))
 
