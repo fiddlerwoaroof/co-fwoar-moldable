@@ -1703,10 +1703,12 @@
 (defn- slot-handle
   "The capability to read one slot of the state: its name, its value, and the
   value drawn as a presentation when it is an object."
-  [snapshot state slot]
+  [snapshot state slot type]
   (let [v (get state slot)]
     {:name    slot
      :value   v
+     ;; the presentation type the document says the slot holds (:ui/slots), if it says
+     :type    type
      ;; an object drawn as a presentation; a plain value has no page to link to
      :present (fn [] (when (and (string? v) (not (value? v))) (views/present snapshot v)))
      ;; the same object as data, for a port that draws it itself
@@ -1770,7 +1772,7 @@
           (for [[k v] props]
             [k (case (:type (spec k))
                  :source (source-handle env v (get (:sources env) v))
-                 :slot   (slot-handle (:snapshot env) (:state env) v)
+                 :slot   (slot-handle (:snapshot env) (:state env) v (get (slot-types (:doc env)) v))
                  ;; an object: a ref, or the one a slot holds
                  :object (if (and (vector? v) (= :state (first v)))
                            (let [held (get (:state env) (second v))]
@@ -2439,35 +2441,58 @@
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
   (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
 
+(defn- applies?
+  "Whether a view that says :when it applies does, to `x` (an entity's id, or a
+  plain value): its query with `x` bound, true if it finds anything."
+  [db d x]
+  (or (nil? (:when d))
+      (try (let [r (g/run-query db (pr-str (:when d)) x)]
+             (some? (if (coll? r) (first (flatten (seq r))) r)))
+           (catch #?(:clj Exception :cljs :default) _ false))))
+
 (capability! :inspect
-  "(fn [ref]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...]} — the views that present its type, each drawable, and no way to draw anything else."
+  "(fn [ref]) or (fn [ref type]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...] :problem (nil, or what is wrong as data: {\"kind\" \"missing\" \"ref\" \"message\"})} — the views that present its type, each drawable, and no way to draw anything else. A plain value (a marked string, \"=egg\") is inspected as a presentation of `type` — the value root where none is given — through the views that present that type: :value? is true of it."
   (fn [{:keys [snapshot doc library design?] :as env}]
-    (fn [ref]
-      (let [db   (:db snapshot)
-            eid  (g/entid db ref)
-            type (when eid (keyword (views/presentation-type db (g/describe db eid))))]
-        {:type    type
-         :present (when eid (views/present snapshot eid))
-         :presentation (when eid (views/presentation snapshot eid))
-         ;; a name no component has yet, for a new view of this type
-         ;; (not while designing: the canvas is not where one leaves to design another)
-         :designable? (not design?)
-         :new-view (when (and type (not design?))
-                     (first (remove #(or (contains? library %) (@registry %))
-                                    (cons (keyword (str (name type) "-view"))
-                                          (map #(keyword (str (name type) "-view-" %)) (iterate inc 2))))))
-         :views   (vec (for [[tag d] (when type
-                                       (views-for doc library db
-                                                  (cons type (map keyword (g/extra-types db (g/type-lattice db) eid)))))
-                             ;; a view may say when it applies, as a translator does: a
-                             ;; query with the object bound, true if it finds anything
-                             :when (or (nil? (:when d))
-                                       (try (let [r (g/run-query db (pr-str (:when d)) eid)]
-                                              (some? (if (coll? r) (first (flatten (seq r))) r)))
-                                            (catch #?(:clj Exception :cljs :default) _ false)))]
-                         {:tag tag :title (or (:title d) (name tag)) :doc (:doc d)
-                          :draw (fn [] (draw-instance env [tag {:object ref}]))
-                          :pane (fn [] (pane-instance env [tag {:object ref}]))}))}))))
+    (let [db       (:db snapshot)
+          new-view (fn [type]
+                     ;; a name no component has yet, for a new view of this type
+                     ;; (not while designing: the canvas is not where one leaves to design another)
+                     (when (and type (not design?))
+                       (first (remove #(or (contains? library %) (@registry %))
+                                      (cons (keyword (str (name type) "-view"))
+                                            (map #(keyword (str (name type) "-view-" %)) (iterate inc 2)))))))
+          views    (fn [ref types x]
+                     (vec (for [[tag d] (views-for doc library db types)
+                                :when (applies? db d x)]
+                            {:tag tag :title (or (:title d) (name tag)) :doc (:doc d)
+                             :draw (fn [] (draw-instance env [tag {:object ref}]))
+                             :pane (fn [] (pane-instance env [tag {:object ref}]))})))]
+      (fn inspect
+        ([ref] (inspect ref nil))
+        ([ref as]
+         (if (value? ref)
+           (let [type (if (keyword? as) as value-root)
+                 v    (slot-value ref)
+                 text (subs ref (count value-mark))]
+             {:type    type
+              :value?  true
+              :present (views/value-presentation type text (esc text))
+              :presentation {"object" text "type" (name type) "value" true "text" v}
+              :designable? (not design?)
+              :new-view (new-view type)
+              :views   (views ref [type] v)})
+           (let [eid  (g/entid db ref)
+                 type (when eid (keyword (views/presentation-type db (g/describe db eid))))]
+             (cond-> {:type    type
+                      :present (when eid (views/present snapshot eid))
+                      :presentation (when eid (views/presentation snapshot eid))
+                      :designable? (not design?)
+                      :new-view (new-view type)
+                      :views   (if type
+                                 (views ref (cons type (map keyword (g/extra-types db (g/type-lattice db) eid))) eid)
+                                 [])}
+               (nil? eid) (assoc :problem {"kind" "missing" "ref" (str ref)
+                                           "message" (str "nothing called " ref)})))))))))
 
 ;; ------------------------------------------------------------------ Markdown
 ;;
@@ -2769,14 +2794,27 @@
 ;; handed the ability to run the text it is given (:query), under the limits any
 ;; query has, and draws what comes back.
 
+(defn query-inputs
+  "The inputs a query was given, as the address carries them — text that reads as
+  a vector (\"[42 \\\"egg\\\"]\": an entity by its id, a value as itself) -> the
+  vector; [] for none, or for text that is not one."
+  [text]
+  (let [text (when (some? text) (str (if (value? text) (subs text (count value-mark)) text)))
+        v    (when-not (str/blank? text)
+               (try (edn/read-string {:readers {}} text)
+                    (catch #?(:clj Exception :cljs :default) _ nil)))]
+    (if (vector? v) v [])))
+
 (capability! :query
-  "(fn [text view]) -> a query a person wrote, run over the graph and drawn in a view (\"table\" \"graph\" \"timeline\" \"tree\"): {:html :status :rows}."
+  "(fn [text view]) or (fn [text view inputs]) -> a query a person wrote, run over the graph (given `inputs`, a vector, where it takes any) and drawn in a view (\"table\" \"graph\" \"timeline\" \"tree\"): {:html :status :rows}."
   (fn [env]
-    (fn [text view]
+    (fn query
+      ([text view] (query text view []))
+      ([text view inputs]
       ;; a query that cannot be read or run is said so, where its answer would be
-      (try (views/render (:snapshot env) (str text) [] (or view "table") {})
+      (try (views/render (:snapshot env) (str text) (vec inputs) (or view "table") {})
            (catch #?(:clj Exception :cljs :default) e
-             {:html (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>")})))))
+             {:html (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>")}))))))
 
 (declare tree-nodes) ; a tree's nodes (below)
 
@@ -2945,42 +2983,57 @@
 (capability! :query-data
   "(fn [text view]) -> a query a person wrote, run over the graph, as a port draws it in a view (\"table\" \"graph\" \"timeline\" \"tree\"): a view's pane ({\"tag\"} and what that view carries: a table's \"columns\" and \"rows\", a tree's \"nodes\", a graph's or a timeline's layout), or {\"error\"}."
   (fn [env]
-    (fn [text view]
-      (let [view (if (#{"graph" "timeline" "tree"} view) view "table")]
-        (try (let [snap (:snapshot env) text (str text)]
-               (assoc (case view
-                        ("graph" "timeline") (views/view-data snap text [] view {})
-                        "tree"  {"nodes" (tree-nodes (:rows (views/data-cells snap text [] nil)))}
-                        (let [{:keys [columns rows]} (views/data-cells snap text [] nil)]
-                          {"columns" columns "rows" rows}))
-                      "tag" view))
-             (catch #?(:clj Exception :cljs :default) e
-               {"tag" view "error" (str "query error: " (or (ex-message e) (str e)))}))))))
+    (fn query-data
+      ([text view] (query-data text view []))
+      ([text view inputs]
+       (let [view (if (#{"graph" "timeline" "tree"} view) view "table")
+             inputs (vec inputs)]
+         (try (let [snap (:snapshot env) text (str text)]
+                (assoc (case view
+                         ("graph" "timeline") (views/view-data snap text inputs view {})
+                         "tree"  {"nodes" (tree-nodes (:rows (views/data-cells snap text inputs nil)))}
+                         (let [{:keys [columns rows]} (views/data-cells snap text inputs nil)]
+                           {"columns" columns "rows" rows}))
+                       "tag" view))
+              (catch #?(:clj Exception :cljs :default) e
+                {"tag" view "error" (str "query error: " (or (ex-message e) (str e)))})))))))
 
 (register! :query
   {:kind :control
    :doc "a query written and run: a box for a Datalog query, and what the graph answers"
    :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
-           :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}}
+           :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}
+           :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself. A view's \"open in explorer\" fills it with what the view's query was given"}}
    :needs #{:query :query-data}
    ;; for a port: the box (what it is given is the slot's), and the answer as a view's pane
-   :pane (fn [{:keys [query-data]} {:keys [slot view]} _]
+   :pane (fn [{:keys [query-data]} {:keys [slot view inputs]} _]
            (let [slot-name (name (:name slot))
-                 held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))]
+                 held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+                 ins  (query-inputs (:value inputs))]
              (cond-> {"gadget" (assoc (gadget "text-area" :value (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
                                               :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
                                       "lines" 6)}
-               (seq (str held)) (assoc "answer" (query-data held view)))))
-   :render (fn [{:keys [query]} {:keys [slot view]} _]
+               (seq ins) (assoc "inputs" (g/print-form ins)
+                                "clear-inputs" (gadget "push-button" :label "clear"
+                                                       :activate ["clear-slot" (name (:name inputs))]))
+               (seq (str held)) (assoc "answer" (query-data held view ins)))))
+   :render (fn [{:keys [query]} {:keys [slot view inputs]} _]
              (let [slot-name (name (:name slot))
                    held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
                    text (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                   {:keys [html status]} (when (seq (str held)) (query held view))]
+                   ins  (query-inputs (:value inputs))
+                   {:keys [html status]} (when (seq (str held)) (query held view ins))]
                (str "<div class=\"ui-query ui-part\">"
                     "<div class=\"ui-form\">"
                     "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">" (esc text) "</textarea>"
                     "<button class=\"ui-button\" data-submit-command=\"" (attr-json ["set-slot" slot-name]) "\">Run</button>"
                     "</div>"
+                    ;; what the query is given: said, with a ✕ that runs it with nothing
+                    (when (seq ins)
+                      (str "<p class=\"ui-query-in\"><span class=\"ui-chip\" data-slot=\"" (esc (name (:name inputs))) "\">"
+                           "<span class=\"ui-chip-label\">given</span><span class=\"ui-chip-value mono\">" (esc (g/print-form ins)) "</span>"
+                           "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name (:name inputs))])
+                           "\">✕</button></span></p>"))
                     (when html
                       (str (when (seq (str status)) (str "<p class=\"ui-import-what mono\">" (esc status) "</p>"))
                            "<div class=\"ui-query-out\">" html "</div>"))
@@ -3280,16 +3333,82 @@
                   "<div class=\"ui-panel-body\">" (apply str (map draw children)) "</div></section>"))
    :pane (fn [_ {:keys [title]} _] {"title" (str title)})})
 
+;; Items by their views. A component that shows several objects (a list, tiles)
+;; may be told a view to show each by: a composite that :presents the item's
+;; type — a brief card where a link would say too little. It names views, never
+;; types: an item is shown by the first of them that is one of its own views
+;; (as the :inspect capability finds them: by type, and :when), so one list
+;; shows a wine by a wine's view and a review by a review's; an item none of them
+;; presents is its link, as it is with no view named.
+
+(defn- view-names
+  "A :view prop as the names it gives: one (\"wine-brief-view\") or several."
+  [v]
+  (cond (nil? v)        nil
+        (sequential? v) (not-empty (mapv #(if (keyword? %) (name %) (str %)) v))
+        (keyword? v)    [(name v)]
+        (str/blank? (str v)) nil
+        :else           [(str v)]))
+
+(defn- item-view
+  "Of an object's views, the first of `names` it has; with `names` [\"*\"], the
+  first it has at all (the most specific). nil where it has none of them."
+  [{:keys [inspect once]} names ref]
+  (when (and (seq names) (string? ref))
+    (once [::item-view names ref]
+          (fn []
+            (let [views (:views (inspect ref))]
+              (if (= names ["*"])
+                (first views)
+                (first (keep (fn [n] (first (filter #(= (name (:tag %)) n) views))) names))))))))
+
+(defn- row-refs
+  "The ref of the entity in the first column of each row of a source's result (nil
+  where the row has none there), in the order `cells` gives the rows."
+  [source]
+  (mapv (fn [r] (let [x (first r)] (when (map? x) (:ref x)))) (:rows ((:records source)))))
+
+(def ^:private item-view-prop
+  {:type :value :is "views"
+   :doc "a view to show each item by, in place of its link: the name of a component that presents the item's type (\"wine-brief-view\"), or several ([\"wine-brief-view\" \"review-brief\"]) where the items are of more than one kind — each item is shown by the first that is a view of it, and one none of them presents is its link"})
+
 (def ^:private tile-sizes "How wide a tile is at least, by name." #{"small" "medium" "large"})
 
 (register! :tiles
   {:kind :container
-   :doc "children as tiles of one width, as many to a line as the box has room for, the rest on the lines after: cards, counts, anything of which there are several alike"
-   :props {:size {:type :string :doc "the least a tile is wide: \"small\", \"medium\" (the default) or \"large\""}}
-   :render (fn [{:keys [draw]} {:keys [size]} children]
-             (str "<div class=\"ui-tiles ui-tiles-" (if (tile-sizes size) size "medium") "\">"
-                  (apply str (map #(str "<div class=\"ui-tile\">" (draw %) "</div>") children)) "</div>"))
-   :pane (fn [_ {:keys [size]} _] {"size" (if (tile-sizes size) size "medium")})})
+   :doc "children as tiles of one width, as many to a line as the box has room for, the rest on the lines after: cards, counts, anything of which there are several alike. Given a :source, a tile for each object in its first column, before any children"
+   :needs #{:inspect}
+   :props {:size   {:type :string :doc "the least a tile is wide: \"small\", \"medium\" (the default) or \"large\""}
+           :source {:type :source :doc "the objects to make tiles of: one for each row of its result, the entity in the first column"}
+           :view   {:type :value :is "views"
+                    :doc "with a :source, the view each object's tile is: the name of a component that presents its type, or several where the objects are of more than one kind (each is shown by the first that is a view of it). With none named, the first view its type has; an object with no such view is its link"}}
+   :render (fn [{:keys [draw] :as ctx} {:keys [size source view]} children]
+             (let [tile  #(str "<div class=\"ui-tile\">" % "</div>")
+                   names (or (view-names view) ["*"])
+                   items (when source
+                           (if (:waiting source)
+                             ""
+                             (try (let [{:keys [rows]} (cells source)]
+                                    (apply str (map (fn [[head] ref]
+                                                      (tile (if-let [found (item-view ctx names ref)] ((:draw found)) head)))
+                                                    rows (row-refs source))))
+                                  (catch #?(:clj Exception :cljs :default) e
+                                    (tile (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))))]
+               (str "<div class=\"ui-tiles ui-tiles-" (if (tile-sizes size) size "medium") "\""
+                    (when source (str " data-source=\"" (esc (name (:name source))) "\"")) ">"
+                    items
+                    (apply str (map #(tile (draw %)) children)) "</div>")))
+   :pane (fn [ctx {:keys [size source view]} _]
+           (let [names (or (view-names view) ["*"])]
+             (cond-> {"size" (if (tile-sizes size) size "medium")}
+               (and source (not (:waiting source)))
+               (merge (try (let [{:keys [rows]} (data-cells source)]
+                             {"items" (vec (map (fn [[head] ref]
+                                                  (let [found (item-view ctx names ref)]
+                                                    (cond-> {"item" head} found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                                rows (row-refs source)))})
+                           (catch #?(:clj Exception :cljs :default) e
+                             {"problem" (or (ex-message e) (str e))}))))))})
 
 (defn- tab-shown
   "Which of a :tabs' children is shown: the one whose title its slot holds, else the first."
@@ -3640,28 +3759,40 @@
 
 (register! :list
   {:kind :view :doc "one item per row: the first column, with any further columns as a note"
+   :needs #{:inspect}
    :props (assoc view-props
                  :presents {:type :type
-                            :doc "the presentation type of each row's first value when it is not an entity (an ingredient, a year), which makes it clickable"})
-   :render (fn [ctx {:keys [source title presents]} _]
-             (view-figure ctx source {:title title :explorer "table"}
-                          (fn [source]
-                            (let [{:keys [rows]} (cells source (when presents [presents]))]
-                              (if (empty? rows)
-                                no-results
-                                (str "<ul class=\"ui-list\">"
-                                     (apply str (for [[head & more] rows]
-                                                  (str "<li>" head
-                                                       (when (seq more)
-                                                         (str " <span class=\"ui-note\">" (str/join " · " more) "</span>"))
-                                                       "</li>")))
-                                     "</ul>"))))))
-   :pane (fn [_ {:keys [source title presents]} _]
-           (cond-> (view-pane source (fn [source]
-                                       (let [{:keys [rows]} (data-cells source (when presents [presents]))]
-                                         {"items" (vec (for [[head & more] rows]
-                                                         (cond-> {"item" head} (seq more) (assoc "note" (vec more)))))})))
-             title (assoc "title" title)))})
+                            :doc "the presentation type of each row's first value when it is not an entity (an ingredient, a year), which makes it clickable"}
+                 :view item-view-prop)
+   :render (fn [ctx {:keys [source title presents view]} _]
+             (let [names (view-names view)]
+               (view-figure ctx source {:title title :explorer "table"}
+                            (fn [source]
+                              (let [{:keys [rows]} (cells source (when presents [presents]))
+                                    refs (if names (row-refs source) (repeat nil))]
+                                (if (empty? rows)
+                                  no-results
+                                  (str "<ul class=\"ui-list" (when names " ui-list-views") "\">"
+                                       (apply str (map (fn [[head & more] ref]
+                                                         (let [found (item-view ctx names ref)]
+                                                           (str "<li>" (if found ((:draw found)) head)
+                                                                (when (seq more)
+                                                                  (str " <span class=\"ui-note\">" (str/join " · " more) "</span>"))
+                                                                "</li>")))
+                                                       rows refs))
+                                       "</ul>")))))))
+   :pane (fn [ctx {:keys [source title presents view]} _]
+           (let [names (view-names view)]
+             (cond-> (view-pane source (fn [source]
+                                         (let [{:keys [rows]} (data-cells source (when presents [presents]))
+                                               refs (if names (row-refs source) (repeat nil))]
+                                           {"items" (vec (map (fn [[head & more] ref]
+                                                                (let [found (item-view ctx names ref)]
+                                                                  (cond-> {"item" head}
+                                                                    (seq more) (assoc "note" (vec more))
+                                                                    found      (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                                              rows refs))})))
+               title (assoc "title" title))))})
 
 (register! :stat
   {:kind :view :doc "one big number or value: the first column of the first row"
@@ -3780,8 +3911,8 @@
 (defn- inspect-object
   "One object's inspector: what it is, and a tab per view that presents its type.
   `inspect` is the :inspect capability; it is all this can reach."
-  [inspect ref]
-  (let [{:keys [type present views new-view designable?]} (inspect ref)
+  [inspect ref as]
+  (let [{:keys [type present views new-view designable?]} (inspect ref as)
         design (fn [tag label title extra]
                  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
                       "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))]
@@ -3818,14 +3949,17 @@
 (defn- inspect-pane
   "One object's inspector as data: {\"ref\" \"type\" \"object\" (its presentation)
   \"views\" [{\"tag\" \"title\" \"doc\" \"pane\"}]}; no \"type\" when there is no such
-  object. (The designer's links are the web's: a port leaves them out.)"
-  [inspect ref]
-  (let [{:keys [type presentation views]} (inspect ref)]
+  object, and then \"problem\" says so as data ({\"kind\" \"missing\" \"ref\" \"message\"}).
+  A plain value is inspected as a presentation of `as` (its slot's type). (The
+  designer's links are the web's: a port leaves them out.)"
+  [inspect ref as]
+  (let [{:keys [type presentation views problem]} (inspect ref as)]
     (cond-> {"ref" ref
              "views" (vec (for [{:keys [tag title doc] make :pane} views]
                             (cond-> {"tag" (name tag) "title" (str title) "pane" (make)}
                               doc (assoc "doc" doc))))}
-      type (assoc "type" (name type) "object" presentation))))
+      type    (assoc "type" (name type) "object" presentation)
+      problem (assoc "problem" problem))))
 
 (register! :inspector
   {:kind :control
@@ -3837,7 +3971,7 @@
    :render (fn [{:keys [inspect]} {:keys [slot empty title]} _]
              (let [body (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
                              (if-let [ref (:value slot)]
-                               (inspect-object inspect (str ref))
+                               (inspect-object inspect (str ref) (:type slot))
                                (str "<p class=\"g-empty\">" (esc (or empty "nothing to inspect yet")) "</p>"))
                              "</div>")]
                (if title
@@ -3850,7 +3984,7 @@
    :pane (fn [{:keys [inspect]} {:keys [slot empty title]} _]
            (let [ref (:value slot)]
              (cond-> {"slot" (name (:name slot))}
-               ref          (assoc "inspecting" (inspect-pane inspect (str ref)))
+               ref          (assoc "inspecting" (inspect-pane inspect (str ref) (:type slot)))
                (not ref)    (assoc "empty" (or empty "nothing to inspect yet"))
                title        (assoc "title" title)
                (and title ref) (assoc "clear" (gadget "push-button" :label "clear"
@@ -3865,24 +3999,44 @@
     (first (filter #(= (name (:tag %)) (str view)) views))
     (first views)))
 
+(defn- viewed
+  "What an :object-view shows: the object (or the plain value, as a presentation
+  of `presents`), the view found for it, and what is wrong where none is ->
+  {:ref :found :problem}."
+  [inspect {:keys [object value presents view]}]
+  (let [ref (cond (some? object)                 (str object)
+                  (and (some? value) (seq (str value))) (str value-mark value))
+        {:keys [views problem]} (when ref (inspect ref presents))
+        found (view-named views view)]
+    {:ref ref
+     :found found
+     :problem (cond (nil? ref) nil
+                    found      nil
+                    problem    problem
+                    (seq (str view)) {"kind" "no-view" "ref" ref "view" (str view)
+                                      "message" (str (name view) " is not a view of " ref)}
+                    :else      {"kind" "no-view" "ref" ref "message" (str "there is no view of " ref)})}))
+
 (register! :object-view
   {:kind :control
-   :doc "an object through one of the views that present its type — the one named, or the first its type has (the most specific). In place of naming a view's component for each kind of object: the same node shows a person by a person's view and a work by a work's. Which view is the document's choice, made where it is designed; a reader is given no picker (an :inspector gives one)"
+   :doc "an object through one of the views that present its type — the one named, or the first its type has (the most specific). In place of naming a view's component for each kind of object: the same node shows a person by a person's view and a work by a work's. Which view is the document's choice, made where it is designed; a reader is given no picker (an :inspector gives one). A plain value (an ingredient's name, a year) is shown the same way, by a view that presents its type: give it as :value, with the type as :presents"
    :needs #{:inspect}
-   :props {:object {:type :object :required true :doc "the object: a ref, or [:state slot] for the one a slot holds"}
+   :props {:object {:type :object :doc "the object: a ref, or [:state slot] for the one a slot holds"}
+           :value  {:type :string :doc "in place of an object, a plain value: the text, or [:state slot] for the value a slot holds"}
+           :presents {:type :type :doc "the presentation type of the :value (:ingredient): its views are the ones that present that type"}
            :view   {:type :string :is "view" :doc "the view, by its component's name (\"person-works\"): one that presents the object's type. The first of its views if absent"}
            :empty  {:type :string :doc "what to say while there is no object, or none of its views is the one named (nothing, if absent)"}}
-   :prepare (fn [{:keys [inspect]} {:keys [object view empty]} _]
-              (let [{:keys [views]} (when (some? object) (inspect (str object)))
-                    found (view-named views view)]
+   :prepare (fn [{:keys [inspect]} {:keys [empty] :as props} _]
+              (let [{:keys [ref found problem]} (viewed inspect props)]
                 (cond-> {}
-                  (some? object) (assoc "object" (str object))
+                  ref            (assoc "object" ref)
                   found          (assoc "view" (name (:tag found)) "title" (:title found) "pane" ((:pane found)))
+                  ;; what is wrong, as data: a port or a tool need not read it out of a drawing
+                  problem        (assoc "problem" problem)
                   (and (not found) empty) (assoc "empty" empty))))
    ;; the view's own drawing, with nothing of this component's around it
-   :html (fn [{:strs [empty]} {:keys [inspect]} {:keys [object view]} _]
-           (let [{:keys [views]} (when (some? object) (inspect (str object)))
-                 found (view-named views view)]
+   :html (fn [{:strs [empty]} {:keys [inspect]} props _]
+           (let [{:keys [found]} (viewed inspect props)]
              (cond found ((:draw found))
                    empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
                    :else "")))})
@@ -3913,7 +4067,7 @@
                                                       ["clear-slot" (name (:name slot))]
                                                       ["set-slot" (name (:name slot)) (str/join "|" (take i refs))]))
                                          "\">✕</button>"
-                                         (inspect-object inspect ref) "</div>"))
+                                         (inspect-object inspect ref nil) "</div>"))
                                   refs)))
                     "</div>")))
    ;; each pane with the command that closes it (and what it led to)
@@ -3923,7 +4077,7 @@
              (cond-> {"slot" slot-name
                       "panes" (vec (map-indexed
                                     (fn [i ref]
-                                      (assoc (inspect-pane inspect ref)
+                                      (assoc (inspect-pane inspect ref nil)
                                              "close" (gadget "push-button" :label "close"
                                                              :activate (if (zero? i)
                                                                          ["clear-slot" slot-name]
