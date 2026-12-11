@@ -455,6 +455,18 @@
   ([el html opts]
    (when el
      (draw-fragment! el (parsed html) opts))))
+
+(defn put!
+  "Put `html` in `el` whole — nothing of what was there is kept — and take it as
+  the last drawing, so the next `draw!` changes only what differs from it. What
+  was there is evicted first (`on-evict!`: a graph's simulation is stopped), which
+  setting an element's innerHTML over a drawing never does."
+  [el html]
+  (when el
+    (doseq [child (nodes el)] (evict-tree! child))
+    (set! (.-innerHTML el) (str html))
+    (.set drawings el (parsed html))))
+
 (defn class! [el c on?] (when el (.toggle (.-classList el) c (boolean on?))))
 
 (defn on! [el type f] (when el (.addEventListener el type f)))
@@ -553,7 +565,12 @@
 (defn scroll-to-fragment! [id] ((:scroll-to-fragment! @host) id))
 
 (defn set-content! [html]
-  (if-let [f (:set-content! @host)] (f html) (html! (mount) html)))
+  (if-let [f (:set-content! @host)]
+    (f html)
+    ;; what was there is evicted before it goes (a graph's simulation is stopped)
+    (when-let [m (mount)]
+      (doseq [child (nodes m)] (evict-tree! child))
+      (html! m html))))
 
 (defonce ^:private shown (atom nil))
 (defn current "What is being shown." []

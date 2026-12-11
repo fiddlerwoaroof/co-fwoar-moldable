@@ -5,7 +5,8 @@
   can be asked for as anything else is.
 
     :moldable/ident      what names it: document:browse, view:object-facts,
-                         component:table, command:open, capability:page
+                         component:table, command:open, capability:page; a
+                         view's own command is command:<view>.<name>
     :moldable/kind       document | view | component | command | capability
     :moldable/name       its name, as a document or a tag has it
     :moldable/title      a document's or a view's title
@@ -107,7 +108,9 @@
                        :when (map? d)]
                    [n d])
          builtin (set (map #(get % "name") (filter #(get % "builtin") (store/listing))))
-         tbl     (ui/table {})
+         ;; the commands every UI has, and those of the views that have their own
+         ;; (named <view>.<name>, their translators marked with the view)
+         tbl     (ui/table {} nil components)
          trs     (get tbl "translators")
          cmds    (get tbl "commands")]
      (vec
@@ -139,6 +142,9 @@
                  ":moldable/when" (when when-q (pr-str when-q))
                  ":moldable/prop" (vec (map name (sort (keys props))))
                  ":moldable/source" (vec (map name (sort (keys sources))))
+                 ;; what can be done inside it: its own translators
+                 ":moldable/translator" (vec (for [t trs :when (= (name tag) (get t "view"))]
+                                               (format-translator t)))
                  ":moldable/builtin" (when-not (.isFile (io/file ((:dir @store/config)) "components" (str (name tag) ".edn"))) true)))
        (for [[n d] docs]
          (entity "document" n (when (string? (:ui/title d)) (:ui/title d))

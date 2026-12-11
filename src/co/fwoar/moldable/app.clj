@@ -31,6 +31,7 @@
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.builtin :as builtin]
             [co.fwoar.moldable.cap :as cap]
+            [co.fwoar.moldable.change :as change]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.meta :as meta]
@@ -211,7 +212,7 @@
 
 (defn set-attribute!
   "Add an attribute to the project's schema, or change it."
-  [^File root {:strs [ident kind many unique doc]}]
+  [^File root {:strs [ident kind many unique doc writable]}]
   (let [ident (ident-of ident)]
     (write-json! (io/file root "graph" "schema.json")
                  (assoc (own-schema root) ident
@@ -219,6 +220,8 @@
                           (= "ref" kind)    (assoc ":db/valueType" ":db.type/ref")
                           (true? many)      (assoc ":db/cardinality" ":db.cardinality/many")
                           (true? unique)    (assoc ":db/unique" ":db.unique/identity")
+                          ;; one a view may change (co.fwoar.moldable.change)
+                          (true? writable)  (assoc ":graph/writable" true)
                           (seq (str doc))   (assoc ":graph/doc" (str doc)))))
     {"ident" ident}))
 
@@ -392,6 +395,17 @@
                     {":db/id" "datomic.tx" ":tx/label" (str "retracted " attr " of " ref)}])
     {"file" (.getName f)}))
 
+(defn change-fact!
+  "Write a transaction changing one attribute of an object from one value to
+  another: what co.fwoar.moldable.change checked."
+  [^File root {:keys [ref attr old new]}]
+  (let [f (next-transaction root "change")]
+    (write-json! f (cond-> []
+                     (some? old) (conj [":db/retract" [":object/id" ref] attr old])
+                     (some? new) (conj {":object/id" ref attr new})
+                     true        (conj {":db/id" "datomic.tx" ":tx/label" (str "changed " attr " of " ref)})))
+    {"file" (.getName f) "ref" ref "attr" attr "new" new}))
+
 (defonce ^:private built (atom nil)) ; [stamp snapshot]
 
 (defn snapshot
@@ -456,8 +470,9 @@
     (if (and own (empty? (get own "problems")))
       {"html" (get-in own ["regions" "shell"] "") "table" (get own "table")}
       (let [doc (ui/parse (resource-text "app/shell.edn"))
-            {:keys [regions]} (ui/render snapshot doc {:library (:components (store/library))})]
-        {"html" (get regions "shell" "") "table" (ui/table doc (:db snapshot))}))))
+            library (:components (store/library))
+            {:keys [regions]} (ui/render snapshot doc {:library library})]
+        {"html" (get regions "shell" "") "table" (ui/table doc (:db snapshot) library)}))))
 
 (defn page
   "The one page of the application: its frame, the command table the routes run
@@ -526,9 +541,12 @@
            ["read" nil])
     :post (case uri
             "/api/session" nil
-            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records") ["read" nil]
+            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
+            ;; a view's change to its object: `edit`, asked of the token narrowed to
+            ;; that object (the route does it)
+            "/api/change" nil
             ["edit" nil])
     nil))
 
@@ -642,7 +660,9 @@
             (str/starts-with? uri "/api/ui/")
             (let [name (URLDecoder/decode (subs uri (count "/api/ui/")) "UTF-8")]
               (if-let [out (cond
-                             (= "panes" (get q "format")) (store/panes @snap name (json-map (get q "state")) nil)
+                             ;; (tokens=1: from a port that keeps panes — each says its token)
+                             (= "panes" (get q "format")) (store/panes @snap name (json-map (get q "state")) nil
+                                                                       (when (= "1" (get q "tokens")) {}))
                              (= "1" (get q "records"))    (store/page-records @snap name (json-map (get q "state")) nil nil)
                              :else                        (store/page @snap name (json-map (get q "state")) nil))]
                 (respond-json 200 out)
@@ -742,11 +762,37 @@
             (respond-json 200 (cond (map? (get @req "assert"))  (assert-fact! root @snap (get @req "assert"))
                                     (map? (get @req "retract")) (retract-fact! root (get @req "retract"))
                                     :else (throw (ex-info "assert or retract?" {:status 400}))))
+            ;; one attribute of the object a view presents, from the value the view saw
+            ;; to another: the request's token is narrowed to the object first, and a
+            ;; change with no scope is refused. One at a time: the comparison is with
+            ;; the graph as the change before it left it.
+            "/api/change"
+            (let [scope (change/scope request)
+                  token (when auth? (presented-token (:keeper access) request))]
+              (when-not scope
+                (throw (ex-info (str "a change names the object it is scoped to (the " change/scope-header " header)") {:status 400})))
+              (when (and auth? (not (if token
+                                      (change/permitted? (:keeper access) token "edit" scope nil)
+                                      (contains? (:anonymous access) "edit"))))
+                (throw (ex-info (str "this needs the 'edit' capability on " scope) {:status 403})))
+              (respond-json 200 (locking built
+                                  (let [now (snapshot root)]
+                                    (change/change! (:db now) (:schema now) :object/id scope @req
+                                                    #(change-fact! root %))))))
             ;; what the graph says of one object: the designer's Dig pane
             "/api/ui-attributes"
             (if-let [out (store/attributes @snap (str (get @req "ref" "")))]
               (respond-json 200 out)
               (respond-json 404 {"error" (str "nothing called " (get @req "ref" ""))}))
+            ;; a UI's pane tree again, for a port that says which panes it holds
+            ;; ({"known" {uid token}}): those are left out of the answer
+            "/api/ui-panes"
+            (let [name  (str (get @req "name" ""))
+                  given (let [st (get @req "state")] (if (map? st) st {}))
+                  known (let [k (get @req "known")] (when (map? k) k))]
+              (if-let [out (store/panes @snap name given nil known)]
+                (respond-json 200 out)
+                (respond-json 404 {"error" (str "no UI called " name)})))
             "/api/ui-records"
             (let [name  (str (get @req "name" ""))
                   given (let [st (get @req "state")] (if (map? st) st {}))
