@@ -1007,7 +1007,11 @@
                           (str (dom/ui-href name)
                                ;; a view is closed onto the object it was being designed on
                                (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))))
-                 "\">close</a></div>"
+                 "\">close</a>"
+                 ;; every command by name, last in the bar: a gadget (the one listener
+                 ;; runs it), so the designer has the visible way to the palette itself
+                 "<button id=\"ud-commands\" title=\"Run a command by name\""
+                 " data-command='[\"command-palette\"]'>commands</button></div>"
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
                  "<aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\"></div>"
