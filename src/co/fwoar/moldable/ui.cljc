@@ -716,8 +716,13 @@
     (not (map? c))     [{:path path :message "must be a map: {:doc :args :do}"}]
     :else
     (let [specs     (effect-specs)
+          ;; [name type], and for a value the kind it is ([name :any "routes"]: what a
+          ;; view that :edits that kind is found by, as a prop's :is)
           args-ok?  (and (sequential? (:args c []))
-                         (every? #(and (vector? %) (= 2 (count %)) (every? keyword? %)) (:args c [])))
+                         (every? #(and (vector? %) (<= 2 (count %) 3) (every? keyword? (take 2 %))
+                                       (or (= 2 (count %))
+                                           (and (string? (nth % 2)) (seq (nth % 2)) (= :any (second %)))))
+                                 (:args c [])))
           arg-names (when args-ok? (set (map first (:args c []))))]
       (concat
        (for [k (keys c) :when (not (command-keys k))]
@@ -735,7 +740,7 @@
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?
-         [{:path (conj path :args) :message "must be a vector of [name type] pairs"}])
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"])"}])
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
        (when (and (contains? c :keys) (nil? (normalize-keys (:keys c))))
@@ -1149,6 +1154,28 @@
            (when (some gated-needs needs) (:cap-version env))
            (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
 
+(defn- named-editor
+  "A view that :edits a kind of value, for an instance of it named `as` (its :as):
+  the node that holds the edited value — the one its :value source reads :from —
+  is called `as` in that instance. So the instance is read as any component that
+  provides data is (a source `{:from <as> :relation ...}`, the live name
+  `edit-view` gives), and two of the same view in one document do not hold their
+  values under one name."
+  [d as]
+  (let [from (:from (get (:sources d) (:value d)))
+        named (fn named [node]
+                (if-not (and (vector? node) (keyword? (first node)))
+                  node
+                  (let [[tag props kids] (node-parts node)
+                        props (cond-> props (= from (:as props)) (assoc :as as))]
+                    (into (if (seq props) [tag props] [tag]) (map named kids)))))]
+    (if-not from
+      d
+      (-> d
+          (update :layout named)
+          (update :sources (fn [m] (into {} (for [[k src] m]
+                                             [k (cond-> src (= from (:from src)) (assoc :from as))]))))))))
+
 (defn expand
   "Replace every composite instance in a document's layout with what it is made
   of -> {:doc (only code components left; the instances' sources added to
@@ -1177,12 +1204,14 @@
                 (do (problem! path "composite components nest too deeply (does one contain itself?)") [:stack])
 
                 d
-                (let [spec   (:props d {})
+                (let [d      (cond-> d (and (:edits d) (keyword? (:as props))) (named-editor (:as props)))
+                      spec   (:props d {})
                       values (into {} (for [[k p] spec] [k (get props k (:default p))]))
                       n      (vswap! counter inc)
                       ;; an instance that is named (:as): the nodes it is made of are
                       ;; named after it, so two instances provide under two names
-                      named  (when (and (keyword? (:as props)) (not (contains? spec :as))) (:as props))
+                      ;; (a view that :edits is named by `named-editor`: only the node that holds its value)
+                      named  (when (and (keyword? (:as props)) (not (contains? spec :as)) (not (:edits d))) (:as props))
                       inner  (when named (node-names (:layout d)))
                       rename (into {} (for [k (keys (:sources d))]
                                         [k (keyword (str (name tag) "." (name k) "." n))]))]
@@ -3926,13 +3955,30 @@
 (defn edit-view
   "A view that :edits a kind of value, made ready to be shown: it is given the
   value as it stands, as written (its :value prop). -> {:title :doc (a document
-  to draw) :value (the live source the edited value is read from)}."
-  [tag d value]
-  (let [{:keys [from relation]} (get (:sources d) (:value d))]
-    {:title (or (:title d) (name tag))
-     :doc   {:ui/title  (or (:title d) (name tag))
-             :ui/layout [tag (if (and (contains? (:props d) :value) (some? value)) {:value value} {})]}
-     :value (live-name from relation)}))
+  to draw) :value (the live source the edited value is read from)}. Given a
+  name (`as`), the instance is called that and its value is read under it."
+  ([tag d value] (edit-view tag d value nil))
+  ([tag d value as]
+   (let [{:keys [from relation]} (get (:sources d) (:value d))]
+     {:title (or (:title d) (name tag))
+      :doc   {:ui/title  (or (:title d) (name tag))
+              :ui/layout [tag (cond-> (if (and (contains? (:props d) :value) (some? value)) {:value value} {})
+                                as (assoc :as as))]}
+      :value (live-name (or as from) relation)})))
+
+(defn- drawn-natively?
+  "Is a view made only of components a native port draws (none an HTML island)?
+  A port's sheet reads an argument from a gadget it keeps: a view it cannot draw
+  as panes would hold nothing to read."
+  [library d]
+  (letfn [(ok? [node depth]
+            (or (not (and (vector? node) (keyword? (first node))))
+                (let [[tag _ kids] (node-parts node)]
+                  (and (if-let [inner (get library tag)]
+                         (and (< depth max-depth) (ok? (:layout inner) (inc depth)))
+                         (not= :island (:kind (@registry tag))))
+                       (every? #(ok? % depth) kids)))))]
+    (ok? (:layout d) 0)))
 
 (defn accepting
   "The composite that gathers a command's arguments (it :accepts the command) ->
@@ -3957,7 +4003,9 @@
   is the arguments the command already has ({argument value}), which the view is
   given as its props where it has props of those names. -> {:title :doc (a
   document to draw) :args {argument-name live-name}} — the live source to read
-  each argument the view supplies from, once the sheet is accepted."
+  each argument the view supplies from, once the sheet is accepted. (A view that
+  asks for a value through the view that :edits its kind holds an instance of
+  it, named with :as, and reads its argument from a source :from that name.)"
   [tag d supplied]
   {:title (or (:title d) (name tag))
    :doc   {:ui/title  (or (:title d) (name tag))
@@ -3971,30 +4019,44 @@
   "Where no view :accepts a command, the sheet its signature makes: a field for
   each argument (`specs`: [[name type] ...], as the command table has them) —
   for a value (type \"any\", or a type under the value root) a plain field; for
-  an object the view that accepts its type (`accepting-type`, in `library`: a
-  composite that `:accepts {:type <type>}` — the argument's, or the nearest
-  supertype's that has one), else a field that completes among the objects of
-  that type and accepts nothing else. A view that accepts a type is given, where
-  it has props of those names, `:label` (the argument's name), `:type` (the
-  argument's own type, which may be a subtype of the one it accepts) and
-  `:value` (the object the command already has); its instance is named for the
-  argument, so two arguments of one type are read from two live sources.
-  -> what `accept-view` gives: {:title :doc :args}. `supplied` is {argument
-  value} as the command has them; `title` what the command is called."
+  an object the view that accepts its type (`accepting-type`, in the `:library`
+  `opts` gives: a composite that `:accepts {:type <type>}` — the argument's, or
+  the nearest supertype's that has one), else a field that completes among the
+  objects of that type and accepts nothing else. A view that accepts a type is
+  given, where it has props of those names, `:label` (the argument's name),
+  `:type` (the argument's own type, which may be a subtype of the one it
+  accepts) and `:value` (the object the command already has); its instance is
+  named for the argument, so two arguments of one type are read from two live
+  sources. -> what `accept-view` gives: {:title :doc :args}. `supplied` is
+  {argument value} as the command has them; `title` what the command is called.
+
+  A value that says its kind ([name \"any\" kind]) is asked for through the view
+  that :edits that kind, found in the same library: the view stands in the sheet
+  in the field's place, given the value as it stands, and the argument is read
+  from the view's own live source. (`:native?`: only an editing view a native
+  port can draw; an HTML island would leave it nothing to read.)"
   ([db doc specs supplied title] (signature-view db doc specs supplied title nil))
-  ([db doc specs supplied title library]
+  ([db doc specs supplied title {:keys [library native?]}]
    (let [table (types-of-table doc db)
          value-type? (fn [type] (or (= "any" (str type))
                                     (boolean (some #{value-root}
                                                    (interact/chain-from table root-type [(keyword (str type))])))))
          fields (vec (map-indexed
-                      (fn [i [arg type]]
+                      (fn [i [arg type kind]]
                         (let [node (keyword (str "arg-" i))
                               held (not-empty (str (get supplied (str arg))))
+                              ;; the view that edits a value of this kind, named for the argument
+                              editor (when-let [[tag d] (and kind (= "any" (str type)) (editing library kind))]
+                                       (when (or (not native?) (drawn-natively? library d))
+                                         (edit-view tag d held node)))
                               [tag d] (when-not (value-type? type)
                                         (accepting-type library table root-type (str type)))
                               {:keys [from relation]} (when d (get (:sources d) (:value d)))]
                           (cond
+                            editor
+                            {:arg (str arg) :live (:value editor)
+                             :node [:stack [:label (str arg)] (:ui/layout (:doc editor))]}
+
                             ;; a view accepts the type: it is the argument's field
                             (and d from relation)
                             {:arg  (str arg)
@@ -4041,10 +4103,25 @@
                    (signature-view (:db snapshot) nil specs
                                    (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                    (or cmd-doc (str command))
-                                   library)))]
+                                   {:library library :native? true})))]
       (assoc (panes snapshot doc (assoc opts :library library))
              "title" title
              "args" args))))
+
+(defn edit-panes
+  "The view that :edits a `kind` of value, as a pane tree (what a native port
+  draws where the browser draws `edit-view`'s HTML) -> the tree (`panes`) with
+  \"title\" and \"value\" (the live name the edited value is read under), or nil
+  when no view edits that kind — or the one that does is an HTML island a port
+  cannot read a value from. `value` is the value as it stands, as written; `opts`
+  are `panes`'."
+  [snapshot library kind value opts]
+  (when-let [[tag d] (editing library kind)]
+    (when (drawn-natively? library d)
+      (let [{:keys [title doc] live :value} (edit-view tag d value)]
+        (assoc (panes snapshot doc (assoc opts :library library))
+               "title" title
+               "value" live)))))
 
 (defn rows-source
   "A source handle over rows at hand, for drawing a component outside a

@@ -264,11 +264,12 @@
 
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON
-  text, [[name type] ...] — or nil where it sent none or something else."
+  text, [[name type] ...], a value that says its kind as [name \"any\" kind] — or
+  nil where it sent none or something else."
   [text]
   (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
     (when (and (sequential? v) (seq v)
-               (every? #(and (sequential? %) (= 2 (count %)) (every? string? %)) v))
+               (every? #(and (sequential? %) (<= 2 (count %) 3) (every? string? %)) v))
       (mapv vec v))))
 
 (defn accept
@@ -289,7 +290,8 @@
                    (ui/signature-view (:db snapshot) nil specs
                                       (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                       (or cmd-doc (str command))
-                                      components)))]
+                                      ;; a value that says its kind: through the view that edits it
+                                      {:library components})))]
       (let [{:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
         {"title" title "html" html "args" args})))))
@@ -314,6 +316,15 @@
             {:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
         {"title" title "html" html "value" live}))))
+
+(defn editor-panes
+  "The view that edits a kind of value, as a pane tree for a native port -> the
+  tree with \"title\" and \"value\" (the live source the edited value is read
+  from), or nil when no view a port can draw edits that kind
+  (`co.fwoar.moldable.ui/edit-panes`)."
+  [snapshot kind value]
+  (let [{:keys [components]} (library)]
+    (ui/edit-panes snapshot components kind value *given*)))
 
 (defn applicable
   "Which of the UI's tested translators apply to which objects (node refs) ->
