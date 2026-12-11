@@ -144,13 +144,22 @@
   (-entid [_ eid] (dbu/entid value eid))
   (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema tx-data))] (Value. after after schema)))
   (-datoms [_ index components] (remove own? (apply dh/datoms value index components)))
+  schema/LaidOver
+  (-with-schema [_ new tx-data]
+    ;; (as the connection's -transact-schema! below, written nowhere)
+    (let [own   (if (seq (to-install stored schema)) (to-install stored new) (replaced stored new))
+          after (dh/db-with stored (worked-out stored new tx-data own))]
+      (Value. after after new)))
   db/Temporal
   (-history? [_] (kept? stored))
   (-as-of [_ t] (Past. (dh/as-of value t) schema))
   (-since [_ t] (Past. (dh/since value t) schema))
   (-history [_] (Past. (dh/history value) schema)))
 
-(defn- value-of [stored schema]
+(defn value-of
+  "A stored Datahike database (a connection's, a commit's) as a value of
+  co.fwoar.moldable.db, under `schema` (datascript's form)."
+  [stored schema]
   (let [own (to-install stored schema)]
     (Value. (if (seq own) (dh/db-with stored own) stored) stored schema)))
 
@@ -173,8 +182,9 @@
         (reset! schema new)
         (update out :tx-data #(remove own? %))))))
 
-(defn- stored
-  "The schema a store holds, in datascript's form."
+(defn stored
+  "The schema a store holds (a stored Datahike database's), in datascript's form: empty
+  while none was written to it."
   [value]
   (into {} (for [[a e] (:ident-ref-map value) :when (>= e schema-id)]
              [a (schema/kept (get (:schema value) a))])))

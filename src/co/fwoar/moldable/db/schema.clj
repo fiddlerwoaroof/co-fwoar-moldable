@@ -27,6 +27,26 @@
   [a b]
   (= (update-vals (or a {}) kept) (update-vals (or b {}) kept)))
 
+(defprotocol LaidOver
+  "A database value of an engine that is not datascript, over which a transaction can be
+  laid under another schema."
+  (-with-schema [db schema tx-data] "-> the value; nothing is written"))
+
+(defn- under
+  "A datascript value under another schema, numbered on from where it was."
+  [db schema]
+  (if (same? schema (:schema db))
+    db
+    (assoc (db/from-datoms (db/datoms db :eavt) schema) :max-tx (:max-tx db) :max-eid (:max-eid db))))
+
+(defn with
+  "The value `db` with `tx-data` laid over it, its schema being `schema` (datascript's form)
+  from this transaction on: what `transact!` would write, written nowhere."
+  [db schema tx-data]
+  (if (satisfies? LaidOver db)
+    (-with-schema db schema tx-data)
+    (db/db-with (under db schema) tx-data)))
+
 (defn transact!
   "Transact `tx-data` through `conn`, the database's schema being `schema` (datascript's
   form) from this transaction on. -> {:tx-data datoms …}."
