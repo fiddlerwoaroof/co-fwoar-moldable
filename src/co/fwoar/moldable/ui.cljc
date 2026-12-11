@@ -200,7 +200,7 @@
 
 (def ^:private doc-keys
   #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
-    :ui/commands :ui/translators :ui/view})
+    :ui/commands :ui/translators :ui/view :ui/as-of})
 
 (def ^:private source-keys #{:query :inputs :doc :from :relation})
 
@@ -1235,7 +1235,7 @@
   [node]
   (:ui/deps (meta node)))
 
-(def ^:private uncacheable-needs #{:import :schema :facts :model-registry})
+(def ^:private uncacheable-needs #{:import :schema :facts :history :model-registry})
 (def ^:private gated-needs #{:page :text :listing :search :models})
 
 (defn cache-key
@@ -1759,6 +1759,9 @@
                   (not (and (map? (:ui/state doc)) (every? keyword? (keys (:ui/state doc))))))
          [{:path [:ui/state] :message "must be a map of slot -> initial value"}])
        (check-slots doc)
+       (when (and (contains? doc :ui/as-of)
+                  (not (and (keyword? (:ui/as-of doc)) (contains? (:ui/state doc) (:ui/as-of doc)))))
+         [{:path [:ui/as-of] :message "must name a slot of :ui/state: the one that holds the moment the document is drawn as of"}])
        (if-not (or (nil? (:ui/components doc)) (map? (:ui/components doc)))
          [{:path [:ui/components] :message "must be a map of tag -> {:doc :props :sources :layout}"}]
          (apply concat (for [[tag d] (:ui/components doc)] (check-composite [:ui/components tag] tag d))))
@@ -3600,6 +3603,52 @@
                                             "</td></tr>")))
                               "</tbody></table>"))
                        (apply str (map form-html forms))))
+                "</div>"))})
+
+;; The past. What an object was said to be, when, and what said it, is the application's to
+;; give (:history) — only a store that keeps its history can; a graph of the present alone
+;; says so. The component shows a value with where it came from.
+
+(capability! :history
+  "(fn [x]) -> what the graph has said over time of an object (x its ref) or of one fact (x a reference to it, in the application's form): {\"of\" what x names \"rows\" [{\"attr\" \"value\" (as text) \"from\" (what asserted it, and when) \"until\" (what retracted it, or nil while it holds) \"reference\" (the fact's name for good, or nil)} ...]}, {\"empty\" why} where there is nothing to show (no history is kept here), or nil where the application does not say."
+  (fn [env] (fn [x] (when-let [f (:history (:given env))] (f x)))))
+
+(register! :history-of
+  {:kind :control
+   :doc "what the graph has said over time of an object, or of one fact: each value, what asserted it and what retracted it, and the name it is cited by for good"
+   :props {:slot   {:type :slot :doc "the slot that holds the object (its ref) or a reference to a fact"}
+           :object {:type :object :doc "the object itself (in a view of an object): a ref, or [:state slot]"}}
+   :needs #{:history}
+   :prepare (fn [{:keys [history]} {:keys [slot object]} _]
+              (let [held (or (when (string? object) object)
+                             (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+                    found (when (seq held) (history held))]
+                (cond
+                  (not (seq held)) {}
+                  (nil? found) {"empty" "history is not shown here"}
+                  (get found "empty") {"empty" (str (get found "empty"))}
+                  :else {"of" (str (get found "of"))
+                         "columns" ["attribute" "value" "asserted" "retracted" "cited as"]
+                         "rows" (vec (for [{:strs [attr value from until reference]} (get found "rows")]
+                                       {"cells" [(str attr) (str value) (str from) (str (or until "")) (str (or reference ""))]
+                                        "holds" (nil? until)}))})))
+   :html (fn [{:strs [empty of columns rows]} _ _ _]
+           (str "<div class=\"ui-history ui-part\">"
+                (cond
+                  empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
+                  (nil? of) ""
+                  :else
+                  (str "<p class=\"ui-import-what mono\">" (esc of) (when (empty? rows) " · nothing was said of it") "</p>"
+                       (when (seq rows)
+                         (str "<table class=\"ui-edit-table\"><thead><tr>"
+                              (apply str (for [c columns] (str "<th>" (esc c) "</th>")))
+                              "</tr></thead><tbody>"
+                              (apply str
+                                     (for [{:strs [cells holds]} rows]
+                                       (str "<tr" (when-not holds " class=\"ui-history-retracted\"") ">"
+                                            (apply str (map-indexed (fn [i c] (str "<td" (when (#{0 4} i) " class=\"mono\"") ">" (esc c) "</td>")) cells))
+                                            "</tr>")))
+                              "</tbody></table>"))))
                 "</div>"))})
 
 ;; Importing data. The file is the application's to keep and read (the :import

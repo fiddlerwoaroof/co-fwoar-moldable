@@ -168,6 +168,26 @@
 
 (def ^:private output-cache (ui/make-output-cache))
 
+(defn- in-time
+  "A document that says which slot holds a moment (:ui/as-of) is drawn, while the slot
+  holds one, over the graph as it was then: what the application gives as :as-of ((fn
+  [moment]) -> the snapshot then, cut down to the reader as now). Where it gives none,
+  or cannot go back to that moment, the document draws as that problem — never over the
+  present instead. -> [snapshot doc]."
+  [snapshot doc given]
+  (let [slot (when (map? doc) (:ui/as-of doc))
+        held (when slot
+               (let [v (get given (name slot) (get given slot (get-in doc [:ui/state slot])))]
+                 (when (and (string? v) (seq v)) (if (ui/value? v) (subs v 1) v))))]
+    (if-not held
+      [snapshot doc]
+      (try
+        (if-let [then (:as-of *given*)]
+          [(then held) doc]
+          [snapshot (ex-info (str "this UI is to be drawn as of " held ", and only the present is held here") {})])
+        (catch clojure.lang.ExceptionInfo e
+          [snapshot (ex-info (str "as of " held ": " (ex-message e)) {})])))))
+
 (defn page
   "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
   \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table
@@ -178,7 +198,7 @@
   [snapshot name given grant]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
-          doc  (read-doc name)
+          [snapshot doc] (in-time snapshot (read-doc name) given)
           bad? (instance? Exception doc)
           {:keys [title html state regions] found :problems}
           (if bad?
@@ -211,7 +231,7 @@
   ([snapshot name given grant known-tokens]
    (when-let [text (source name)]
      (let [{:keys [components problems]} (library)
-           doc  (read-doc name)
+           [snapshot doc] (in-time snapshot (read-doc name) given)
            bad? (instance? Exception doc)
            {:keys [title records state regions] found :problems}
            (if bad?
@@ -249,7 +269,7 @@
   ([snapshot name given grant known-tokens]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
-          doc  (read-doc name)
+          [snapshot doc] (in-time snapshot (read-doc name) given)
           out  (if (instance? Exception doc)
                  {"title" name "state" {} "table" (ui/table {} (:db snapshot)) "regions" {}
                   "problems" [{"path" [] "message" (ex-message doc)}]}
@@ -370,7 +390,7 @@
 ;; ------------------------------------------------------------------ designing
 
 (def ^:private key-order
-  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
+  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/as-of :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
    :ui/components :ui/layout])
 
 (defn print-doc
