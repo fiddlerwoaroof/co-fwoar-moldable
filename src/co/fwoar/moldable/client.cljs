@@ -1505,9 +1505,19 @@
                            (.preventDefault ev)
                            (js/clearTimeout @resting)
                            (.blur gadget)
-                           (run-command! (conj (js->clj (js/JSON.parse (dom/data gadget "enter-command")))
-                                               {"value" (.-value gadget)})
-                                         {} gadget))))))))
+                           ;; (data-enter-with names a field of the same frame —
+                           ;; data-field — whose value follows what was typed: a
+                           ;; choice shown beside the field; lacking one, the
+                           ;; command asks for the argument as for any other)
+                           (let [with  (dom/data gadget "enter-with")
+                                 other (when (seq with)
+                                         (some (fn [el] (when (= with (dom/data el "field")) el))
+                                               ($$ root "[data-field]")))
+                                 more  (some-> other .-value str str/trim not-empty)]
+                             (run-command! (cond-> (conj (js->clj (js/JSON.parse (dom/data gadget "enter-command")))
+                                                         {"value" (.-value gadget)})
+                                             more (conj {"value" more}))
+                                           {} gadget)))))))))
       (long-press! root presentation-at)
       (drag-and-drop! root presentation-at)
       (doseq [[_ f] @attached] (f root)))))
