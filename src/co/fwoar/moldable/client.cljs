@@ -355,7 +355,7 @@
   "Do one effect -> a promise of whether the state changed. `at` is the element
   the command came from (a gadget, or the presentation a translator fired on):
   the effects that act on a view find the view from it."
-  [[effect a b c] at]
+  [[effect a b c :as form] at]
   (let [done    (fn [changed?] (js/Promise.resolve (boolean changed?)))
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
@@ -494,8 +494,9 @@
                    (when path (swap! rt assoc-in [:state a] path))
                    (done path))
       ;; an effect the application added (`effect!`)
+      ;; (it is given every argument its command binds, however many)
       (if-let [f (get @effects effect)]
-        (-> (js/Promise.resolve (f [a b c] at)) (.then boolean))
+        (-> (js/Promise.resolve (f (vec (rest form)) at)) (.then boolean))
         (done false)))))
 
 (defn- strict-fields-settled!
@@ -695,6 +696,13 @@
            (.then (fn [changed?] (when changed? (redraw!))))
            (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
+
+(defn run-accepted!
+  "Run a command whose values the reader has already given, where they were asked
+  for in a particular way (a note edited where it is, a page in its editor): it
+  is run with them as they are, and asks in no sheet. -> a promise."
+  [command at]
+  (run-command! command {::accepted true} at))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
