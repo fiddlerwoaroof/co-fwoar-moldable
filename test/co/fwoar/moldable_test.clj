@@ -2023,3 +2023,26 @@
           (is (= "rename" (interact/keyed-command (env ["edit"] {}) "r" [] false)))
           (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
           (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))
+
+(deftest a-menu-changes-what-an-object-holds
+  (adapt!)
+  (let [doc  {:ui/state   {:task "task:a"}
+              :ui/sources {:statuses {:query '[:find ?v :where [_ :person/name ?v]]}
+                           :status   {:query '[:find ?v :where [?e :person/id "ada"] [?e :person/name ?v]]}
+                           :none     {:query '[:find ?v :where [?e :person/id "zz"] [?e :person/name ?v]]}}
+              :ui/layout  [:stack
+                           [:menu {:source :statuses :current :status
+                                   :command [:change [:state :task] ":task/status"]}]]}
+        html (fn [doc] (:html (ui/render {:db db :schema {}} doc {:state (:ui/state doc)})))]
+    (testing "choosing runs the command, given what is held now and then the choice"
+      (is (str/includes? (html doc) "data-value-command=\"[&quot;change&quot;,&quot;task:a&quot;,"))
+      (is (str/includes? (html doc) "&quot;Ada&quot;]\"")))
+    (testing "it begins on what is held now, with no empty choice"
+      (is (str/includes? (html doc) "<option value=\"Ada\" selected>"))
+      (is (not (str/includes? (html doc) ">—</option>"))))
+    (testing "holding nothing, it begins on an empty choice and the change is from nothing"
+      (let [h (html (assoc-in doc [:ui/layout 1 1 :current] :none))]
+        (is (str/includes? h ">—</option>"))
+        (is (str/includes? h "null]\""))))
+    (testing "a menu with no command still only holds its choice"
+      (is (not (str/includes? (html (update-in doc [:ui/layout 1 1] dissoc :command :current)) "data-value-command"))))))

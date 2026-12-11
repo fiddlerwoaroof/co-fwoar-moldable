@@ -4022,15 +4022,17 @@
 
 (register! :menu
   {:kind :view
-   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent) — whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
+   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent). Given a :command, choosing runs it (with :current, a menu that changes what an object holds: [:menu {:source :statuses :current :status :command [:change [:prop :object] \":task/status\"]}]). Otherwise it is one whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
    :props {:source   {:type :source :required true :doc "what to choose among: value, label"}
            :label    {:type :string :doc "a label before it"}
+           :command  {:type :command :doc "a command run when one is chosen, the choice its last argument — after the :current value, where that is given: [:change [:prop :object] \":task/status\"] becomes [:change object attribute current chosen]"}
+           :current  {:type :source :doc "with :command: a source whose first value is what is held now — the menu begins on it, and the command is given it before the choice (what a change is from)"}
            :initial  {:type :source :doc "what is chosen to begin with: this source's first value, where it is one of the options (else the first row)"}
            :remember {:type :string :doc "a name the port keeps the last choice accepted here under, to begin with it the next time (where it is still one of the options)"}}
    :provides {:value {:doc "the value chosen (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [source initial]} _] (if-let [v (menu-choice source initial)] [[v]] []))}}
    ;; a menu holding its choice, provided under its live name
-   :prepare (fn [_ {:keys [source label as initial remember]} _]
+   :prepare (fn [_ {:keys [source label as initial remember command current]} _]
               (cond-> (view-pane source
                                  (fn [source]
                                    (let [options (vec (for [[value shown] (rows-of source)]
@@ -4039,11 +4041,21 @@
                                                                             (some? shown) shown
                                                                             (map? value)  (or (:title value) (:ref value))
                                                                             :else         value))}))]
-                                     {"gadget" (gadget "option-pane"
-                                                       :options options
-                                                       :value (menu-choice source initial)
-                                                       :remember remember
-                                                       :live (when as (live-name as :value)))})))
+                                     {"gadget" (if command
+                                                 ;; a menu that acts: it shows what is held now, and
+                                                 ;; another choice runs the command with both
+                                                 (let [now  (when current (some-> (rows-of current) ffirst option-value))
+                                                       held (when (some #(= now (get % "value")) options) now)]
+                                                   (gadget "option-pane"
+                                                           :value-changed (plain (cond-> command current (conj now)))
+                                                           :options options
+                                                           :none (when-not held "")
+                                                           :value held))
+                                                 (gadget "option-pane"
+                                                         :options options
+                                                         :value (menu-choice source initial)
+                                                         :remember remember
+                                                         :live (when as (live-name as :value))))})))
                 label (assoc "label" label)))
    :html (fn [{:strs [label] g "gadget"} _ {:keys [as]} _]
            (str "<label class=\"ui-input ui-select\">"
