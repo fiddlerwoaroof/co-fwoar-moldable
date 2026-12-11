@@ -2107,3 +2107,34 @@
         (is (str/includes? h "null]\""))))
     (testing "a menu with no command still only holds its choice"
       (is (not (str/includes? (html (update-in doc [:ui/layout 1 1] dissoc :command :current)) "data-value-command"))))))
+
+(deftest a-tree-shows-each-object-by-its-view
+  (adapt!)
+  (let [library {:person-brief {:presents :person :title "Brief" :props {:object {:type :object}}
+                                :sources {:name {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                                :layout [:stat {:source :name}]}}
+        doc     {:ui/title "Who knows whom"
+                 :ui/sources {:known {:query '[:find ?k ?p :where [?p :person/knows ?k]]}}
+                 :ui/layout [:stack
+                             [:tree {:source :known}]
+                             [:tree {:source :known :view "person-brief"}]
+                             [:tree {:source :known :view "no-such-view"}]]}
+        html    (:html (ui/render {:db db :schema {}} doc {:library library}))
+        kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
+        trees   (vec (re-seq #"<ul class=\"g-tree[^\"]*\">.*?</ul></li></ul>" html))]
+    (is (empty? (ui/check doc library)))
+    (testing "with no view named a tree is as it was: each node its link"
+      (is (str/starts-with? (trees 0) "<ul class=\"g-tree\"><li><a class=\"wl g-ent\""))
+      (is (nil? (get-in (nth kids 0) ["nodes" 0 "pane"]))))
+    (testing "with a view named each node is that view of it, parent and child alike"
+      (is (str/starts-with? (trees 1) "<ul class=\"g-tree ui-tree-views\"><li><figure class=\"dl-block ui-view ui-stat\""))
+      (is (= 2 (count (re-seq #"ui-stat-value" (trees 1)))))
+      (is (str/includes? (trees 1) "</figure><ul><li><figure") "the child is nested under its parent")
+      (is (= "person-brief" (get-in (nth kids 1) ["nodes" 0 "view"])))
+      (is (= "Ada" (get-in (nth kids 1) ["nodes" 0 "item" "title"])))
+      (is (str/includes? (pr-str (get-in (nth kids 1) ["nodes" 0 "pane"])) "\"value\" \"Ada\"") "the node carries its view's pane")
+      (is (= "person-brief" (get-in (nth kids 1) ["nodes" 0 "children" 0 "view"]))))
+    (testing "an object with no such view keeps its link"
+      (is (str/starts-with? (trees 2) "<ul class=\"g-tree ui-tree-views\"><li><a class=\"wl g-ent\""))
+      (is (nil? (get-in (nth kids 2) ["nodes" 0 "pane"]))))))
+
