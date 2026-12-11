@@ -357,6 +357,140 @@
       (is (= ["person-card" "person-card"] (map #(get % "view") (get (nth kids 5) "items"))))
       (is (= 1 (count (get (nth kids 6) "children")))))))
 
+(deftest a-view-has-commands-and-translators-of-its-own
+  (adapt!)
+  (let [friends {:presents :person :title "Friends" :props {:object {:type :object :required true}}
+                 :sources {:known {:query '[:find ?k :in $ ?p :where [?p :person/knows ?k]] :inputs [[:prop :object]]}}
+                 :commands {:greet {:doc "Greet them" :args [[:who :person]] :do [[:describe :who]]}}
+                 :translators [{:from :person :gesture :select :command [:greet :object]}
+                               {:from :person :gesture :menu :command [:inspect :object]
+                                :when '[:find ?k . :in $ ?p :where [?k :person/knows ?p]]}]
+                 :layout [:stack
+                          [:list {:source :known}]
+                          [:button {:command [:greet [:prop :object]] :label "Greet"}]]}
+        ;; a view that is all of another's drawing, with a table of its own too
+        wrapped {:presents :person :title "Wrapped" :order 70 :props {:object {:type :object :required true}}
+                 :translators [{:from :person :gesture :describe :command [:open :object]}]
+                 :layout [:person-friends {:object [:prop :object]}]}
+        plain   {:presents :person :title "Card" :order 80 :props {:object {:type :object}}
+                 :layout [:heading {:level 3} "a person"]}
+        library {:person-friends friends :person-wrapped wrapped :person-card plain}
+        doc     {:ui/title "People"
+                 :ui/state {:who "ada"}
+                 :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+                 :ui/commands {:pick {:doc "Show them" :args [[:who :person]] :do [[:set :who :who]]}
+                               :greet {:doc "The document's own greeting" :args [[:who :person]] :do [[:set :who :who]]}}
+                 :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+                 :ui/layout [:stack
+                             [:table {:source :people}]
+                             [:person-friends {:object "ada"}]
+                             [:person-wrapped {:object "ada"}]
+                             [:object-view {:object [:state :who] :view "person-friends"}]]}
+        snap    {:db db :schema {}}
+        table   (ui/table doc db library)
+        env     {:table table :context "command" :tested {}}
+        grace   {:type "person" :object "grace"}
+        inside  (assoc grace :views ["person-friends"])
+        winner  (fn [p g] (get (:t (first (interact/applicable env p g))) "command"))]
+    (testing "a composite's :commands and :translators are checked as a document's are"
+      (is (empty? (ui/check doc library)))
+      (is (empty? (ui/check-composite [] :person-friends friends)))
+      (is (= [[:translators 0 :command]]
+             (map :path (ui/check-composite [] :v (assoc friends :translators [{:from :person :command [:pick :object]}]))))
+          "a view's translator names one of its own commands or one every UI has, never a document's")
+      (is (= [[:commands :greet :do 0]]
+             (map :path (ui/check-composite [] :v (assoc-in friends [:commands :greet :do] [[:nope]])))))
+      (is (= [[:commands :greet :key] [:commands :greet :menu]]
+             (map :path (ui/check-composite [] :v (update-in friends [:commands :greet] assoc :key "g" :menu "Object"))))
+          "a view's own command has no key and no place in the frame")
+      (is (= [[:translators]] (map :path (ui/check-composite [] :v (assoc friends :translators {})))))
+      (is (= [[:commands]] (map :path (ui/check-composite [] :v (assoc wrapped :commands [])))))
+      (is (= 1 (count (ui/load-library {"person-friends" (pr-str friends) "bad" (pr-str (assoc friends :commands []))})))
+          "a view whose table does not check is left out of the library"))
+    (testing "the table a document's UI runs on gains them: the command under the view's name, the translators marked"
+      (is (= "Greet them" (get-in table ["commands" "person-friends.greet" "doc"])))
+      (is (= "The document's own greeting" (get-in table ["commands" "greet" "doc"])) "a document's by the same name is another command")
+      (is (= [{"view" "person-friends" "command" ["person-friends.greet" "object"] "doc" "Greet them"}
+              {"view" "person-friends" "command" ["inspect" "object"] "tested" true
+               "doc" "Inspect: its views, and where they lead"}
+              {"view" "person-wrapped" "command" ["open" "object"] "doc" "Open the page"}]
+             (for [t (get table "translators") :when (get t "view")]
+               (select-keys t ["view" "command" "tested" "doc"]))))
+      (is (= (get (ui/table doc db) "translators")
+             (vec (remove #(get % "view") (get table "translators"))))
+          "after the document's and the global table's: their ids are what they were")
+      (is (= (ui/table doc db) (ui/table doc db {:person-card plain})) "a view with no table of its own adds nothing"))
+    (testing "a view's translator applies only inside the view, and there outranks the document's"
+      (is (= ["pick" "object"] (winner grace "select")) "outside: the document's")
+      (is (= ["person-friends.greet" "object"] (winner inside "select")) "inside: the view's")
+      (is (= ["describe" "object"] (winner inside "describe")) "what the view does not say is as it was")
+      (is (= ["open" "object"] (winner (assoc grace :views ["person-friends" "person-wrapped"]) "describe"))
+          "a view around it says it")
+      (is (= ["person-friends.greet" "object"] (winner (assoc grace :views ["person-friends" "person-wrapped"]) "select")))
+      (is (= ["pick" "object"] (winner (assoc grace :views ["person-card"]) "select")) "another view's does not apply")
+      (let [both (assoc-in table ["translators"]
+                           (conj (get table "translators")
+                                 {"id" 99 "view" "person-wrapped" "from" "person" "to" "command" "gesture" "select"
+                                  "priority" 0 "command" ["open" "object"]}))
+            win  (fn [views] (get (:t (first (interact/applicable (assoc env :table both) (assoc grace :views views) "select")))
+                                  "command"))]
+        (is (= ["person-friends.greet" "object"] (win ["person-friends" "person-wrapped"])) "of two views, the inner one's")
+        (is (= ["open" "object"] (win ["person-wrapped" "person-friends"]))))
+      (is (= ["pick" "object"]
+             (get (:t (first (interact/applicable
+                              (assoc env :table (assoc-in table ["translators" 0 "priority"] 5)) inside "select")))
+                  "command"))
+          "priority still comes first")
+      (is (some #(= "Greet them" (:label %)) (interact/menu-items env inside)))
+      (is (not-any? #(= "Greet them" (:label %)) (interact/menu-items env grace)))
+      (is (= {:type "person" :object "grace" :views ["person-friends"] :json {"type" "person" "object" "grace" "views" ["person-friends"]}}
+             (interact/presentation {"type" "person" "object" "grace" "views" ["person-friends"]}))
+          "a pane's presentation says its views"))
+    (testing "its tested translators are answered with the document's, by the same ids"
+      (let [id (some #(when (and (get % "tested") (get % "view")) (get % "id")) (get table "translators"))]
+        (is (= {(str id) {"grace" true}} (ui/applicable snap doc ["ada" "grace"] library)))
+        (is (= {} (ui/applicable snap doc ["ada" "grace"])))
+        (is (= [["inspect" "object"]]
+               (for [{:keys [t]} (interact/applicable (assoc env :tested {(str id) {"grace" true}}) inside "menu")
+                     :when (get t "view")]
+                 (get t "command"))))))
+    (testing "what the view draws says it is inside the view; a command its layout names is its own"
+      (let [html (:html (ui/render snap doc {:library library}))]
+        (is (= 2 (count (re-seq #"<div data-scope=\"person-friends\" class=\"ui-stack\">" html)))
+            "placed in the layout, and found by an :object-view")
+        (is (= 1 (count (re-seq #"<div data-scope=\"person-friends person-wrapped\" class=\"ui-stack\">" html)))
+            "a view that is all of another's drawing: both, the inner first")
+        (is (= 3 (count (re-seq #"data-command=\"\[&quot;person-friends.greet&quot;,&quot;ada&quot;\]\"" html))))
+        (is (str/includes? html ">Greet</button>"))
+        (is (not (str/includes? (:html (ui/render snap (assoc doc :ui/layout [:person-card {:object "ada"}]) {:library library}))
+                                "data-scope"))
+            "a view with no table of its own is drawn as it was")
+        (is (= html (str "<div class=\"ui-root\">" (ui/record->html (:records (ui/render-records snap doc {:library library}))) "</div>"))
+            "and the output records draw the same")))
+    (testing "a pane has no elements to read: its presentations say the views they are in"
+      (let [tree (ui/panes snap doc {:library library})
+            kids (get-in tree ["root" "children"])
+            item (fn [pane] (get-in pane ["children" 0 "items" 0]))]
+        (is (= table (get tree "table")) "the pane tree's table is the same one")
+        (is (nil? (get-in (nth kids 0) ["rows" 0 0 "views"])) "the document's own table: none")
+        (is (= ["person-friends"] (get (or (get (item (nth kids 1)) "item") (item (nth kids 1))) "views")))
+        (is (= ["person-friends" "person-wrapped"] (get (or (get (item (nth kids 2)) "item") (item (nth kids 2))) "views")))
+        (is (= ["person-friends"] (get (or (get (item (get (nth kids 3) "pane")) "item") (item (get (nth kids 3) "pane"))) "views"))
+            "in a view an :object-view found")
+        (is (= ["person-friends.greet" "ada"]
+               (get-in (nth kids 1) ["children" 1 "gadget" "activate"])))))
+    (testing "designed as a document, a view's table is the document's; saved, the view's again"
+      (let [as-doc (ui/view->doc :person-friends friends)]
+        (is (= (:commands friends) (:ui/commands as-doc)))
+        (is (= (:translators friends) (:ui/translators as-doc)))
+        (is (empty? (ui/check as-doc library)))
+        (is (= (select-keys friends [:commands :translators]) (select-keys (ui/doc->view as-doc) [:commands :translators])))
+        (is (= [[:ui/commands :greet :keys]]
+               (map :path (ui/check (assoc-in as-doc [:ui/commands :greet :keys] "cmd+g") library))))
+        (is (empty? (ui/check (assoc-in as-doc [:ui/commands :greet :do] [[:set :elsewhere :who]]) library))
+            "a slot it sets is the document's it is drawn in")
+        (is (= [[:ui/types]] (map :path (ui/check (assoc as-doc :ui/types {:x {:isa :entity}}) library))))))))
+
 (deftest plain-values-are-inspected-and-problems-are-data
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
@@ -453,6 +587,71 @@
           (is (= [true true] (map #(contains? % "pane") (get p "views"))))
           (is (nil? (get p "tabs")))))
       (finally (swap! ui/registry dissoc :test-mark)))))
+
+(deftest a-value-that-says-its-kind-is-asked-for-through-the-view-that-edits-it
+  (adapt!)
+  (let [snap  {:db db :schema {}}
+        ;; two views that edit a kind of value: one of gadgets a port draws, one an
+        ;; HTML island
+        lib   {:prose-editor {:doc "prose, in a box of several lines" :edits "prose" :title "Prose"
+                              :props {:value {:type :string}}
+                              :value :edited
+                              :sources {:edited {:from :box :relation :value}}
+                              :layout [:field {:as :box :lines 4 :value [:prop :value]}]}
+               :rows-editor  {:doc "rows" :edits "rows" :title "Rows"
+                              :props {:value {:type :string}}
+                              :value :edited
+                              :sources {:edited {:from :table :relation :value}}
+                              :layout [:grid {:as :table :rows [:prop :value] :columns ["a" "b"]}]}}
+        specs [["title" "any"] ["detail" "any" "prose"] ["more" "any" "prose"] ["rows" "any" "rows"] ["odd" "any" "no-such"]]
+        held  {"detail" "as it was" "rows" "[[\"x\" \"y\"]]"}
+        {:keys [doc args]} (ui/signature-view db nil specs held "File it" {:library lib})
+        html  (:html (ui/render snap doc {:library lib}))]
+    (testing "the document's commands may say the kind of a value"
+      (let [doc (fn [args] {:ui/title "t" :ui/layout [:stack]
+                            :ui/commands {:file {:doc "File" :args args :do [[:navigate :detail]]}}})]
+        (is (empty? (ui/check (doc [[:detail :any "prose"]]) lib)))
+        (is (seq (ui/check (doc [[:detail :entity "prose"]]) lib)) "only a value has a kind")
+        (is (seq (ui/check (doc [[:detail :any :prose]]) lib)) "a kind is a string")
+        (is (= [["detail" "any" "prose"]]
+               (get-in (ui/table (doc [[:detail :any "prose"]]) db lib) ["commands" "file" "args"]))
+            "and the table every port reads says it")))
+    (testing "the view stands in the sheet in the field's place, named for the argument"
+      (is (empty? (ui/check doc lib)))
+      (is (= {"title" "arg-0/value" "detail" "arg-1/value" "more" "arg-2/value" "rows" "arg-3/value" "odd" "arg-4/value"} args))
+      (is (str/includes? html "<textarea rows=\"4\" data-live=\"arg-2/value\"") "two of one kind, each under its own name")
+      (is (str/includes? html "<span class=\"ui-label\">detail</span>"))
+      (is (str/includes? html "class=\"ui-grid-value\" data-live=\"arg-3/value\""))
+      (is (str/includes? html "<input type=\"text\" data-live=\"arg-0/value\"") "a value of no kind: a plain field")
+      (is (str/includes? html "<input type=\"text\" data-live=\"arg-4/value\"") "a kind no view edits: a plain field"))
+    (testing "with no library given, as before: a field for each"
+      (is (= (ui/signature-view db nil (mapv #(vec (take 2 %)) specs) held "File it")
+             (ui/signature-view db nil specs held "File it"))))
+    (testing "a port's sheet holds the view as panes; one it could not draw (an HTML island) is a plain field there"
+      (let [tree    (ui/accept-panes snap lib :file {"detail" {"value" "as it was"} "rows" {"value" "[]"}} {:specs specs :doc "File it"})
+            gadgets (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")))
+            by-live (into {} (for [g gadgets] [(get g "live") g]))]
+        (is (= args (get tree "args")))
+        (is (= ["text-area" "as it was"] ((juxt #(get % "class") #(get % "value")) (by-live "arg-1/value"))))
+        (is (= "text-area" (get (by-live "arg-2/value") "class")))
+        (is (= ["text-field" "[]"] ((juxt #(get % "class") #(get % "value")) (by-live "arg-3/value"))))))
+    (testing "the view by itself, for a port: its panes and where its value is read"
+      (let [tree (ui/edit-panes snap lib "prose" "said" {})]
+        (is (= "Prose" (get tree "title")))
+        (is (= "box/value" (get tree "value")))
+        (is (= "said" (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")) first (#(get % "value"))))))
+      (is (nil? (ui/edit-panes snap lib "rows" "[]" {})) "an island holds nothing a port could read")
+      (is (nil? (ui/edit-panes snap lib "no-such" nil {}))))
+    (testing "an instance named in a document is read as any component that provides data"
+      (let [doc {:ui/title "t"
+                 :ui/sources {:said {:from :mine :relation :value}}
+                 :ui/layout [:stack [:prose-editor {:as :mine :value "x"}] [:prose-editor {:as :yours}]]}
+            html (:html (ui/render snap doc {:library lib}))]
+        (is (empty? (ui/check doc lib)))
+        (is (str/includes? html "<textarea rows=\"4\" data-live=\"mine/value\""))
+        (is (str/includes? html "<textarea rows=\"4\" data-live=\"yours/value\""))
+        (is (= "mine/value" (:value (ui/edit-view :prose-editor (:prose-editor lib) "x" :mine))))
+        (is (seq (ui/check (assoc doc :ui/layout [:stack [:prose-editor {:as "mine"}]]) lib)) "a name is a keyword")))))
 
 (deftest a-command-no-view-accepts-is-asked-for-by-its-signature
   (adapt!)
@@ -1293,6 +1492,68 @@
         (is (str/includes? (:html (ui/render snap md {:text text-fn :cache c :cap-version 2 :stats s-v2})) "Heading"))
         (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))))
 
+(deftest a-pane-tree-leaves-out-the-panes-its-caller-holds
+  (adapt!)
+  (let [doc {:ui/title "Rec"
+             :ui/state {:a "ada" :b "grace"}
+             :ui/sources {:qa {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :a]]]}
+                          :qb {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :b]]]}}
+             :ui/layout [:stack
+                         [:row
+                          [:table {:source :qa :title "A"}]
+                          [:table {:source :qb :title "B"}]]
+                         [:region {:name "aside"} [:label {:source :qa} "Side:"]]]}
+        snap   {:db db :schema {}}
+        cache  (ui/make-output-cache)
+        plain  (fn plain [x] ; a tree without what only a record says
+                 (cond (map? x)    (into {} (for [[k v] (dissoc x "uid" "token")] [k (plain v)]))
+                       (vector? x) (mapv plain x)
+                       :else x))
+        held   (fn held [x acc] ; {uid [token pane]} of every pane in a tree
+                 (cond (map? x)    (reduce #(held %2 %1)
+                                           (if (get x "token") (assoc acc (get x "uid") [(get x "token") x]) acc)
+                                           (vals (dissoc x "props")))
+                       (vector? x) (reduce #(held %2 %1) acc x)
+                       :else acc))
+        put    (fn put [x has] ; each pane left out put back
+                 (cond (and (map? x) (get x "reuse")) (second (has (get x "uid")))
+                       (map? x)    (into {} (for [[k v] x] [k (put v has)]))
+                       (vector? x) (mapv #(put % has) x)
+                       :else x))]
+    (testing "asked for no tokens, a tree says none (and is the tree it always was)"
+      (let [t (ui/panes snap doc {:cache cache})]
+        (is (empty? (held (get t "root") {})))
+        (testing "with them, it is the same tree, each pane saying its uid and token"
+          (let [r (ui/panes snap doc {:cache cache :known-tokens {}})]
+            (is (= (get t "root") (plain (get r "root"))))
+            (is (= "root" (get-in r ["root" "uid"])))
+            (is (string? (get-in r ["root" "token"])))
+            (is (= ["aside"] (get r "regions")))))
+        (testing "and the tree with none is still what the cache gives one asked for with none"
+          (is (= t (ui/panes snap doc {:cache cache}))))))
+    (testing "a pane the caller holds is left out, wherever it is; one that changed is sent"
+      (let [r1    (ui/panes snap doc {:cache cache :known-tokens {}})
+            has   (held (get r1 "root") {})
+            known (into {} (for [[uid [tok]] has] [uid tok]))
+            r2    (ui/panes snap doc {:state {:b "ada"} :cache cache :known-tokens known})
+            kids  (get-in r2 ["root" "children"])]
+        (is (nil? (get-in r2 ["root" "reuse"])) "the root reads :b through its row")
+        (is (= {"reuse" true} (select-keys (get-in kids [0 "children" 0]) ["reuse" "tag"])) "the table of :a")
+        (is (= "table" (get-in kids [0 "children" 1 "tag"])) "the table of :b is drawn again")
+        (is (true? (get-in kids [1 "reuse"])) "the region")
+        (is (= ["aside"] (get r2 "regions")) "a region left out is still named")
+        (is (= (get (ui/panes snap doc {:state {:b "ada"}}) "root")
+               (plain (put (get r2 "root") has)))
+            "what was left out put back, it is the tree drawn whole")
+        (testing "nothing changed: the whole tree is one the caller holds"
+          (is (= {"uid" "root" "token" (get known "root") "reuse" true}
+                 (get (ui/panes snap doc {:cache cache :known-tokens known}) "root"))))
+        (testing "a token the server would not give is not believed"
+          (is (nil? (get-in (ui/panes snap doc {:cache cache :known-tokens (assoc known "root" "0:0")})
+                            ["root" "reuse"]))))))))
+
 (deftest render-records-and-incremental-reuse
   (adapt!)
   (let [doc {:ui/title "Rec"
@@ -1451,3 +1712,15 @@
     (is (empty? (problems '[(or-join [?v ?chosen] (and [?v :venue/in ?chosen] [(some? ?chosen)]) [?chosen :venue/in ?v])]))
         "a branch that binds by a pattern may test too")
     (is (empty? (problems '[(or [?v :venue/open true] (open ?v))])) "a rule's call binds")))
+
+(deftest a-button-acts-on-what-a-slot-holds
+  ;; an argument of a button's command written [:state slot] is what the slot holds when
+  ;; the button is drawn — so a view's button acts on the object the view presents
+  (let [doc  {:ui/title "Task"
+              :ui/state {:task nil}
+              :ui/layout [:button {:command [:change [:state :task] ":task/status" "open" "doing"] :label "Start"}]}
+        html (fn [state] (:html (ui/render {:db (d/empty-db) :schema {}} doc {:state state})))]
+    (is (empty? (ui/check doc nil)))
+    (is (str/includes? (html {:task "task:a"})
+                       "data-command=\"[&quot;change&quot;,&quot;task:a&quot;,"))
+    (is (str/includes? (html {}) "[&quot;change&quot;,null,") "an empty slot gives the command nothing to act on")))

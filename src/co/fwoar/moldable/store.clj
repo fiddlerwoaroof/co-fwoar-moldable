@@ -199,7 +199,7 @@
        "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                          {"path" (mapv pr-str path) "message" message}))
        "state"    (ui/plain (or state {}))
-       "table"    (ui/table (if bad? {} doc) (:db snapshot))
+       "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
        "source"   text})))
 
 (defn page-records
@@ -232,15 +232,18 @@
         "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                           {"path" (mapv pr-str path) "message" message}))
         "state"    (ui/plain (or state {}))
-        "table"    (ui/table (if bad? {} doc) (:db snapshot))}))))
+        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)}))))
 
 (defn panes
   "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
   natively (co.fwoar.moldable.ui/panes) -> {\"name\" \"title\" \"root\" \"problems\"
   \"state\" \"table\" \"regions\" \"source\"}, or nil if there is none. Takes what
   `page` takes, and is drawn with the same capabilities (*given*); a pane with no
-  native form carries the HTML `page` would draw for it."
-  [snapshot name given grant]
+  native form carries the HTML `page` would draw for it. With `known-tokens` ({uid
+  token}; {} from a port that keeps panes and holds none yet) its panes say their
+  tokens and those the port holds are left out (co.fwoar.moldable.ui/panes)."
+  ([snapshot name given grant] (panes snapshot name given grant nil))
+  ([snapshot name given grant known-tokens]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
           doc  (read-doc name)
@@ -252,19 +255,21 @@
                                                          :cache output-cache
                                                          :doc-key (hash [name (hash text) (library-stamp)])
                                                          :authority (or (:authority (meta grant)) mg/*granted*)
-                                                         :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                         :state (into {} (for [[k v] given] [(keyword k) v]))}
+                                                 (when known-tokens {:known-tokens known-tokens})))))]
       (cond-> (assoc out "name" name "source" text)
         (seq (get out "problems"))
         (update "problems" into (for [{:keys [path message]} problems]
-                                  {"path" (mapv pr-str path) "message" message}))))))
+                                  {"path" (mapv pr-str path) "message" message})))))))
 
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON
-  text, [[name type] ...] — or nil where it sent none or something else."
+  text, [[name type] ...], a value that says its kind as [name \"any\" kind] — or
+  nil where it sent none or something else."
   [text]
   (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
     (when (and (sequential? v) (seq v)
-               (every? #(and (sequential? %) (= 2 (count %)) (every? string? %)) v))
+               (every? #(and (sequential? %) (<= 2 (count %) 3) (every? string? %)) v))
       (mapv vec v))))
 
 (defn accept
@@ -284,7 +289,9 @@
                  (when (seq specs)
                    (ui/signature-view (:db snapshot) nil specs
                                       (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
-                                      (or cmd-doc (str command)))))]
+                                      (or cmd-doc (str command))
+                                      ;; a value that says its kind: through the view that edits it
+                                      {:library components})))]
       (let [{:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
         {"title" title "html" html "args" args})))))
@@ -310,6 +317,15 @@
                                                     :library components}))]
         {"title" title "html" html "value" live}))))
 
+(defn editor-panes
+  "The view that edits a kind of value, as a pane tree for a native port -> the
+  tree with \"title\" and \"value\" (the live source the edited value is read
+  from), or nil when no view a port can draw edits that kind
+  (`co.fwoar.moldable.ui/edit-panes`)."
+  [snapshot kind value]
+  (let [{:keys [components]} (library)]
+    (ui/edit-panes snapshot components kind value *given*)))
+
 (defn applicable
   "Which of the UI's tested translators apply to which objects (node refs) ->
   {translator-id {ref true | presentation}} (co.fwoar.moldable.ui/applicable), or nil if there
@@ -321,7 +337,7 @@
               (try (ui/parse source) (catch Exception _ nil)))]
     (when (map? doc)
       (binding [mg/*granted* (merge mg/*granted* grant)]
-        (ui/applicable snapshot doc refs)))))
+        (ui/applicable snapshot doc refs (:components (library)))))))
 
 (defn listing
   "Every UI document -> [{\"name\" \"title\" \"doc\" \"exemplifies\" [tag ...]} ...]:
@@ -366,7 +382,7 @@
       (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
 
 (def ^:private composite-key-order
-  [:doc :presents :when :title :order :props :example :sources :layout])
+  [:doc :presents :when :title :order :props :example :sources :commands :translators :layout])
 
 (defn print-composite
   "A composite component as EDN text, its keys in the conventional order."
@@ -402,7 +418,7 @@
              "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                                {"path" (mapv pr-str path) "message" message}))
              "state"    (ui/plain (or state {}))
-             "table"    (ui/table doc (:db snapshot))
+             "table"    (ui/table doc (:db snapshot) components)
              "outline"  (ui/outline doc components)
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)

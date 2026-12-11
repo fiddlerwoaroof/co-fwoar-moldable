@@ -99,6 +99,11 @@ every object of that type. The inspector shows an object through every view
 that fits it, so a card you make for a concert appears wherever a concert is
 opened.
 
+A view can say what is done **inside it**: `:commands` and `:translators` on
+the component, written as a screen's. They apply only to what the view draws,
+and there they come before the screen's own — so a card says once what a click
+in it does, whichever screen shows the card.
+
 ## A project is a directory
 
 ```

@@ -11,6 +11,7 @@
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.app :as app]
             [co.fwoar.moldable.cap :as cap]
+            [co.fwoar.moldable.change :as change]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.run :as run]))
@@ -53,7 +54,19 @@
             (let [tree (body (get* "/api/ui/main" "format=panes"))]
               (is (= ["main" "Home"] [(get tree "name") (get tree "title")]))
               (is (string? (get-in tree ["root" "tag"])))
-              (is (not (contains? tree "html")))))))
+              (is (not (contains? tree "html")))
+              (is (nil? (get-in tree ["root" "token"])) "asked for no tokens, it says none")))
+          (testing "and for a port that keeps panes: each says its token, and one it holds is left out"
+            (let [tree  (body (get* "/api/ui/main" "format=panes&tokens=1"))
+                  token (get-in tree ["root" "token"])]
+              (is (= "root" (get-in tree ["root" "uid"])))
+              (is (string? token))
+              (is (= {"uid" "root" "token" token "reuse" true}
+                     (get (body (post "/api/ui-panes" {"name" "main" "state" {} "known" {"root" token}})) "root")))
+              (is (= "stack" (get-in (body (post "/api/ui-panes" {"name" "main" "state" {} "known" {"root" "0:0"}}))
+                                     ["root" "tag"]))
+                  "a token that is not the pane's: the pane is sent")
+              (is (= 404 (:status (post "/api/ui-panes" {"name" "nothing" "state" {}}))))))))
       (testing "its graph is built from its files, and asked by name"
         (.mkdirs (io/file root "graph" "authored"))
         (spit (io/file root "graph" "authored" "0001.json")
@@ -481,6 +494,13 @@
                    (json/write-str [{":type/name" "item"}
                                     {":object/id" "item:1" ":object/title" "Bottle" ":object/type" "item" ":item/secret" 420}
                                     {":object/id" "item:2" ":object/title" "Crate" ":object/type" "item"}]))
+        ;; a view with a table of its own: it is in the graph with the rest of the UI
+        _    (.mkdirs (io/file root "ui" "components"))
+        _    (spit (io/file root "ui" "components" "item-hail.edn")
+                   (pr-str '{:presents :item :title "Hail" :props {:object {:type :object :required true}}
+                             :commands {:hail {:doc "Hail it" :args [[:what :item]] :do [[:describe :what]]}}
+                             :translators [{:from :item :gesture :select :command [:hail :object]}]
+                             :layout [:value {:object [:prop :object]}]}))
         h    (app/handler root {:auth? false})
         get* (fn [uri & [qs]] (h {:request-method :get :uri uri :query-string qs}))
         post (fn [uri body] (h {:request-method :post :uri uri :body (json/write-str body)}))
@@ -512,6 +532,13 @@
         (is (some? txid))
         (is (some #{"arg"} (map first (q "[:find ?a :where [?c :moldable/ident \"command:open\"] [?c :moldable/arg _] [(ground \"arg\") ?a]]"))))
         (is (some #{"table"} (map first (q "[:find ?n :where [?c :moldable/ident \"component:table\"] [?c :moldable/prop _] [?c :moldable/name ?n]]"))))
+        (testing "a view's own commands and translators are in the graph: the command under the view's name"
+          (is (= [["item select -> [\"item-hail.hail\" \"object\"]"]]
+                 (q "[:find ?t :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/translator ?t]]")))
+          (is (= [["Hail it" "what:item" "describe" "item select -> [\"item-hail.hail\" \"object\"]"]]
+                 (q "[:find ?doc ?arg ?fx ?t :where [?c :moldable/ident \"command:item-hail.hail\"] [?c :moldable/doc ?doc] [?c :moldable/arg ?arg] [?c :moldable/effect ?fx] [?c :moldable/translator ?t]]")))
+          (is (= "Hail it" (get-in (body (get* "/api/ui/describe")) ["table" "commands" "item-hail.hail" "doc"]))
+              "and in the table of a document the server draws"))
         (is (some #{"type"} (map first (q "[:find ?s :where [?d :moldable/ident \"document:browse\"] [?d :moldable/slot ?s]]"))))
         (doseq [[target needle] [["document:browse" "Slots"]
                                  ["view:object-facts" "entity"]
@@ -523,3 +550,76 @@
             (is (not (str/includes? html "query error")) (str target " inspect has no query error")))))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
+
+(deftest a-view-changes-the-object-it-presents
+  ;; one attribute, from the value the view saw to another, under a token narrowed to the
+  ;; object the request is scoped to (co.fwoar.moldable.change)
+  (let [root   (temp-dir)
+        h      (app/handler root)
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        call   (fn [uri body & [token scope]]
+                 (h (cond-> {:request-method :post :uri uri :headers {} :body (json/write-str body)}
+                      token (assoc-in [:headers "authorization"] (str "Bearer " token))
+                      scope (assoc-in [:headers "moldable-scope"] scope))))
+        body   (fn [r] (json/read-str (:body r)))
+        status (fn [ref] (-> (h {:request-method :get :uri "/api/graph" :headers {"authorization" (str "Bearer " full)}
+                                 :query-string (str "fn=q&args=" (java.net.URLEncoder/encode
+                                                                  (json/write-str [(str "[:find ?s . :where [?e :object/id \"" ref "\"] [?e :task/status ?s]]")])
+                                                                  "UTF-8"))})
+                             body (get "result")))
+        change (fn [scope token m] (call "/api/change" m token scope))]
+    (call "/api/schema" {"set" {"ident" ":task/status" "writable" true}} full)
+    (call "/api/schema" {"set" {"ident" ":task/note"}} full)
+    (call "/api/schema" {"set" {"ident" ":task/tags" "many" true "writable" true}} full)
+    (call "/api/schema" {"set" {"ident" ":task/after" "kind" "ref" "writable" true}} full)
+    (doseq [t ["task:a" "task:b"]]
+      (call "/api/facts" {"assert" {"ref" t "attr" ":task/status" "value" "open"}} full)
+      (call "/api/facts" {"assert" {"ref" t "attr" ":task/note" "value" "as filed"}} full))
+    (testing "from the value it holds to another; nothing else of the graph changes"
+      (let [r (change "task:a" full {"attr" ":task/status" "old" "open" "new" "doing"})]
+        (is (= 200 (:status r)))
+        (is (re-matches #"\d{4}-change\.json" (get (body r) "file"))))
+      (is (= "doing" (status "task:a")))
+      (is (= "open" (status "task:b"))))
+    (testing "an attribute is named with its colon or without"
+      (is (= 200 (:status (change "task:a" full {"attr" "task/status" "old" "doing" "new" "open"}))))
+      (is (= "open" (status "task:a"))))
+    (testing "compare-and-set: refused when the object no longer holds what the view saw"
+      (let [r (change "task:a" full {"attr" ":task/status" "old" "doing" "new" "done"})]
+        (is (= 409 (:status r)))
+        (is (str/includes? (get (body r) "error") "is \"open\", not \"doing\"")))
+      (is (= "open" (status "task:a"))))
+    (testing "a value where there was none, and none where there was one"
+      (call "/api/schema" {"set" {"ident" ":task/outcome" "writable" true}} full)
+      (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "x" "new" "y"}))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" nil "new" "shipped"}))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil})))))
+    (testing "the request names no entity: the scope is the object, and there is no change without one"
+      (is (= 400 (:status (change nil full {"attr" ":task/status" "old" "open" "new" "doing"}))))
+      (is (= 200 (:status (change "task:a" full {"ref" "task:b" "eid" 1 "attr" ":task/status" "old" "open" "new" "doing"}))))
+      (is (= ["doing" "open"] [(status "task:a") (status "task:b")]) "what a body says of another object is not read")
+      (is (= 404 (:status (change "task:none" full {"attr" ":task/status" "old" "open" "new" "doing"})))))
+    (testing "only what the schema marks writable, and only a plain single value"
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/note" "old" "as filed" "new" "rewritten"}))) "not marked")
+      (is (= 400 (:status (change "task:a" full {"attr" ":object/id" "old" "task:a" "new" "task:b"}))) "an identity")
+      (is (= 400 (:status (change "task:a" full {"attr" ":nope/x" "old" nil "new" 1}))) "not in the schema")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/tags" "old" nil "new" "x"}))) "many-valued")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/after" "old" nil "new" "task:b"}))) "a reference")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/status" "old" "doing" "new" {"a" 1}}))) "not a plain value")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/status" "old" "doing" "new" "doing"}))) "nothing to change"))
+    (testing "the token is narrowed to the object: one limited to another object, or without edit, changes nothing"
+      (let [m {"attr" ":task/status" "old" "open" "new" "doing"}]
+        (is (= 403 (:status (change "task:b" nil m))) "no token")
+        (is (= 403 (:status (change "task:b" (cap/attenuate keeper full ["allow read"]) m))))
+        (is (= 403 (:status (change "task:b" (cap/attenuate keeper full ["ref task:a"]) m))) "a token for task:a, scoped to task:b")
+        (is (= "open" (status "task:b")))
+        (is (= 200 (:status (change "task:b" (cap/attenuate keeper full ["allow edit" "ref task:b"]) m))))
+        (is (= "doing" (status "task:b")))))
+    (testing "narrowing only restricts: what it makes allows the one operation on the one object"
+      (let [t (cap/decode keeper (change/narrow keeper full "edit" "task:a"))]
+        (is (cap/authentic? keeper t))
+        (is (cap/permits? t {:op "edit" :ref "task:a"}))
+        (is (not (cap/permits? t {:op "edit" :ref "task:b"})))
+        (is (not (cap/permits? t {:op "design" :ref "task:a"})))
+        (is (not (change/permitted? keeper (cap/attenuate keeper full ["ref task:b"]) "edit" "task:a" nil)))))))
