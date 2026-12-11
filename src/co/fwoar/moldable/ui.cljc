@@ -1994,7 +1994,7 @@
                      (seq (check-node {:sources (:ui/sources doc) :slots state :commands {}} [] (:ui/layout doc))))]
     (if problems
       {:problems problems}
-      {:env    (-> (dissoc env :next-records :prev-records)
+      {:env    (-> (dissoc env :next-records :prev-records :known-tokens)
                    (assoc :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
                           :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {})))
        :layout (:ui/layout doc)})))
@@ -2277,7 +2277,7 @@
     (sequential? x) (mapv realize-pane x)
     :else           x))
 
-(defn- pane
+(defn- pane*
   "A node's pane: {\"tag\" \"kind\" \"path\" (its place in the document's own layout,
   when it has one) \"of\" (the composite it was expanded from) \"props\"}, then what
   its component's `:pane` adds — a container's \"children\" and a text
@@ -2301,7 +2301,45 @@
                   :text      {"text" (mapv str children)}
                   {})
                 (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
-         (assoc base "html" (draw (dissoc env :next-records :prev-records) node)))))))
+         (assoc base "html" (draw (dissoc env :next-records :prev-records :known-tokens) node)))))))
+
+(defn- record-token
+  "What names one drawing of a node, for whoever holds it to say so: made of the
+  node's cache key, so it is the same exactly while the server would reuse it."
+  [k]
+  (when k (str (hash k) ":" (hash (vec (reverse k))))))
+
+(defn- pane
+  "A node's pane (`pane*`) — and, where the caller keeps panes (`:known-tokens` in
+  `env`), an output record too: it says its \"uid\" and \"token\"."
+  [env node]
+  (let [p (pane* env node)]
+    (if-let [tok (and (:known-tokens env) (map? p) (record-uid node) (record-token (cache-key env node)))]
+      (assoc p "uid" (record-uid node) "token" tok)
+      p)))
+
+(def ^:private never-panes
+  "Keys of a pane under which no pane is: what it was written with, and a text's tree."
+  #{"props" "doc" "table"})
+
+(defn- strip-known-panes
+  "A pane tree with every pane the caller already holds — its (uid, token) in
+  `known-tokens` — left out: {\"uid\" \"token\" \"reuse\" true} in its place,
+  wherever in the tree it is (a child, a tile's view, an inspector's)."
+  [x known-tokens]
+  (cond
+    (map? x)
+    (let [uid (get x "uid")
+          tok (get x "token")]
+      (if (and uid tok (= tok (get known-tokens uid)))
+        {"uid" uid "token" tok "reuse" true}
+        (reduce-kv (fn [m k v]
+                     (if (and (coll? v) (not (never-panes k)))
+                       (assoc m k (strip-known-panes v known-tokens))
+                       m))
+                   x x)))
+    (vector? x) (mapv #(strip-known-panes % known-tokens) x)
+    :else x))
 
 (defn- pane-instance
   "The pane of one more node (see `instance`); a node with problems is a pane
@@ -2326,19 +2364,26 @@
   order: a port puts each in its place)}. Takes what `render` takes; a
   document with problems has no root, and no graph means no root either. The
   HTML island of a pane is exactly what `render` draws for that node, and a port
-  drawing every pane as its island draws what `render` draws."
+  drawing every pane as its island draws what `render` draws.
+
+  With `:known-tokens` ({uid token}, or {}: the caller keeps panes) each pane that
+  can be kept says its \"uid\" and \"token\" — the same exactly while it would be
+  drawn the same — and one the caller says it holds is left out, {\"uid\" \"token\"
+  \"reuse\" true} in its place: the caller puts back the pane it has."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library cache doc-key cap-version authority stats] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
    (let [problems (check doc library)
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
          state    (state doc given)
          regions  (volatile! {})
+         ;; a tree whose panes say their tokens is kept apart from one whose do not
+         mode     (if known-tokens :pane-records :pane)
          root     (when (and (empty? problems) snapshot)
                     (let [{expanded :doc} (expand doc library)
                           dkey (or doc-key [(hash doc) (db-identity library)])
                           auth (if (contains? opts :authority) authority g/*granted*)
                           base {:snapshot snapshot
-                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats)
+                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
                                 :layout   (:ui/layout expanded)
                                 :provided (volatile! {})
                                 :once     (volatile! {})
@@ -2346,6 +2391,7 @@
                                 :pages    (volatile! {})
                                 :state    state
                                 :design?  false
+                                :known-tokens known-tokens
                                 :doc      doc
                                 :doc-key  dkey
                                 :cap-version cap-version
@@ -2353,19 +2399,20 @@
                                 :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
                                 :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
                           env  (if cache
-                                 (merge base (begin-redisplay cache :pane dkey stats))
+                                 (merge base (begin-redisplay cache mode dkey stats))
                                  base)
                           out  (pane env (:ui/layout expanded))]
                       (when cache
-                        (end-redisplay! cache :pane dkey env))
+                        (end-redisplay! cache mode dkey env))
                       out))]
      (cond-> {"title"    title
               "state"    (plain state)
               "table"    (table (if (seq problems) {} doc) (:db snapshot))
               "problems" (vec (for [{:keys [path message]} problems]
                                 {"path" (mapv pr-str path) "message" message}))
+              ;; (named from the whole tree: a region the caller holds is still one)
               "regions"  (vec (region-names root))}
-       root (assoc "root" root)))))
+       root (assoc "root" (if (seq known-tokens) (strip-known-panes root known-tokens) root))))))
 
 (defn vocabulary
   "Every component a document may use, as plain data for a designer's palette and

@@ -1293,6 +1293,68 @@
         (is (str/includes? (:html (ui/render snap md {:text text-fn :cache c :cap-version 2 :stats s-v2})) "Heading"))
         (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))))
 
+(deftest a-pane-tree-leaves-out-the-panes-its-caller-holds
+  (adapt!)
+  (let [doc {:ui/title "Rec"
+             :ui/state {:a "ada" :b "grace"}
+             :ui/sources {:qa {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :a]]]}
+                          :qb {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                               :inputs [[:object [:state :b]]]}}
+             :ui/layout [:stack
+                         [:row
+                          [:table {:source :qa :title "A"}]
+                          [:table {:source :qb :title "B"}]]
+                         [:region {:name "aside"} [:label {:source :qa} "Side:"]]]}
+        snap   {:db db :schema {}}
+        cache  (ui/make-output-cache)
+        plain  (fn plain [x] ; a tree without what only a record says
+                 (cond (map? x)    (into {} (for [[k v] (dissoc x "uid" "token")] [k (plain v)]))
+                       (vector? x) (mapv plain x)
+                       :else x))
+        held   (fn held [x acc] ; {uid [token pane]} of every pane in a tree
+                 (cond (map? x)    (reduce #(held %2 %1)
+                                           (if (get x "token") (assoc acc (get x "uid") [(get x "token") x]) acc)
+                                           (vals (dissoc x "props")))
+                       (vector? x) (reduce #(held %2 %1) acc x)
+                       :else acc))
+        put    (fn put [x has] ; each pane left out put back
+                 (cond (and (map? x) (get x "reuse")) (second (has (get x "uid")))
+                       (map? x)    (into {} (for [[k v] x] [k (put v has)]))
+                       (vector? x) (mapv #(put % has) x)
+                       :else x))]
+    (testing "asked for no tokens, a tree says none (and is the tree it always was)"
+      (let [t (ui/panes snap doc {:cache cache})]
+        (is (empty? (held (get t "root") {})))
+        (testing "with them, it is the same tree, each pane saying its uid and token"
+          (let [r (ui/panes snap doc {:cache cache :known-tokens {}})]
+            (is (= (get t "root") (plain (get r "root"))))
+            (is (= "root" (get-in r ["root" "uid"])))
+            (is (string? (get-in r ["root" "token"])))
+            (is (= ["aside"] (get r "regions")))))
+        (testing "and the tree with none is still what the cache gives one asked for with none"
+          (is (= t (ui/panes snap doc {:cache cache}))))))
+    (testing "a pane the caller holds is left out, wherever it is; one that changed is sent"
+      (let [r1    (ui/panes snap doc {:cache cache :known-tokens {}})
+            has   (held (get r1 "root") {})
+            known (into {} (for [[uid [tok]] has] [uid tok]))
+            r2    (ui/panes snap doc {:state {:b "ada"} :cache cache :known-tokens known})
+            kids  (get-in r2 ["root" "children"])]
+        (is (nil? (get-in r2 ["root" "reuse"])) "the root reads :b through its row")
+        (is (= {"reuse" true} (select-keys (get-in kids [0 "children" 0]) ["reuse" "tag"])) "the table of :a")
+        (is (= "table" (get-in kids [0 "children" 1 "tag"])) "the table of :b is drawn again")
+        (is (true? (get-in kids [1 "reuse"])) "the region")
+        (is (= ["aside"] (get r2 "regions")) "a region left out is still named")
+        (is (= (get (ui/panes snap doc {:state {:b "ada"}}) "root")
+               (plain (put (get r2 "root") has)))
+            "what was left out put back, it is the tree drawn whole")
+        (testing "nothing changed: the whole tree is one the caller holds"
+          (is (= {"uid" "root" "token" (get known "root") "reuse" true}
+                 (get (ui/panes snap doc {:cache cache :known-tokens known}) "root"))))
+        (testing "a token the server would not give is not believed"
+          (is (nil? (get-in (ui/panes snap doc {:cache cache :known-tokens (assoc known "root" "0:0")})
+                            ["root" "reuse"]))))))))
+
 (deftest render-records-and-incremental-reuse
   (adapt!)
   (let [doc {:ui/title "Rec"

@@ -53,7 +53,19 @@
             (let [tree (body (get* "/api/ui/main" "format=panes"))]
               (is (= ["main" "Home"] [(get tree "name") (get tree "title")]))
               (is (string? (get-in tree ["root" "tag"])))
-              (is (not (contains? tree "html")))))))
+              (is (not (contains? tree "html")))
+              (is (nil? (get-in tree ["root" "token"])) "asked for no tokens, it says none")))
+          (testing "and for a port that keeps panes: each says its token, and one it holds is left out"
+            (let [tree  (body (get* "/api/ui/main" "format=panes&tokens=1"))
+                  token (get-in tree ["root" "token"])]
+              (is (= "root" (get-in tree ["root" "uid"])))
+              (is (string? token))
+              (is (= {"uid" "root" "token" token "reuse" true}
+                     (get (body (post "/api/ui-panes" {"name" "main" "state" {} "known" {"root" token}})) "root")))
+              (is (= "stack" (get-in (body (post "/api/ui-panes" {"name" "main" "state" {} "known" {"root" "0:0"}}))
+                                     ["root" "tag"]))
+                  "a token that is not the pane's: the pane is sent")
+              (is (= 404 (:status (post "/api/ui-panes" {"name" "nothing" "state" {}}))))))))
       (testing "its graph is built from its files, and asked by name"
         (.mkdirs (io/file root "graph" "authored"))
         (spit (io/file root "graph" "authored" "0001.json")

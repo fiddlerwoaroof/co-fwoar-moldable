@@ -526,7 +526,7 @@
            ["read" nil])
     :post (case uri
             "/api/session" nil
-            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records") ["read" nil]
+            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ["edit" nil])
@@ -642,7 +642,9 @@
             (str/starts-with? uri "/api/ui/")
             (let [name (URLDecoder/decode (subs uri (count "/api/ui/")) "UTF-8")]
               (if-let [out (cond
-                             (= "panes" (get q "format")) (store/panes @snap name (json-map (get q "state")) nil)
+                             ;; (tokens=1: from a port that keeps panes — each says its token)
+                             (= "panes" (get q "format")) (store/panes @snap name (json-map (get q "state")) nil
+                                                                       (when (= "1" (get q "tokens")) {}))
                              (= "1" (get q "records"))    (store/page-records @snap name (json-map (get q "state")) nil nil)
                              :else                        (store/page @snap name (json-map (get q "state")) nil))]
                 (respond-json 200 out)
@@ -747,6 +749,15 @@
             (if-let [out (store/attributes @snap (str (get @req "ref" "")))]
               (respond-json 200 out)
               (respond-json 404 {"error" (str "nothing called " (get @req "ref" ""))}))
+            ;; a UI's pane tree again, for a port that says which panes it holds
+            ;; ({"known" {uid token}}): those are left out of the answer
+            "/api/ui-panes"
+            (let [name  (str (get @req "name" ""))
+                  given (let [st (get @req "state")] (if (map? st) st {}))
+                  known (let [k (get @req "known")] (when (map? k) k))]
+              (if-let [out (store/panes @snap name given nil known)]
+                (respond-json 200 out)
+                (respond-json 404 {"error" (str "no UI called " name)})))
             "/api/ui-records"
             (let [name  (str (get @req "name" ""))
                   given (let [st (get @req "state")] (if (map? st) st {}))
