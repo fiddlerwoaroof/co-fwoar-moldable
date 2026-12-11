@@ -32,11 +32,12 @@
 
 (defonce ^{:doc "The running UI: its name, command table, state, input context,
   the pending accept ({:type :prompt :resolve :reject}), the server's answers for
-  tested translators, :href (the address it is shown at, as last put there), and
+  tested translators, :holds (which of its commands that say :when apply in the
+  state: {name true}, as its drawing came with them), :href (the address it is shown at, as last put there), and
   — while a designer is trying its working copy — :draw ((fn [state]) draws the
   copy in that state) and :source (its text)."}
   rt
-  (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {}
+  (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {} :holds {}
          :draw nil :source nil :history (replay/create-history)}))
 
 (defonce ^{:doc "Escape was just used for something inside a sheet (a menu, a pending
@@ -112,7 +113,95 @@
   ([f] (on-attach! nil f))
   ([key f] (swap! attached add-hook key f) nil))
 
-(defn- env [] (select-keys @rt [:table :context :tested]))
+(defonce ^{:doc "What this session may do, where the host says (`operations!`): the
+  operations of its capability. nil: what the command table says (\"ops\")."}
+  session-ops (atom nil))
+
+(defonce ^:private shell-ui (atom nil)) ; the shell's own command table, read once
+
+(defn- shell-table []
+  (or @shell-ui
+      (reset! shell-ui (or (some-> ($ "#shell-ui") .-textContent not-empty js/JSON.parse js->clj (get "table")) {}))))
+
+(defn- env
+  "The interaction's environment: the table of the UI that is showing (the frame's
+  own where none is), the input context, the server's answers, and what the
+  session may do where the host said."
+  []
+  (cond-> (-> (select-keys @rt [:table :context :tested])
+              (update :table #(or % (shell-table)))
+              ;; (the answers as the interaction model reads them: the commands' with the translators')
+              (update :tested assoc "commands" (:holds @rt)))
+    (some? @session-ops) (assoc :ops @session-ops)))
+
+;; Enablement. A command says when it applies (its operations, its :when:
+;; co.fwoar.moldable.interact/enabled?), and what names a command that does not
+;; is drawn so: a gadget (`data-command`, `data-value-command`,
+;; `data-form-command`, `data-submit-command`) is disabled, and what is drawn for
+;; a command's sake alone (`data-when-command`: the command's name) is not there
+;; at all (hidden) — wherever on the page it is, the frame's included. Nothing
+;; else shows or hides a control by what the session may do.
+
+(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command"])
+
+(defn command-enabled?
+  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?"
+  [name]
+  (interact/enabled? (env) name))
+
+(defn enablement!
+  "Draw every gadget on the page as its command stands: one whose command is
+  not enabled is disabled (a control cannot be used; anything else says
+  aria-disabled and is .ui-disabled), one drawn only for a command's sake
+  (data-when-command) is hidden. Only what this put there is taken away again:
+  a control a component drew disabled stays so."
+  []
+  (let [e      (env)
+        memo   (atom {})
+        on?    (fn [name] (if (contains? @memo name)
+                            (@memo name)
+                            (let [v (interact/enabled? e name)] (swap! memo assoc name v) v)))
+        named  (fn [el attr] (try (first (js->clj (js/JSON.parse (dom/data el attr)))) (catch :default _ nil)))]
+    (doseq [el ($$ js/document "[data-when-command]")]
+      (set! (.-hidden el) (not (on? (dom/data el "when-command")))))
+    (doseq [attr gadget-attributes
+            el   ($$ js/document (str "[data-" attr "]"))
+            :when (not (.hasAttribute el "data-when-command"))
+            :let [off?  (not (on? (named el attr)))
+                  ours? (.hasAttribute el "data-command-disabled")]]
+      (cond
+        (and off? (not ours?) (not (.-disabled el)))
+        (do (.setAttribute el "data-command-disabled" "")
+            (.setAttribute el "aria-disabled" "true")
+            (dom/class! el "ui-disabled" true)
+            (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) true)))
+        (and (not off?) ours?)
+        (do (.removeAttribute el "data-command-disabled")
+            (.removeAttribute el "aria-disabled")
+            (dom/class! el "ui-disabled" false)
+            (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) false)))))))
+
+(defn operations!
+  "The host says what this session may do: the operations of its capability
+  ([\"read\" \"ask\" …]; nil: as the command table says). What is on the page is
+  drawn again as its commands now stand."
+  [ops]
+  (reset! session-ops (when (some? ops) (vec ops)))
+  (enablement!))
+
+(defn leave!
+  "No document is showing (the frame shows something that is not a UI's: a list, an
+  application's own screen): the commands are the frame's own, in no state, so one
+  that asks about what a document holds (a :when over a slot) does not apply."
+  []
+  (swap! rt assoc :name nil :table nil :state {} :tested {} :holds {}))
+
+;; what can be done follows the running UI: its table, its answers
+(add-watch rt ::enablement
+           (fn [_ _ old new]
+             (when (or (not (identical? (:table old) (:table new)))
+                       (not= (:holds old) (:holds new)))
+               (enablement!))))
 
 (defn- address "The address being shown: its path and query." []
   (str (.-pathname js/location) (.-search js/location)))
@@ -277,16 +366,21 @@
 
 (defn load-applicable!
   "Ask the server which tested translators (a :when or a :value query) apply to
-  the objects now on the page -> a promise."
+  the objects now on the page -> a promise. (Which commands that say :when apply
+  came with the drawing — :holds — and the answer says it again for the state
+  the UI is now in.)"
   [root]
   (swap! rt assoc :tested {})
+  (enablement!) ; what was just drawn, as its commands stand
   (let [objects (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))]
     (if (or (empty? objects) (not-any? #(get % "tested") (get-in @rt [:table "translators"])))
       (js/Promise.resolve nil)
       (-> (dom/post-json (dom/api "ui-applicable")
                          ;; a designer asks about its working copy, which is not on the server
-                         {:name (:name @rt) :source (or (:source @rt) "") :objects objects})
-          (.then (fn [out] (swap! rt assoc :tested out)))
+                         {:name (:name @rt) :source (or (:source @rt) "") :objects objects
+                          :state (into {} (remove (comp nil? val) (:state @rt)))})
+          (.then (fn [out] (swap! rt #(assoc % :tested (dissoc out "commands")
+                                                :holds (get out "commands" (:holds %))))))
           (.catch (fn [_] nil)))))) ; tested translators stay inapplicable
 
 ;; ------------------------------------------------------------------- redrawing
@@ -339,6 +433,9 @@
   (A designer trying its working copy draws the copy again with it.)"
   [root ui]
   (swap! rt assoc :state (get ui "state"))
+  ;; which of its commands that say :when apply in this state
+  (when (contains? ui "tested")
+    (swap! rt assoc :holds (get-in ui ["tested" "commands"] {})))
   (let [opts {:opaque   opaque-selector
               :replaced (fn [el] (hydrate! el) (restore-tabs! el))}]
     (if-let [recs (get ui "records")]
@@ -388,7 +485,7 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
-         name-accepting! palette! table-in-force)
+         name-accepting! palette! table-in-force env-in-force)
 
 (defn- apple?
   "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
@@ -548,7 +645,7 @@
       "palette"        (do (palette! at) (done false))
       "palette-filter" (do (when-let [box (some-> (:sheet @rt) :el ($ ".ui-palette-list"))]
                              (when-not (dom/drawn? box) (dom/remember! box))
-                             (dom/draw! box (sheet/palette-items (interact/palette (table-in-force) (value-text a) (apple?)))))
+                             (dom/draw! box (sheet/palette-items (interact/palette (env-in-force) (value-text a) (apple?)))))
                            (done false))
       "palette-run"    (let [name (value-text a)]
                          (when (some-> (:sheet @rt) :el (dom/matches? "dialog.ui-palette"))
@@ -784,12 +881,6 @@
                          ((:resolve accepting) (interact/bound-arg {} type object))))))
             (.catch (fn [_] nil))))))) ; the sheet was cancelled: still pointed at
 
-(defonce ^:private shell-ui (atom nil)) ; the shell's own command table, read once
-
-(defn- shell-table []
-  (or @shell-ui
-      (reset! shell-ui (or (some-> ($ "#shell-ui") .-textContent not-empty js/JSON.parse js->clj (get "table")) {}))))
-
 (defn- command-named
   "A command by its name: the UI's that is showing, else the shell's own (which
   every page has: the commands of the route table are there before any page)."
@@ -805,6 +896,12 @@
         ui    (:table @rt)]
     (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands")))))
 
+(defn- env-in-force
+  "The interaction's environment over the table in force: what the palette asks
+  of (a command that is not enabled is not offered by name)."
+  []
+  (assoc (env) :table (table-in-force)))
+
 (defn- palette!
   "Every command by name: a sheet that lists the commands of the table in force
   (interact/palette) under a field — what is typed narrows the list — each a
@@ -815,14 +912,14 @@
   at, nor over a sheet that is asking."
   [at]
   (when-not (or (:accepting @rt) (and (:sheet @rt) (not (:describing? (:sheet @rt)))))
-    (let [table (table-in-force)]
+    (let [table (env-in-force)]
       (-> (ask-in-sheet! {:title "Commands" :class "ui-palette" :ok "run"
                           :html  (sheet/palette (interact/palette table "" (apple?)))}
                          at)
           (.then (fn [el]
                    (let [text (str (sheet/live-value el "palette"))]
                      (when-not (str/blank? text)
-                       (when-let [{:strs [command]} (first (interact/palette table text))]
+                       (when-let [{:strs [command]} (first (interact/palette table text false))]
                          (js/setTimeout (fn [] (run-command! [command] {} nil)) 0))))))
           (.catch (fn [_] nil)))))) ; closed, or one of its commands was chosen
 
@@ -834,7 +931,10 @@
   ([command] (run-command! command {} nil))
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
-   (if-let [cmd (command-named name)]
+   (if-let [cmd (when (or (command-enabled? name)
+                          ;; one that does not apply now is not run, whatever named it
+                          (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
+                  (command-named name))]
      (let [specs (vec (get cmd "args"))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
          (-> (accept-values! name cmd (vec supplied) at)
@@ -1435,8 +1535,9 @@
     (hear! root)))
 
 (defn- keyed
-  "The command of `table` a key press runs, by name, or nil: its :key (while
-  nothing is typed into) or its :keys chord, found as every port finds them."
+  "The command of `table` (or of the interaction's env: one that is not enabled
+  then has no key) a key press runs, by name, or nil: its :key (while nothing is
+  typed into) or its :keys chord, found as every port finds them."
   [table ev]
   (let [apple?  (apple?)
         ;; "cmd" is the platform's command modifier: ⌘, or Ctrl elsewhere
@@ -1517,7 +1618,8 @@
                    ;; keystroke accelerators: a command's :key (while nothing is typed
                    ;; into) or its :keys chord, found as every port finds them
                    :else
-                   (when-let [name (keyed (:table @rt) ev)]
+                   ;; (a command that is not enabled has no key)
+                   (when-let [name (keyed (env) ev)]
                      (.preventDefault ev)
                      (run-command! [name])))))))
     true))
@@ -1527,9 +1629,10 @@
 (defn start!
   "Run a drawn UI: its table and state, hydration, the listener, the tested
   translators. `more` is merged into the runtime (a designer's :draw, :source)."
-  [root {:strs [state table]} name more]
+  [root {:strs [state table tested]} name more]
   (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
-                     :tested {} :draw nil :source nil :history (replay/create-history)
+                     :tested {} :holds (get tested "commands" {})
+                     :draw nil :source nil :history (replay/create-history)
                      :href (address)}
                     more))
   ;; as it came drawn, before anything is added to it: what the next drawing is compared with
@@ -1700,6 +1803,7 @@
   (dom/showing! {:kind "ui" :name name :label "moldable ui"})
   (route/current! "ui" nil)
   (swap! rt assoc :draw nil :source nil)
+  (leave!) ; whatever was showing is not, from now
   (cond
     (str/blank? name) (show-list)
 

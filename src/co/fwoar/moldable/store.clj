@@ -200,6 +200,8 @@
                          {"path" (mapv pr-str path) "message" message}))
        "state"    (ui/plain (or state {}))
        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
+       ;; its commands that say :when, answered for the state it was drawn in
+       "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}
        "source"   text})))
 
 (defn page-records
@@ -232,7 +234,8 @@
         "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                           {"path" (mapv pr-str path) "message" message}))
         "state"    (ui/plain (or state {}))
-        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)}))))
+        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
+        "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}}))))
 
 (defn panes
   "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
@@ -330,14 +333,16 @@
   "Which of the UI's tested translators apply to which objects (node refs) ->
   {translator-id {ref true | presentation}} (co.fwoar.moldable.ui/applicable), or nil if there
   is no such UI. `source`, when given, is a designer's working copy to ask about
-  in place of the saved document."
-  [snapshot name source refs grant]
-  (let [doc (if (str/blank? source)
-              (read-doc name)
-              (try (ui/parse source) (catch Exception _ nil)))]
-    (when (map? doc)
-      (binding [mg/*granted* (merge mg/*granted* grant)]
-        (ui/applicable snapshot doc refs (:components (library)))))))
+  in place of the saved document. With the `state` the UI is in ({slot value}),
+  also which of its commands that say :when apply in it: \"commands\" {name true}."
+  ([snapshot name source refs grant] (applicable snapshot name source refs grant nil))
+  ([snapshot name source refs grant state]
+   (let [doc (if (str/blank? source)
+               (read-doc name)
+               (try (ui/parse source) (catch Exception _ nil)))]
+     (when (map? doc)
+       (binding [mg/*granted* (merge mg/*granted* grant)]
+         (ui/applicable snapshot doc refs (:components (library)) (when (map? state) state)))))))
 
 (defn listing
   "Every UI document -> [{\"name\" \"title\" \"doc\" \"exemplifies\" [tag ...]} ...]:
@@ -419,6 +424,7 @@
                                {"path" (mapv pr-str path) "message" message}))
              "state"    (ui/plain (or state {}))
              "table"    (ui/table doc (:db snapshot) components)
+             "tested"   {"commands" (if (seq found) {} (ui/enabled-commands snapshot doc state components))}
              "outline"  (ui/outline doc components)
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)

@@ -108,6 +108,13 @@
   stroke: var(--oxblood);
   stroke-width: 2px;
 }
+/* a gadget whose command is not enabled now (co.fwoar.moldable.client/enablement!):
+   a control is disabled by the browser; anything else that names the command says so */
+.ui-disabled:not(button):not(input):not(select):not(textarea) {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
 .ui-pointer-doc {
   position: sticky;
   bottom: 0;
