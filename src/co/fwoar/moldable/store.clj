@@ -103,11 +103,12 @@
   (atom nil))
 
 (defn- library-stamp
-  "What the library is read from, without reading it: each component file's name,
-  time and size, the application's own components and the code components (a
-  composite may not take one's tag)."
+  "What the library is read from, without parsing it: each component file's name and
+  text (not its time and size, which may be the same for another text: files replaced
+  from git), the application's own components and the code components (a composite may
+  not take one's tag)."
   []
-  [(into [(str (dir "components"))] (for [[n ^File f] (edn-files "components")] [n (.lastModified f) (.length f)]))
+  [(into [(str (dir "components"))] (for [[n ^File f] (edn-files "components")] [n (slurp f)]))
    (:builtin-components @config)
    @ui/registry])
 

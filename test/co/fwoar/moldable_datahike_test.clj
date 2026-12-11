@@ -143,6 +143,18 @@
     (db/transact! conn [[:db.fn/retractEntity [:thing/name "a"]]])
     (is (empty? (db/datoms @conn :eavt)) "and so is an entity that has one")))
 
+(deftest a-transaction-may-say-when-it-happened
+  (log/with-min-level :fatal
+    (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? true}
+                                 {:node/ref {:db/unique :db.unique/identity}})
+          then #inst "2026-11-14T10:00:00.000-00:00"
+          rep  (db/transact! conn [{:node/ref "a" :node/title "A"} {:db/id "datomic.tx" :tx/label "l" :db/txInstant then}])
+          tx   (:tx (first (:tx-data rep)))]
+      (is (= then (ffirst (db/q '[:find ?when :in $ ?t :where [?t :db/txInstant ?when]] @conn tx))) "the time given is the engine's")
+      (is (= "l" (:tx/label (db/entity @conn tx))) "and the rest of what the transaction says of itself stays")
+      (is (not-any? #(= :db/txInstant (:a %)) (db/datoms @conn :eavt)) "the engine's own, not a datom of the graph")
+      (db/transact! conn [{:node/ref "b"} {:db/id "datomic.tx" :db/txInstant then}])
+      (is (some? (db/entity @conn [:node/ref "b"])) "a transaction that says only when it happened"))))
 (deftest the-past-is-read-where-it-is-kept
   (let [schema {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many}}
         conn   (datahike/connect-memory schema true)
