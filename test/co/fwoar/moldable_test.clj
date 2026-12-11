@@ -331,8 +331,7 @@
                              [:tiles {:source :people :view "person-brief" :size "small"} [:text "and one more"]]]}
         html    (:html (ui/render {:db db :schema {}} doc {:library library}))
         kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
-        lists   (vec (re-seq #"<ul class=\"ui-list[^\"]*\">.*?</ul>" html))
-        tiles   (vec (re-seq #"<div class=\"ui-tiles.*?</div></div>(?=<div class=\"ui-tiles|$|</div>)" html))]
+        lists   (vec (re-seq #"<ul class=\"ui-list[^\"]*\">.*?</ul>" html))]
     (is (empty? (ui/check doc library)))
     (testing "a list with no view named is as it was: each item its link"
       (is (str/starts-with? (lists 0) "<ul class=\"ui-list\"><li><a class=\"wl g-ent\""))
@@ -410,6 +409,50 @@
              (get-in (nth (kids {:who "nobody"}) 5) ["inspecting" "problem"])))
       (is (nil? (get-in (nth (kids {:who "ada"}) 5) ["inspecting" "problem"])))
       (is (str/includes? (draw {:who "nobody"}) "<span class=\"g-empty\">nothing called nobody</span>") "drawn as it was"))))
+
+(deftest an-inspectors-hidden-views-are-not-worked-out
+  (adapt!)
+  (let [drawn   (atom [])
+        _       (ui/register! :test-mark {:kind :text :doc "says it was drawn" :props {:name {:type :string}}
+                                          :render (fn [_ {:keys [name]} _] (swap! drawn conj name) (str "<p>" name "</p>"))
+                                          :pane (fn [_ {:keys [name]} _] (swap! drawn conj name) {})})
+        library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:test-mark {:name "card"}]}
+                 :person-line {:presents :person :title "Line" :order 60 :props {:object {:type :object}}
+                               :layout [:test-mark {:name "line"}]}}
+        doc     (fn [props] {:ui/title "I" :ui/state {:who "ada" :tab nil}
+                             :ui/layout [:inspector (merge {:slot :who} props)]})
+        snap    {:db db :schema {}}
+        draw    (fn [props state] (reset! drawn []) (:html (ui/render snap (doc props) {:library library :state state})))
+        pane    (fn [props state] (reset! drawn []) (get-in (ui/panes snap (doc props) {:library library :state state}) ["root" "inspecting"]))]
+    (try
+      (is (empty? (ui/check (doc {:tab :tab}) library)))
+      (testing "with no slot for the tab, every view is drawn and the browser shows one: as it was"
+        (let [html (draw {} {})]
+          (is (= ["card" "line"] @drawn))
+          (is (str/includes? html "data-tab=\"person-line\" hidden>"))
+          (is (str/includes? html "data-command=\"[&quot;show-tab&quot;,&quot;person-card&quot;]\""))))
+      (testing "with one, only the view shown is drawn; a tab is a command that puts its view in the slot"
+        (let [html (draw {:tab :tab} {})]
+          (is (= ["card"] @drawn))
+          (is (str/includes? html "<button role=\"tab\" class=\"active\" aria-selected=\"true\" data-command=\"[&quot;set-slot&quot;,&quot;tab&quot;,&quot;=person-card&quot;]\""))
+          (is (str/includes? html "data-command=\"[&quot;set-slot&quot;,&quot;tab&quot;,&quot;=person-line&quot;]\" title=\"\">Line</button>"))
+          (is (= 1 (count (re-seq #"class=\"ui-tab-panel\"" html))))
+          (is (not (str/includes? html "hidden"))))
+        (draw {:tab :tab} {:tab "=person-line"})
+        (is (= ["line"] @drawn))
+        (draw {:tab :tab} {:tab "=no-such"})
+        (is (= ["card"] @drawn) "a view it has not: the first"))
+      (testing "a port is given the pane of the one shown, and a gadget for each tab"
+        (let [p (pane {:tab :tab} {:tab "=person-line"})]
+          (is (= ["line"] @drawn))
+          (is (= 1 (get p "shown")))
+          (is (= [false true] (map #(contains? % "pane") (get p "views"))))
+          (is (= ["set-slot" "tab" "=person-card"] (get-in p ["tabs" 0 "activate"]))))
+        (let [p (pane {} {})]
+          (is (= [true true] (map #(contains? % "pane") (get p "views"))))
+          (is (nil? (get p "tabs")))))
+      (finally (swap! ui/registry dissoc :test-mark)))))
 
 (deftest a-querys-inputs-go-with-it-to-the-explorer
   (adapt!)

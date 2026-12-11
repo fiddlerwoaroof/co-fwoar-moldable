@@ -3908,11 +3908,20 @@
 
 ;; the molded inspector: an object's views, found by its type (after the GTInspector)
 
+(defn- view-shown
+  "Which of an object's views is shown where a slot says (an :inspector's :tab):
+  the one whose name the slot holds, else the first."
+  [views tab]
+  (let [held (str (slot-value (:value tab)))]
+    (or (first (keep-indexed (fn [i v] (when (= held (name (:tag v))) i)) views)) 0)))
+
 (defn- inspect-object
   "One object's inspector: what it is, and a tab per view that presents its type.
   `inspect` is the :inspect capability; it is all this can reach."
-  [inspect ref as]
+  ([inspect ref as] (inspect-object inspect ref as nil))
+  ([inspect ref as tab]
   (let [{:keys [type present views new-view designable?]} (inspect ref as)
+        shown  (when tab (view-shown views tab))
         design (fn [tag label title extra]
                  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
                       "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))]
@@ -3927,7 +3936,26 @@
                           (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
            (str "<span class=\"g-empty\">nothing called " (esc ref) "</span>"))
          "</div>"
-         (when (seq views)
+         (cond
+           ;; which view is shown is in a slot: a tab is a command that puts its view
+           ;; there, and only the one shown is drawn — the others are not worked out
+           (and tab (seq views))
+           (str "<div class=\"ui-tabs\" role=\"tablist\">"
+                (apply str (map-indexed
+                            (fn [i {:keys [tag title doc]}]
+                              (str "<button role=\"tab\"" (when (= i shown) " class=\"active\"")
+                                   " aria-selected=\"" (if (= i shown) "true" "false") "\""
+                                   (command-attr ["set-slot" (name (:name tab)) (str value-mark (name tag))])
+                                   " title=\"" (esc (or doc "")) "\">" (esc title) "</button>"))
+                            views))
+                "</div>"
+                (let [{:keys [tag draw]} (nth views shown)]
+                  (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\">"
+                       (when designable?
+                         (design tag "✎ design this view" "Open this view in the designer, on this object" ""))
+                       (draw)
+                       "</div>")))
+           (seq views)
            (str "<div class=\"ui-tabs\" role=\"tablist\">"
                 (apply str (map-indexed
                             (fn [i {:keys [tag title doc]}]
@@ -3944,22 +3972,35 @@
                                    (draw)
                                    "</div>"))
                             views))))
-         "</div>")))
+         "</div>"))))
 
 (defn- inspect-pane
   "One object's inspector as data: {\"ref\" \"type\" \"object\" (its presentation)
   \"views\" [{\"tag\" \"title\" \"doc\" \"pane\"}]}; no \"type\" when there is no such
   object, and then \"problem\" says so as data ({\"kind\" \"missing\" \"ref\" \"message\"}).
-  A plain value is inspected as a presentation of `as` (its slot's type). (The
+  A plain value is inspected as a presentation of `as` (its slot's type). Where
+  a slot holds which view is shown (`tab`), only that view has a \"pane\", and
+  \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. (The
   designer's links are the web's: a port leaves them out.)"
-  [inspect ref as]
-  (let [{:keys [type presentation views problem]} (inspect ref as)]
+  ([inspect ref as] (inspect-pane inspect ref as nil))
+  ([inspect ref as tab]
+  (let [{:keys [type presentation views problem]} (inspect ref as)
+        shown (when tab (view-shown views tab))]
     (cond-> {"ref" ref
-             "views" (vec (for [{:keys [tag title doc] make :pane} views]
-                            (cond-> {"tag" (name tag) "title" (str title) "pane" (make)}
-                              doc (assoc "doc" doc))))}
+             ;; where a slot says which is shown, only that one's pane is made
+             "views" (vec (map-indexed
+                           (fn [i {:keys [tag title doc] make :pane}]
+                             (cond-> {"tag" (name tag) "title" (str title)}
+                               (or (nil? tab) (= i shown)) (assoc "pane" (make))
+                               doc (assoc "doc" doc)))
+                           views))}
       type    (assoc "type" (name type) "object" presentation)
-      problem (assoc "problem" problem))))
+      problem (assoc "problem" problem)
+      (and tab (seq views))
+      (assoc "shown" shown
+             "tabs" (vec (for [{:keys [tag title]} views]
+                           (gadget "push-button" :label (str title)
+                                   :activate ["set-slot" (name (:name tab)) (str value-mark (name tag))]))))))))
 
 (register! :inspector
   {:kind :control
@@ -3967,11 +4008,12 @@
    :needs #{:inspect}
    :props {:slot  {:type :slot :required true :doc "the slot holding the object"}
            :empty {:type :string :doc "what to say while the slot is empty"}
-           :title {:type :string :doc "a heading: with one the inspector is a panel like a view — heading, then a body that scrolls — and lines up with the views beside it"}}
-   :render (fn [{:keys [inspect]} {:keys [slot empty title]} _]
+           :title {:type :string :doc "a heading: with one the inspector is a panel like a view — heading, then a body that scrolls — and lines up with the views beside it"}
+           :tab   {:type :slot :doc "a slot that holds which view is shown, by its name. With one, only the view shown is worked out and drawn — the others not until they are chosen — and which is shown is in the address; without, every view is drawn and the browser shows one"}}
+   :render (fn [{:keys [inspect]} {:keys [slot empty title tab]} _]
              (let [body (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
                              (if-let [ref (:value slot)]
-                               (inspect-object inspect (str ref) (:type slot))
+                               (inspect-object inspect (str ref) (:type slot) tab)
                                (str "<p class=\"g-empty\">" (esc (or empty "nothing to inspect yet")) "</p>"))
                              "</div>")]
                (if title
@@ -3981,10 +4023,10 @@
                              "\">✕</button>"))
                       "</header>" body "</section>")
                  body)))
-   :pane (fn [{:keys [inspect]} {:keys [slot empty title]} _]
+   :pane (fn [{:keys [inspect]} {:keys [slot empty title tab]} _]
            (let [ref (:value slot)]
              (cond-> {"slot" (name (:name slot))}
-               ref          (assoc "inspecting" (inspect-pane inspect (str ref) (:type slot)))
+               ref          (assoc "inspecting" (inspect-pane inspect (str ref) (:type slot) tab))
                (not ref)    (assoc "empty" (or empty "nothing to inspect yet"))
                title        (assoc "title" title)
                (and title ref) (assoc "clear" (gadget "push-button" :label "clear"
