@@ -109,6 +109,28 @@
           (map-indexed (fn [i [a spec]] (merge {:db/id (+ next i) :db/ident a :db/cardinality :db.cardinality/one} spec))
                        new)))))
 
+;; A value of the past (as-of, since, the history): read only. Its datoms are the engine's
+;; less what Datahike keeps for itself; a history's carry :added.
+(deftype Past [value schema]
+  clojure.lang.ILookup
+  (valAt [this k] (.valAt this k nil))
+  (valAt [_ k not-found] (if (= :schema k) schema (get value k not-found)))
+  db/Database
+  (-q [_ query inputs] (apply dh/q query (map #(if (instance? Past %) (.-value ^Past %) %) inputs)))
+  (-pull [_ pattern eid] (dh/pull value pattern eid))
+  (-entity [_ eid] (dh/entity value eid))
+  (-entid [_ eid] (dbu/entid value eid))
+  (-with [_ _] (throw (ex-info "a value of the past is read, never written over" {})))
+  (-datoms [_ index components] (remove own? (apply dh/datoms value index components)))
+  db/Temporal
+  (-history? [_] true)
+  ;; (a window: what was asserted after one transaction, as it was after another)
+  (-as-of [_ t] (Past. (dh/as-of value t) schema))
+  (-since [_ t] (Past. (dh/since value t) schema))
+  (-history [_] (throw (ex-info "the history is of the present value" {}))))
+
+(defn- kept? [stored] (true? (:keep-history? (:config stored))))
+
 ;; `value` is what is read; `stored` what is written over. They differ only while the store
 ;; is empty, when the schema is laid over the one and not yet in the other.
 (deftype Value [value stored schema]
@@ -127,7 +149,12 @@
     ;; (as the connection's -transact-schema! below, written nowhere)
     (let [own   (if (seq (to-install stored schema)) (to-install stored new) (replaced stored new))
           after (dh/db-with stored (worked-out stored new tx-data own))]
-      (Value. after after new))))
+      (Value. after after new)))
+  db/Temporal
+  (-history? [_] (kept? stored))
+  (-as-of [_ t] (Past. (dh/as-of value t) schema))
+  (-since [_ t] (Past. (dh/since value t) schema))
+  (-history [_] (Past. (dh/history value) schema)))
 
 (defn value-of
   "A stored Datahike database (a connection's, a commit's) as a value of
@@ -188,9 +215,10 @@
   (dh/release (.-conn conn)))
 
 (defn connect-memory
-  "A connection to a new store in memory, without history."
-  [schema]
-  (connect {:store {:backend :memory :id (random-uuid)} :keep-history? false} schema))
+  "A connection to a new store in memory, without history (or with it: `history?`)."
+  ([schema] (connect-memory schema false))
+  ([schema history?]
+   (connect {:store {:backend :memory :id (random-uuid)} :keep-history? (boolean history?)} schema)))
 
 (defn from-snapshot
   "A datascript database -> the same in a new store in memory: its transactions again, in

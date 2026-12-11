@@ -168,6 +168,23 @@
 
 (def ^:private output-cache (ui/make-output-cache))
 
+(defn- in-time
+  "A document that says which slot holds a moment (:ui/as-of) is drawn, while the slot
+  holds one, over the graph as it was then: what the application gives as :as-of ((fn
+  [moment]) -> the snapshot then, cut down to the reader as now), marked with the moment
+  (`:as-of`). Where it gives none the renderer refuses the document
+  (co.fwoar.moldable.ui/as-of-problems, on every side); where it cannot go back to that
+  moment the document draws as why — never over the present instead. -> [snapshot doc]."
+  [snapshot doc given]
+  (let [held (when (map? doc) (ui/moment doc (ui/state doc (into {} (for [[k v] given] [(keyword k) v])))))
+        then (:as-of *given*)]
+    (if-not (and held then)
+      [snapshot doc]
+      (try
+        [(assoc (then held) :as-of held) doc]
+        (catch clojure.lang.ExceptionInfo e
+          [snapshot (ex-info (str "as of " held ": " (ex-message e)) {})])))))
+
 (defn page
   "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
   \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table
@@ -178,7 +195,7 @@
   [snapshot name given grant]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
-          doc  (read-doc name)
+          [snapshot doc] (in-time snapshot (read-doc name) given)
           bad? (instance? Exception doc)
           {:keys [title html state regions] found :problems}
           (if bad?
@@ -211,7 +228,7 @@
   ([snapshot name given grant known-tokens]
    (when-let [text (source name)]
      (let [{:keys [components problems]} (library)
-           doc  (read-doc name)
+           [snapshot doc] (in-time snapshot (read-doc name) given)
            bad? (instance? Exception doc)
            {:keys [title records state regions] found :problems}
            (if bad?
@@ -249,7 +266,7 @@
   ([snapshot name given grant known-tokens]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
-          doc  (read-doc name)
+          [snapshot doc] (in-time snapshot (read-doc name) given)
           out  (if (instance? Exception doc)
                  {"title" name "state" {} "table" (ui/table {} (:db snapshot)) "regions" {}
                   "problems" [{"path" [] "message" (ex-message doc)}]}
@@ -370,7 +387,7 @@
 ;; ------------------------------------------------------------------ designing
 
 (def ^:private key-order
-  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
+  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/as-of :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
    :ui/components :ui/layout])
 
 (defn print-doc
