@@ -76,6 +76,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.views :as views]))
 
 ;; ------------------------------------------------------------------- registry
@@ -427,7 +428,7 @@
     ;; would run it (its arguments asked for as any command's are). Its own gadgets'
     ;; commands follow.
     :command-palette {:doc "Run a command by name" :args [] :do [[:palette]] :unlisted true
-                      :label "Commands…" :keys "cmd+shift+p"
+                      :label "Commands…" :short-label "Commands" :keys "cmd+shift+p"
                       ;; a port's visible ways to it: its menu bar, and its toolbar
                       :menu "Go" :toolbar "primary" :symbol "command" :order 90}
     :palette-filter  {:unlisted true :doc "Narrow the commands listed" :args [[:text :any]] :do [[:palette-filter :text]]}
@@ -589,6 +590,15 @@
   only for a session that holds them all (co.fwoar.moldable.interact/enabled?)."
   nil)
 
+(defn- table-commands
+  "A document's commands as its table has them: a :when stays here, and the
+  command says only that it has one (:tested)."
+  [doc library]
+  (into {} (for [[n c] (commands-of doc library)]
+             [n (if (and (map? c) (contains? c :when))
+                  (assoc (dissoc c :when) :tested true)
+                  c)])))
+
 (defn table
   "The command table a document's UI runs on, as JSON-ready data: {\"root\"
   \"value-root\" \"types\"
@@ -609,10 +619,7 @@
          {:root  root-type
           :value-root value-root
           :types (types-of-table doc db)
-          :commands (into {} (for [[n c] (commands-of doc library)]
-                               [n (if (and (map? c) (contains? c :when))
-                                    (assoc (dissoc c :when) :tested true)
-                                    c)]))
+          :commands (table-commands doc library)
           :translators (vec (map-indexed
                              (fn [i t]
                                (cond-> (assoc (dissoc t :when :value) :id i)
@@ -2842,6 +2849,11 @@
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
   (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
 
+(capability! :commands
+  "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
+  (fn [{:keys [doc library]}]
+    (fn [] (plain (table-commands doc library)))))
+
 (defn- applies?
   "Whether a view that says :when it applies does, to `x` (an entity's id, or a
   plain value): its query with `x` bound, true if it finds anything."
@@ -3683,6 +3695,42 @@
                         (str "<a href=\"" (esc address) "\""
                              (when follows (str " data-follows=\"" (esc follows) "\""))
                              (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>")))))})
+
+;; The toolbar. What is in a bar is not written in the document that places it:
+;; it is the commands of the table in force that name a toolbar group
+;; (co.fwoar.moldable.toolbar/rows — the declaration a native port makes its
+;; platform's toolbar of). The table in force is the shown document's over the
+;; frame's, and which document is shown changes in the browser: so the rows are
+;; a live relation, which the invisible :commands component asks the command
+;; loop for and the :toolbar follows. Where the UI is drawn they are the drawn
+;; document's own — the frame's, for a frame — so the bar reads right before any
+;; script runs.
+
+(register! :commands
+  {:kind :behaviour
+   :doc "invisible: the commands in force — the shown document's over the frame's — as data. It provides, live, :toolbar: those that name a toolbar group (:toolbar, with :label or :short-label, :symbol, :order), in the order a bar has them, kept current by the command loop as what is shown changes; where the UI is drawn, the document's own. A :toolbar follows it"
+   :props {}
+   :needs #{:commands}
+   :provides {:toolbar {:doc "the commands that take a place in a toolbar (kept current in the browser as the table in force changes)"
+                        :columns toolbar/columns :live true
+                        :rows (fn [{:keys [commands]} _ _] (toolbar/rows {"commands" (commands)}))}}
+   :render (fn [_ {:keys [as]} _]
+             (behaviour-mark "commands" {:live (when as (live-name as :toolbar))}))})
+
+(register! :toolbar
+  {:kind :control
+   :doc "a bar of the commands in force: one button for each command that names a toolbar group (:toolbar), by group then :order, the frame's own group (\"primary\": the palette's) last — nothing in it is written here. Each is there only where its command is enabled. Given the :commands component's :toolbar as its :source, it follows the table in force: a UI document's commands that name a group are in the bar while that document is shown. A native port draws none: its platform's toolbar is made of the same commands"
+   :props {:source  {:type :source :required true :doc "the commands that take a place in a toolbar: a :commands component's :toolbar"}
+           :without {:type :value :doc "groups left out: [\"group\" ...] — those the frame has another control for"}
+           :label   {:type :string :doc "what the bar is called, for a reader who cannot see it (default: Commands)"}}
+   ;; a port's toolbar is its platform's, made of the table's :toolbar commands
+   :pane (fn [_ _ _] {})
+   :render (fn [_ {:keys [source without label]} _]
+             (str "<div class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"" (esc (or label "Commands")) "\""
+                  (when (:live source)
+                    (str " data-follows=\"" (esc (:live source)) "\" data-rows=\"toolbar\""))
+                  (when (seq without) (str " data-without=\"" (esc (str/join " " (map str without))) "\""))
+                  ">" (toolbar/items-html (toolbar/kept (rows-of source) without)) "</div>"))})
 
 ;; ------------------------------------------------------------- a frame's parts
 ;;

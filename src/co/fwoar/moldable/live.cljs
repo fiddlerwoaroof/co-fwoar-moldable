@@ -15,17 +15,35 @@
 
 (defonce ^{:doc "The live sources: name -> rows, as last published."} live (atom {}))
 
+(defonce ^{:doc "How a follower that is drawn from a live source's rows is drawn:
+  kind -> (fn [rows el]) -> the HTML it holds (see `drawer!`)."}
+  drawers (atom {}))
+
+(defn drawer!
+  "Say how a follower of the kind `kind` is drawn from the rows it follows: `f`
+  is (fn [rows el]) -> the HTML `el` holds. A component that draws such a hook
+  says the kind beside the source (data-follows=<name> data-rows=<kind>), and
+  draws on the server what `f` draws here."
+  [kind f]
+  (swap! drawers assoc kind f)
+  nil)
+
 (defn publish!
-  "A live source's rows, made here. Whatever follows it is marked: of the rows
-  a component drew under data-follows=<name>, those whose data-key is in the
-  first column are `active`."
+  "A live source's rows, made here. Whatever follows it is brought up to date. A
+  follower that is drawn from the rows (data-rows: the kind a `drawer!` was
+  given for) is drawn again by its difference from the last drawing; of any
+  other, the rows a component drew under data-follows=<name> whose data-key is
+  in the first column are marked `active`."
   [source rows]
   (swap! live assoc source rows)
   (let [keys (set (map (comp str first) rows))]
-    (doseq [el  ($$ js/document (str "[data-follows=\"" source "\"]"))
-            ;; its rows: what it holds, or itself where it is one row
-            row (if (.hasAttribute el "data-key") [el] ($$ el "[data-key]"))]
-      (dom/class! row "active" (contains? keys (dom/data row "key"))))))
+    (doseq [el ($$ js/document (str "[data-follows=\"" source "\"]"))]
+      (if-let [draw (some->> (dom/data el "rows") (get @drawers))]
+        (do (when-not (dom/drawn? el) (dom/remember! el)) ; it came drawn: the server's
+            (dom/draw! el (draw rows el)))
+        ;; its rows: what it holds, or itself where it is one row
+        (doseq [row (if (.hasAttribute el "data-key") [el] ($$ el "[data-key]"))]
+          (dom/class! row "active" (contains? keys (dom/data row "key"))))))))
 
 ;; ----------------------------------------------------------- watching the scroll
 

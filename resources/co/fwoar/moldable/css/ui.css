@@ -389,6 +389,31 @@ body.is-ui #margin-notes {
   padding: 0.3rem 0.6rem;
 }
 
+/* ---------------- the toolbar ---------------- */
+/* A bar of the commands in force (the :toolbar component): its items in a row
+   that wraps where its box is narrow — in the flow of whatever places it, never
+   over what is under it. An item whose command does not apply is not there. */
+.ui-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+}
+.ui-toolbar-item {
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-toolbar-item[hidden] {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ui-toolbar-item {
+    min-height: 2.4rem;
+  }
+}
+
 /* ---------------- the designer (viewer/ui-design.js) ---------------- */
 /* The designer wraps the whole page: it takes the window, a bar on top and the UI
    being designed under it at the width it will be read at; its two sides — the

@@ -1,0 +1,86 @@
+(ns co.fwoar.moldable.toolbar
+  "The toolbar: the commands of a table that take a place in a bar, as pure
+  functions of data. A command says so itself — `:toolbar`, the group it is in,
+  with its `:label` (`:short-label` where room is short), `:symbol` and `:order`
+  — and every port reads that one declaration: a native port makes its
+  platform's toolbar of it, the browser draws the bar here.
+
+  Shared by the server (the :toolbar component draws `items-html`) and the
+  browser (the client draws it again, by the same function, when the table in
+  force changes), so both draw the same bytes. Plain string code throughout."
+  (:require [clojure.string :as str]
+            [co.fwoar.moldable.interact :as interact]))
+
+(def frame-group
+  "The group a frame's own commands are in (the palette's): the last in a bar,
+  so what a document adds comes before what is always there."
+  "primary")
+
+(def default-order "A command's place in its group where it says no :order." 50)
+
+(def columns
+  "The columns of a toolbar's rows (`rows`), as a component's relation names them."
+  ["command" "group" "label" "title" "symbol" "gated"])
+
+(defn- title
+  "What a command does, with its binding where it has one — both ways a chord is
+  written, since what is drawn on the server does not know the reader's keyboard."
+  [name cmd]
+  (let [doc   (str (or (get cmd "doc") (get cmd "label") name))
+        apple (interact/key-label cmd true)
+        other (interact/key-label cmd false)]
+    (cond (nil? apple)    doc
+          (= apple other) (str doc " (" apple ")")
+          :else           (str doc " (" apple ", or " other ")"))))
+
+(defn rows
+  "The commands of `table` that take a place in a toolbar -> [[command group
+  label title symbol gated] ...] (`columns`): those that name a group
+  (\"toolbar\") and are not a view's own (`interact/of-view?`: a view's command
+  is run inside its view, and takes no place in the frame). By group — by name,
+  the frame's own (`frame-group`) last — and in each by `:order` (50 where none
+  is said), then by label: the order a native port's toolbar has them in.
+  `label` is the short label where the command has one, else its label, else
+  what it does; `gated` says the command has a condition (operations it needs, a
+  :when), so whether it applies is known only once the session is."
+  [table]
+  (->> (for [[n cmd] (get table "commands")
+             :let [group (when (map? cmd) (get cmd "toolbar"))]
+             :when (and (string? group) (seq group) (not (interact/of-view? cmd)))
+             :let [label (str (or (get cmd "short-label") (get cmd "label") (get cmd "doc") n))]]
+         [[(if (= group frame-group) 1 0) group (double (or (get cmd "order") default-order)) label (str n)]
+          [(str n) group label (title (str n) cmd) (str (or (get cmd "symbol") ""))
+           (boolean (or (seq (get cmd "ops")) (get cmd "tested")))]])
+       (sort-by first)
+       (mapv second)))
+
+(defn kept
+  "Of a toolbar's `rows`, those a bar holds that leaves out the groups `without`
+  (groups its frame has another control for)."
+  [rows without]
+  (let [out (set (map str without))]
+    (vec (remove (fn [[_ group]] (out group)) rows))))
+
+(defn- esc [s]
+  (-> (str s)
+      (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")
+      (str/replace "\"" "&quot;")))
+
+(defn items-html
+  "A bar's items, drawn: each of `rows` a gadget that runs its command
+  (data-command), keyed by the command's name (data-key) and saying its group
+  and symbol for a stylesheet. Every item is there only where its command is
+  enabled (data-when-command: the command loop shows and hides it); one whose
+  command has a condition comes hidden, and is shown once the session's
+  operations and the state's answers say it applies."
+  [rows]
+  (apply str
+         (for [[command group label title symbol gated] rows]
+           (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"" (esc command) "\""
+                " data-group=\"" (esc group) "\""
+                (when (seq symbol) (str " data-symbol=\"" (esc symbol) "\""))
+                (when gated " hidden")
+                " data-when-command=\"" (esc command) "\""
+                " title=\"" (esc title) "\""
+                " data-command=\"[&quot;" (esc command) "&quot;]\">"
+                (esc label) "</button>"))))

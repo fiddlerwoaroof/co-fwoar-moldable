@@ -255,7 +255,9 @@ try {
   const naming = `{:ui/title "Naming"
  :ui/state {:picked nil}
  :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
- :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}
+               :start-over {:doc "Start over" :args [] :do [[:clear :picked]]
+                            :toolbar "naming" :label "Start Over" :symbol "arrow.counterclockwise"}}
  :ui/layout [:stack [:table {:source :people}] [:button {:command [:pick] :label "Pick…"}]
              [:value {:slot :picked :label "picked"}]]}`;
   const aPerson = `{:ui/title "A person"
@@ -339,11 +341,34 @@ try {
       const type = (text) => { const f = palette().querySelector('input[data-live="palette"]'); f.value = text; f.dispatchEvent(new Event("input", { bubbles: true })); return f; };
       const mac = /Mac|iPhone|iPad/.test(navigator.platform);
       const chord = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "P", shiftKey: true, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));`;
+  // ------------------------------------------------ the toolbar: the commands in force that name a group
+  await goto("/ui/naming?picked=person:2");
+  check("the frame's toolbar holds the commands in force that name a toolbar group: a document's own while it is shown — run from there — before the palette's, which is last; it is in the flow, over nothing; on another document the document's is gone",
+    await page(`${NAMING}
+      const items = () => [...document.querySelectorAll("#shell .ui-toolbar .ui-toolbar-item")].filter((b) => !b.hidden);
+      const keys = () => items().map((b) => b.dataset.key);
+      await until(() => pick() && slot("picked") === "person:2" && keys().includes("start-over"));
+      const toolbar = document.querySelector("#shell .ui-toolbar");
+      const shown = [keys(), items().map((b) => b.textContent), items()[0].title, items()[0].dataset.group];
+      const box = (el) => el.getBoundingClientRect();
+      const placed = [getComputedStyle(toolbar).position, box(toolbar).bottom <= box(document.querySelector("#article")).top + 1,
+                      box(toolbar).left >= box(document.querySelector("#shell .moldable-nav")).right - 1];
+      click(items()[0]);
+      await until(() => slot("picked") === null);
+      const ran = [slot("picked"), keys()];
+      click(document.querySelector('#shell .moldable-nav a[href="/ui/schema"]'));
+      await until(() => location.pathname === "/ui/schema" && document.querySelector(".ui-schema") && !keys().includes("start-over"));
+      const away = [keys(), document.querySelector("#shell .ui-toolbar") === toolbar];
+      history.back();
+      await until(() => location.pathname === "/ui/naming" && pick() && keys().includes("start-over"));
+      return [shown, placed, ran, away, keys()]`),
+    [[["start-over", "command-palette"], ["Start Over", "Commands"], "Start over", "naming"], ["static", true, true],
+     [null, ["start-over", "command-palette"]], [["command-palette"], true], ["start-over", "command-palette"]]);
   await goto("/ui/naming");
   check("the frame's control opens the palette: the commands of the table in force by what they do, each with its name and its key — the document's own among them, no gadget's; what is typed narrows the list",
     await page(`${PALETTE}
       await until(() => pick());
-      const control = document.querySelector("#shell .moldable-commands");
+      const control = document.querySelector("#shell .ui-toolbar [data-key=command-palette]");
       click(control);
       await until(() => palette());
       const all = listed();
@@ -363,7 +388,7 @@ try {
       click(palette().querySelector(".ui-sheet-cancel"));
       await until(() => !palette());
       return [control.textContent, shown, all.includes("open") && all.includes("inspect") && all.includes("show-ui"), left, narrowed, none, !palette(), !!bar()]`),
-    ["Commands…", ["Commands", "Pick them", "pick", true, true], true, [], ["pick"], 0, true, false]);
+    ["Commands", ["Commands", "Pick them", "pick", true, true], true, [], ["pick"], 0, true, false]);
   check("its chord opens it too; Enter runs the first of what was typed, as a key would run it: an object it lacks is then pointed at",
     await page(`${PALETTE}
       chord();

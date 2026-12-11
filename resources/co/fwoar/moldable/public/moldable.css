@@ -64,19 +64,24 @@ body.moldable-app .moldable-nav a.active { color: var(--oxblood); border-bottom-
 @media (pointer: coarse) {
   body.moldable-app .moldable-nav a { padding: 0.9rem 0.2rem; }
 }
-/* every command by name: the palette's control, at the end of the line of links */
-body.moldable-app #shell { position: relative; }
-body.moldable-app .moldable-commands {
-  position: absolute;
-  top: 0.4rem;
-  right: 1.6rem;
+/* the toolbar: the commands in force, at the end of the line of links — in the
+   flow, so it lies over nothing */
+body.moldable-app #shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+body.moldable-app #shell > * { grid-column: 1 / -1; }
+body.moldable-app #shell > .moldable-nav { grid-column: 1; }
+body.moldable-app #shell > .moldable-toolbar {
+  grid-column: 2;
+  justify-content: flex-end;
+  padding: 0 1.6rem 0 0.6rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-card);
   font-family: var(--sans);
   font-size: 0.78rem;
-  padding: 0.25rem 0.7rem;
 }
-@media (pointer: coarse) {
-  body.moldable-app .moldable-commands { top: 0.1rem; min-height: 2.4rem; }
-}
+body.moldable-app .moldable-toolbar .ui-toolbar-item { padding: 0.25rem 0.7rem; }
 /* graph store views (viewer/graph.js): /graph explorer, ```datalog blocks,
    and the per-page "in the graph" panel. Uses style.css's tokens. */
 
@@ -936,6 +941,31 @@ body.is-ui #margin-notes {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.3rem 0.6rem;
+}
+
+/* ---------------- the toolbar ---------------- */
+/* A bar of the commands in force (the :toolbar component): its items in a row
+   that wraps where its box is narrow — in the flow of whatever places it, never
+   over what is under it. An item whose command does not apply is not there. */
+.ui-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+}
+.ui-toolbar-item {
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-toolbar-item[hidden] {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ui-toolbar-item {
+    min-height: 2.4rem;
+  }
 }
 
 /* ---------------- the designer (viewer/ui-design.js) ---------------- */

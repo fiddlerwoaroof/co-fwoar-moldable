@@ -13,6 +13,7 @@
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
+            [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
             [co.fwoar.moldable.db :as d]))
@@ -99,7 +100,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :markdown :markdown-doc :page :import :schema :facts :query :query-data} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :query :query-data} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -846,6 +847,63 @@
       (is (nil? (interact/keyed-command table "h" ["shift"] true)))
       (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
       (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
+
+(deftest a-toolbar-of-the-commands-in-force
+  (adapt!)
+  (let [doc   (ui/parse (str "{:ui/state {:picked nil}"
+                             " :ui/sources {:in-force {:from :commands :relation :toolbar}}"
+                             " :ui/commands {:tidy {:doc \"Tidy the picked away\" :args [] :keys \"cmd+shift+t\" :do [[:clear :picked]]"
+                             "                      :toolbar \"desk\" :label \"Put Away\" :short-label \"Tidy\" :symbol \"tray\" :order 20}"
+                             "               :sweep {:doc \"Sweep up\" :args [] :do [[:clear :picked]] :ops [\"edit\"]"
+                             "                       :toolbar \"desk\" :label \"Sweep\" :symbol \"wind\" :order 10}"
+                             "               :ask-it {:doc \"Ask\" :args [] :do [[:clear :picked]] :toolbar \"ask\" :symbol \"bubble\""
+                             "                        :when [:find ?p . :where [?p :person/id]]}"
+                             "               :quiet {:doc \"Names no group\" :args [] :do [[:clear :picked]]}}"
+                             " :ui/layout [:stack [:commands {:as :commands}] [:toolbar {:source :in-force :without [\"ask\"] :id \"bar\"}]]}"))
+        lib   {:person-wave {:presents :person :props {:object {:type :object}}
+                             :commands {:wave {:doc "Wave at them" :args [[:who :entity]] :do [[:describe :who]]}}
+                             :layout [:stack]}}
+        table (ui/table doc db lib)
+        rows  (toolbar/rows table)
+        names (fn [rows] (mapv first rows))]
+    (is (empty? (ui/check doc lib)))
+    (testing "what a bar holds is found in the table: the commands that name a group, by group then order, the frame's own last"
+      (is (= ["ask-it" "sweep" "tidy" "command-palette"] (names rows)))
+      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false]
+             (first (filter #(= "tidy" (first %)) rows)))
+          "its short label, what it does and its chord both ways, its symbol")
+      (is (true? (last (first (filter #(= "sweep" (first %)) rows)))) "operations it needs: gated")
+      (is (true? (last (first (filter #(= "ask-it" (first %)) rows)))) "a :when: gated")
+      (is (= ["Commands" "Run a command by name (⇧⌘P, or Ctrl+Shift+P)"]
+             (subvec (last rows) 2 4))))
+    (testing "a view's own command takes no place in it — the test the palette leaves it out by"
+      (let [t (assoc-in table ["commands" "person-wave.wave" "toolbar"] "desk")]
+        (is (interact/of-view? (get-in t ["commands" "person-wave.wave"])))
+        (is (= (names rows) (names (toolbar/rows t))))))
+    (testing "a bar leaves out the groups its frame has another control for"
+      (is (= ["sweep" "tidy" "command-palette"] (names (toolbar/kept rows ["ask"]))))
+      (is (= rows (toolbar/kept rows nil))))
+    (testing "drawn: each a gadget keyed by its command, there only where the command is enabled; a gated one comes hidden"
+      (let [html (:html (ui/render {:db db :schema {}} doc {:library lib}))
+            bar  (subs html (str/index-of html "<div id=\"bar\""))]
+        (is (str/includes? html "data-behaviour=\"commands\" data-live=\"commands/toolbar\""))
+        (is (str/starts-with? bar (str "<div id=\"bar\" class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"Commands\""
+                                       " data-follows=\"commands/toolbar\" data-rows=\"toolbar\" data-without=\"ask\">")))
+        (is (str/includes? bar (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"sweep\" data-group=\"desk\""
+                                    " data-symbol=\"wind\" hidden data-when-command=\"sweep\" title=\"Sweep up\""
+                                    " data-command=\"[&quot;sweep&quot;]\">Sweep</button>")))
+        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\"")))
+        (is (not (str/includes? bar "ask-it")))
+        (is (< (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")
+               (str/index-of bar "data-key=\"command-palette\"")))
+        (is (= (toolbar/items-html (toolbar/kept rows ["ask"]))
+               (subs bar (inc (str/index-of bar ">")) (str/index-of bar "</div>")))
+            "what the server draws is what the browser draws again from the rows")))
+    (testing "a port draws no bar: its toolbar is its platform's, made of the table"
+      (let [panes (ui/panes {:db db :schema {}} doc {:library lib})
+            found (filter #(= "toolbar" (get % "tag")) (tree-seq coll? #(if (map? %) (vals %) %) panes))]
+        (is (= 1 (count found)))
+        (is (not (contains? (first found) "items")))))))
 
 (deftest every-command-by-name
   (adapt!)
