@@ -20,6 +20,7 @@
 
   Loaded only where Datahike is (the alias :datahike), as the adapter is."
   (:require [clojure.core.async :as async]
+            [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike :as a]
             [datahike.api :as dh]
             [datahike.experimental.versioning :as dv]
@@ -43,24 +44,42 @@
   (let [cfg (config path id root)]
     (when (and create? (not (dh/database-exists? cfg))) (dh/create-database cfg))
     (when (dh/database-exists? cfg)
-      {:path path :id id :schema schema :raw (dh/connect cfg) :conns (atom {})})))
+      {:path path :id id :schema schema :raw (atom (dh/connect cfg)) :conns (atom {})})))
 
-(defn- kv [store] (:store @(:raw store)))
+(defn- raw [store] @(:raw store))
+(defn- kv [store] (:store @(raw store)))
 
 (defn branches
   "The store's branches (keywords), without the empty one it was made with."
   [store]
   (disj (set (k/get (kv store) :branches nil {:sync? true})) root))
 
-(defn connect
-  "A connection (co.fwoar.moldable.db's) to a branch of the store, or nil where it has no such
-  branch. One is kept for each branch, and let go of when the store is closed."
-  [store branch]
+(defn- conn-of
+  "The adapter's connection to a branch, made when first asked for and again after the store
+  was read again; nil where the store has no such branch."
+  ^Conn [store branch]
   (or (get @(:conns store) branch)
       (when (contains? (branches store) branch)
         (let [conn (Conn. (dh/connect (config (:path store) (:id store) branch)) (:schema store))]
           (swap! (:conns store) assoc branch conn)
           conn))))
+
+(defn- gone! [branch]
+  (throw (ex-info (str "the store no longer has the branch " (subs (str branch) 1)) {:branch branch})))
+
+;; What is handed out for a branch: it finds the branch's connection when it is used, so it
+;; stays good when the store is read again (`refresh!`).
+(deftype Branch [store branch]
+  clojure.lang.IDeref
+  (deref [_] @(or (conn-of store branch) (gone! branch)))
+  db/Connection
+  (-transact! [_ tx-data] (db/transact! (or (conn-of store branch) (gone! branch)) tx-data)))
+
+(defn connect
+  "A connection (co.fwoar.moldable.db's) to a branch of the store, or nil where it has no such
+  branch. It reads the branch as the store last read it from the disk (`refresh!`)."
+  [store branch]
+  (when (conn-of store branch) (Branch. store branch)))
 
 (defn- forget! [store branch]
   (when-let [conn (get @(:conns store) branch)]
@@ -71,10 +90,20 @@
   "Let go of the store's connections; the store stays."
   [store]
   (run! #(forget! store %) (keys @(:conns store)))
-  (dh/release (:raw store)))
+  (dh/release (raw store)))
+
+(defn refresh!
+  "Read the store again from the disk: a connection keeps its branch's head in memory, and
+  another process may have written since. What `connect` handed out goes on from what is
+  read. Not while a thread of this process is writing."
+  [store]
+  (close store)
+  (reset! (:raw store) (dh/connect (config (:path store) (:id store) root)))
+  store)
 
 (defn- stored [x]
-  (cond (instance? Conn x)  @(.-conn ^Conn x)
+  (cond (instance? Branch x) (.-stored ^Value @x)
+        (instance? Conn x)  @(.-conn ^Conn x)
         (instance? Value x) (.-stored ^Value x)
         :else               x))
 
@@ -88,7 +117,7 @@
   "A new branch `branch` beginning at `from`: a commit id, another branch, or nil for an empty
   one. Nothing is copied."
   [store from branch]
-  (dv/branch! (:raw store) (or from root) branch)
+  (dv/branch! (raw store) (or from root) branch)
   branch)
 
 (defn delete-branch!
@@ -96,7 +125,7 @@
   cannot be reached by its name from now on."
   [store branch]
   (forget! store branch)
-  (dv/delete-branch! (:raw store) branch))
+  (dv/delete-branch! (raw store) branch))
 
 (defn at
   "The store as of the commit `id`: a value, or nil when the commit is not (or no longer) kept."
@@ -129,6 +158,11 @@
 (defn gc!
   "Collect the store's garbage: what no branch reaches, and every commit made before `before`
   (a Date) but the branches' heads. -> how many stored values were removed. No connection of
-  another process should be writing meanwhile."
+  another process may be writing meanwhile: what a writer has stored and not yet made its
+  branch's head would be taken for garbage. An error of the collection is thrown. `before`
+  must not be earlier than a collection before it used: Datahike follows a commit newer
+  than the date to its parents, and fails on one that is gone."
   [store ^Date before]
-  (count (async/<!! (gc/gc-storage! @(:raw store) before))))
+  (let [swept (async/<!! (gc/gc-storage! @(raw store) before))]
+    (when (instance? Throwable swept) (throw swept))
+    (count swept)))
