@@ -11,6 +11,7 @@
             [co.fwoar.moldable.api :as api]
             [co.fwoar.moldable.app :as app]
             [co.fwoar.moldable.cap :as cap]
+            [co.fwoar.moldable.change :as change]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.run :as run]))
@@ -535,3 +536,76 @@
             (is (not (str/includes? html "query error")) (str target " inspect has no query error")))))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
+
+(deftest a-view-changes-the-object-it-presents
+  ;; one attribute, from the value the view saw to another, under a token narrowed to the
+  ;; object the request is scoped to (co.fwoar.moldable.change)
+  (let [root   (temp-dir)
+        h      (app/handler root)
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        call   (fn [uri body & [token scope]]
+                 (h (cond-> {:request-method :post :uri uri :headers {} :body (json/write-str body)}
+                      token (assoc-in [:headers "authorization"] (str "Bearer " token))
+                      scope (assoc-in [:headers "moldable-scope"] scope))))
+        body   (fn [r] (json/read-str (:body r)))
+        status (fn [ref] (-> (h {:request-method :get :uri "/api/graph" :headers {"authorization" (str "Bearer " full)}
+                                 :query-string (str "fn=q&args=" (java.net.URLEncoder/encode
+                                                                  (json/write-str [(str "[:find ?s . :where [?e :object/id \"" ref "\"] [?e :task/status ?s]]")])
+                                                                  "UTF-8"))})
+                             body (get "result")))
+        change (fn [scope token m] (call "/api/change" m token scope))]
+    (call "/api/schema" {"set" {"ident" ":task/status" "writable" true}} full)
+    (call "/api/schema" {"set" {"ident" ":task/note"}} full)
+    (call "/api/schema" {"set" {"ident" ":task/tags" "many" true "writable" true}} full)
+    (call "/api/schema" {"set" {"ident" ":task/after" "kind" "ref" "writable" true}} full)
+    (doseq [t ["task:a" "task:b"]]
+      (call "/api/facts" {"assert" {"ref" t "attr" ":task/status" "value" "open"}} full)
+      (call "/api/facts" {"assert" {"ref" t "attr" ":task/note" "value" "as filed"}} full))
+    (testing "from the value it holds to another; nothing else of the graph changes"
+      (let [r (change "task:a" full {"attr" ":task/status" "old" "open" "new" "doing"})]
+        (is (= 200 (:status r)))
+        (is (re-matches #"\d{4}-change\.json" (get (body r) "file"))))
+      (is (= "doing" (status "task:a")))
+      (is (= "open" (status "task:b"))))
+    (testing "an attribute is named with its colon or without"
+      (is (= 200 (:status (change "task:a" full {"attr" "task/status" "old" "doing" "new" "open"}))))
+      (is (= "open" (status "task:a"))))
+    (testing "compare-and-set: refused when the object no longer holds what the view saw"
+      (let [r (change "task:a" full {"attr" ":task/status" "old" "doing" "new" "done"})]
+        (is (= 409 (:status r)))
+        (is (str/includes? (get (body r) "error") "is \"open\", not \"doing\"")))
+      (is (= "open" (status "task:a"))))
+    (testing "a value where there was none, and none where there was one"
+      (call "/api/schema" {"set" {"ident" ":task/outcome" "writable" true}} full)
+      (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "x" "new" "y"}))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" nil "new" "shipped"}))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil})))))
+    (testing "the request names no entity: the scope is the object, and there is no change without one"
+      (is (= 400 (:status (change nil full {"attr" ":task/status" "old" "open" "new" "doing"}))))
+      (is (= 200 (:status (change "task:a" full {"ref" "task:b" "eid" 1 "attr" ":task/status" "old" "open" "new" "doing"}))))
+      (is (= ["doing" "open"] [(status "task:a") (status "task:b")]) "what a body says of another object is not read")
+      (is (= 404 (:status (change "task:none" full {"attr" ":task/status" "old" "open" "new" "doing"})))))
+    (testing "only what the schema marks writable, and only a plain single value"
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/note" "old" "as filed" "new" "rewritten"}))) "not marked")
+      (is (= 400 (:status (change "task:a" full {"attr" ":object/id" "old" "task:a" "new" "task:b"}))) "an identity")
+      (is (= 400 (:status (change "task:a" full {"attr" ":nope/x" "old" nil "new" 1}))) "not in the schema")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/tags" "old" nil "new" "x"}))) "many-valued")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/after" "old" nil "new" "task:b"}))) "a reference")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/status" "old" "doing" "new" {"a" 1}}))) "not a plain value")
+      (is (= 400 (:status (change "task:a" full {"attr" ":task/status" "old" "doing" "new" "doing"}))) "nothing to change"))
+    (testing "the token is narrowed to the object: one limited to another object, or without edit, changes nothing"
+      (let [m {"attr" ":task/status" "old" "open" "new" "doing"}]
+        (is (= 403 (:status (change "task:b" nil m))) "no token")
+        (is (= 403 (:status (change "task:b" (cap/attenuate keeper full ["allow read"]) m))))
+        (is (= 403 (:status (change "task:b" (cap/attenuate keeper full ["ref task:a"]) m))) "a token for task:a, scoped to task:b")
+        (is (= "open" (status "task:b")))
+        (is (= 200 (:status (change "task:b" (cap/attenuate keeper full ["allow edit" "ref task:b"]) m))))
+        (is (= "doing" (status "task:b")))))
+    (testing "narrowing only restricts: what it makes allows the one operation on the one object"
+      (let [t (cap/decode keeper (change/narrow keeper full "edit" "task:a"))]
+        (is (cap/authentic? keeper t))
+        (is (cap/permits? t {:op "edit" :ref "task:a"}))
+        (is (not (cap/permits? t {:op "edit" :ref "task:b"})))
+        (is (not (cap/permits? t {:op "design" :ref "task:a"})))
+        (is (not (change/permitted? keeper (cap/attenuate keeper full ["ref task:b"]) "edit" "task:a" nil)))))))

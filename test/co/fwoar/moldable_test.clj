@@ -1513,3 +1513,15 @@
     (is (empty? (problems '[(or-join [?v ?chosen] (and [?v :venue/in ?chosen] [(some? ?chosen)]) [?chosen :venue/in ?v])]))
         "a branch that binds by a pattern may test too")
     (is (empty? (problems '[(or [?v :venue/open true] (open ?v))])) "a rule's call binds")))
+
+(deftest a-button-acts-on-what-a-slot-holds
+  ;; an argument of a button's command written [:state slot] is what the slot holds when
+  ;; the button is drawn — so a view's button acts on the object the view presents
+  (let [doc  {:ui/title "Task"
+              :ui/state {:task nil}
+              :ui/layout [:button {:command [:change [:state :task] ":task/status" "open" "doing"] :label "Start"}]}
+        html (fn [state] (:html (ui/render {:db (d/empty-db) :schema {}} doc {:state state})))]
+    (is (empty? (ui/check doc nil)))
+    (is (str/includes? (html {:task "task:a"})
+                       "data-command=\"[&quot;change&quot;,&quot;task:a&quot;,"))
+    (is (str/includes? (html {}) "[&quot;change&quot;,null,") "an empty slot gives the command nothing to act on")))

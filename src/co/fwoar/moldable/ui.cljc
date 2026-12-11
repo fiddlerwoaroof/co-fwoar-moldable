@@ -306,6 +306,11 @@
     [:copy text]        put text on the clipboard
     [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
+  and the one that changes the graph from a view:
+    [:change object attribute from to]
+                        change one attribute of an object from the value it holds
+                        (`from`; nil for none) to another (`to`; nil to take it
+                        away) — refused when it no longer holds `from`
   An application adds its own with `extend-table!`."
   {:assign           {:doc "put a value in a slot" :arity 2}
    :unassign         {:doc "empty a slot" :arity 1}
@@ -318,6 +323,7 @@
    :schema-declare   {:doc "declare a kind of object: all its attributes at once" :arity 1}
    :fact-assert      {:doc "assert a fact" :arity 2}
    :fact-retract     {:doc "retract a fact" :arity 3}
+   :change           {:doc "change one attribute of an object, from the value it holds to another" :arity 4}
    :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
    :show-home        {:doc "show the home page" :arity 0}
@@ -385,6 +391,12 @@
                     :do [[:fact-assert :object :fact]]}
     :fact-retract  {:doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
                     :do [[:fact-retract :object :attribute :value]]}
+    ;; one attribute of the object a view presents, from the value the view saw to
+    ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
+    ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"]
+    :change        {:doc "Change an attribute of an object, from one value to another"
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any]]
+                    :do [[:change :object :attribute :from :to]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
@@ -1768,6 +1780,12 @@
                            (let [held (get (:state env) (second v))]
                              (when (some? held) (str (if (value? held) (subs held (count value-mark)) held))))
                            v)
+                 ;; a command: an argument written [:state slot] is what the slot holds
+                 ;; (so a view's button can act on the object the view presents:
+                 ;; [:change [:prop :object] …], the prop given as a slot)
+                 :command (if (vector? v)
+                            (into [(first v)] (map #(if (state-ref? %) (get (:state env) (second %)) %)) (rest v))
+                            v)
                  v)]))))
 
 (defn- context
