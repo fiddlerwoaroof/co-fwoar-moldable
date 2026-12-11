@@ -185,6 +185,268 @@ try {
       const out = await until(() => { const o = document.querySelector(".ui-query-out"); return o && o.textContent.includes("Ada Lovelace") && o.textContent; });
       return [!!out, out && !out.includes("Grace Hopper"), (new URLSearchParams(location.search).get("q") || "").includes("person/born")]`),
     [true, true, true]);
+
+  await goto("/ui/browse");
+  check("the designer opened from a screen is over it; left with changes unsaved, a sheet asks first — not the browser — and the screen is there again",
+    await page(`const link = await until(() => document.querySelector("h1 a.ui-design-link")); window.confirm = () => { window.__confirmed = true; return true; };
+      click(link); await until(() => document.querySelector("#ud-canvas .ui-node") && document.querySelector("#ud-status").textContent === "saved");
+      const over = [!!document.querySelector("#article > .ui-over > .ud"), document.querySelector("#ud-close").getAttribute("href")];
+      click(document.querySelector("[data-add=text]")); await until(() => document.querySelector("#ud-status").textContent === "unsaved changes");
+      click(document.querySelector("#ud-close")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
+      if (!sheet) return ["no sheet asked"];
+      click(sheet.querySelector(".ui-sheet-ok")); await until(() => !document.querySelector(".ud") && document.querySelector(".ui-root"));
+      return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-over")]`),
+    [[true, "/ui/browse"], "/ui/browse", true, true]);
+
+  // A view with commands and translators of its own, saved as the designer saves one
+  // (a view's document: its table is the document's there), and a document that draws it.
+  const hail = `{:ui/title "Hail"
+ :ui/view {:presents :person :props {:object {:type :object :required true}}}
+ :ui/state {:object "person:1"}
+ :ui/sources {:people {:query [:find ?p :where [?p :person/born _]]}}
+ :ui/commands {:hail {:doc "Hail them" :args [[:who :person]] :do [[:set :hailed :who]]}}
+ :ui/translators [{:from :person :gesture :select :command [:hail :object]}]
+ :ui/layout [:stack [:list {:source :people}] [:button {:command [:hail [:state :object]] :label "Hail"}]]}`;
+  const hailing = `{:ui/title "Hailing"
+ :ui/state {:picked nil :hailed nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}}
+ :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+ :ui/layout [:stack [:table {:source :people}] [:person-hail {:object "person:1"}]
+             [:value {:slot :picked :label "picked"}] [:value {:slot :hailed :label "hailed"}]]}`;
+  check("a view is saved with commands and translators of its own, and a document that draws it has no problems",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      const a = await save("view:person-hail", ${JSON.stringify(hail)});
+      const b = await save("hailing", ${JSON.stringify(hailing)});
+      const ui = await (await fetch("/api/ui/hailing")).json();
+      return [a, b, ui.problems.length, Object.keys(ui.table.commands).filter((c) => c.includes("hail")),
+              ui.table.translators.filter((t) => t.view).map((t) => [t.view, t.command])]`),
+    [0, 0, 0, ["person-hail.hail"], [["person-hail", ["person-hail.hail", "object"]]]]);
+  await goto("/ui/hailing");
+  check("what is done inside a view is the view's: a click on a person there runs its own command, outside it the document's; its menu and its button are its own",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const view = () => document.querySelector('.ui-root [data-scope="person-hail"]');
+      const inside = () => view().querySelector('a[data-pobj="person:2"]');
+      const outside = () => document.querySelector('.ui-root .ui-view[data-source="people"] a[data-pobj="person:2"]');
+      await until(() => view() && inside() && outside());
+      const scoped = [!!view().querySelector('a[data-pobj="person:2"]'), !outside().closest("[data-scope]")];
+      click(outside());
+      await until(() => slot("picked"));
+      const first = [slot("picked"), slot("hailed")];
+      click(inside());
+      await until(() => slot("hailed"));
+      const second = [slot("picked"), slot("hailed")];
+      const menu = async (el) => {
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 40 }));
+        const m = await until(() => document.querySelector(".ui-menu"));
+        const items = m ? [...m.querySelectorAll("button")].map((b) => b.textContent) : [];
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await until(() => !document.querySelector(".ui-menu"));
+        return items;
+      };
+      const inMenu = await menu(inside()), outMenu = await menu(outside());
+      click(view().querySelector("button.ui-button"));
+      await until(() => slot("hailed") === "person:1");
+      return [scoped, first, second, inMenu.some((t) => t.startsWith("Hail them")), outMenu.some((t) => t.startsWith("Hail them")),
+              outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
+    [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
+
+  // ------------------------------- an object wanted: pointed at, or named in a sheet
+  const naming = `{:ui/title "Naming"
+ :ui/state {:picked nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}}
+ :ui/layout [:stack [:table {:source :people}] [:button {:command [:pick] :label "Pick…"}]
+             [:value {:slot :picked :label "picked"}]]}`;
+  const aPerson = `{:ui/title "A person"
+ :ui/view {:accepts {:type :person} :value :picked
+           :props {:label {:type :string} :value {:type :string}}}
+ :ui/state {:label nil :value nil}
+ :ui/sources {:people {:query [:find ?p :where [?p :person/born _]]}
+              :picked {:from :chosen :relation :value}}
+ :ui/layout [:menu {:as :chosen :source :people :label [:state :label]}]}`;
+  const NAMING = `const slot = (k) => new URLSearchParams(location.search).get(k);
+      const pick = () => [...document.querySelectorAll(".ui-root .ui-button")].find((b) => b.textContent === "Pick…");
+      const bar = () => document.querySelector(".ui-root .ui-accept-bar");
+      const sheet = () => document.querySelector("dialog.ui-accepting-values[open]");
+      const slash = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));`;
+  check("a document whose command lacks an object is saved",
+    await page(`return (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "naming", source: ${JSON.stringify(naming)} }) })).json()).problems`),
+    0);
+  await goto("/ui/naming");
+  check("while an object is pointed at a line says so, with a way to name it and to give up; / opens a sheet of the one field, completing among the type's objects; cancelled, it is still pointed at; what is named answers it",
+    await page(`${NAMING}
+      await until(() => pick());
+      click(pick());
+      await until(() => bar());
+      const shown = [bar().querySelector(".ui-accept-prompt").textContent, [...bar().querySelectorAll("button")].map((b) => b.textContent)];
+      slash();
+      await until(() => sheet());
+      const field = sheet().querySelector('input[data-live="arg-0/value"]');
+      const asked = [sheet().querySelector(".ui-sheet-title").textContent, field.hasAttribute("data-strict"), sheet().querySelectorAll("datalist option").length > 1];
+      click(sheet().querySelector(".ui-sheet-cancel"));
+      await until(() => !sheet());
+      await wait(100);
+      const still = [!sheet(), !!bar(), slot("picked")];
+      click(bar().querySelector(".ui-accept-name"));
+      await until(() => sheet());
+      const again = sheet().querySelector('input[data-live="arg-0/value"]');
+      again.value = "nobody";
+      again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await wait(200);
+      const refused = [!!sheet(), again.getAttribute("aria-invalid")];
+      again.value = "person:2";
+      again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => slot("picked") === "person:2" && !bar());
+      return [shown, asked, still, refused, [slot("picked"), !!bar(), !!document.querySelector("dialog.ui-accepting-values")]]`),
+    [["Pick them: who — a person", ["name it…", "cancel"]], ["Pick them: who", true, true], [true, true, null], [true, "true"], ["person:2", false, false]]);
+  check("its cancel gives the command up, as Escape does; Escape in the sheet closes only the sheet",
+    await page(`${NAMING}
+      click(pick());
+      await until(() => bar());
+      slash();
+      await until(() => sheet());
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await wait(50);
+      const kept = !!bar() && !!sheet();
+      sheet().dispatchEvent(new Event("cancel", { cancelable: true }));
+      await until(() => !sheet());
+      const still = !sheet() && !!bar();
+      click(bar().querySelector(".ui-accept-cancel"));
+      await until(() => !bar());
+      await wait(100);
+      return [kept, still, !!bar(), slot("picked"), document.querySelectorAll(".ui-acceptable").length]`),
+    [true, true, false, "person:2", 0]);
+  check("a view that accepts a type is saved, and is then the field of an argument of that type",
+    await page(`${NAMING}
+      const problems = (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "view:a-person", source: ${JSON.stringify(aPerson)} }) })).json()).problems;
+      click(pick());
+      await until(() => bar());
+      click(bar().querySelector(".ui-accept-name"));
+      await until(() => sheet());
+      const menu = sheet().querySelector('select[data-live="arg-0.chosen/value"]');
+      const made = [!!menu, !!sheet().querySelector("input[data-strict]"), menu && [...menu.options].some((o) => o.value === "person:1")];
+      menu.value = "person:1";
+      click(sheet().querySelector(".ui-sheet-ok"));
+      await until(() => slot("picked") === "person:1" && !bar());
+      return [problems, made, slot("picked")]`),
+    [0, [true, false, true], "person:1"]);
+
+  // ------------------------------------------------ the palette: every command by name
+  const PALETTE = `${NAMING}
+      const palette = () => document.querySelector("dialog.ui-palette[open]");
+      const listed = () => [...palette().querySelectorAll(".ui-palette-item")].map((b) => b.dataset.paletteCommand);
+      const type = (text) => { const f = palette().querySelector('input[data-live="palette"]'); f.value = text; f.dispatchEvent(new Event("input", { bubbles: true })); return f; };
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      const chord = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "P", shiftKey: true, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));`;
+  await goto("/ui/naming");
+  check("the frame's control opens the palette: the commands of the table in force by what they do, each with its name and its key — the document's own among them, no gadget's; what is typed narrows the list",
+    await page(`${PALETTE}
+      await until(() => pick());
+      const control = document.querySelector("#shell .moldable-commands");
+      click(control);
+      await until(() => palette());
+      const all = listed();
+      const row = (name) => palette().querySelector('.ui-palette-item[data-palette-command="' + name + '"]');
+      const shown = [palette().querySelector(".ui-sheet-title").textContent, row("pick").querySelector(".ui-palette-doc").textContent, row("pick").querySelector(".ui-palette-name").textContent,
+                     row("show-home").querySelector(".ui-palette-key").textContent === (mac ? "⇧⌘H" : "Ctrl+Shift+H"),
+                     document.activeElement === palette().querySelector('input[data-live="palette"]')];
+      const left = ["sheet-accept", "set-slot", "sort-view", "command-palette", "palette-run"].filter((n) => all.includes(n));
+      type("pick th");
+      await until(() => listed().length === 1);
+      const narrowed = listed();
+      type("no such command");
+      await until(() => palette().querySelector(".ui-palette-none"));
+      const none = listed().length;
+      type("");
+      await until(() => listed().length === all.length);
+      click(palette().querySelector(".ui-sheet-cancel"));
+      await until(() => !palette());
+      return [control.textContent, shown, all.includes("open") && all.includes("inspect") && all.includes("show-ui"), left, narrowed, none, !palette(), !!bar()]`),
+    ["Commands…", ["Commands", "Pick them", "pick", true, true], true, [], ["pick"], 0, true, false]);
+  check("its chord opens it too; Enter runs the first of what was typed, as a key would run it: an object it lacks is then pointed at",
+    await page(`${PALETTE}
+      chord();
+      await until(() => palette());
+      const f = type("pick");
+      f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => bar() && !palette());
+      const wanted = bar().querySelector(".ui-accept-prompt").textContent;
+      chord();
+      await wait(150);
+      const notOver = !palette();
+      click(document.querySelector('.ui-root .ui-view a[data-pobj="person:2"]'));
+      await until(() => slot("picked") === "person:2" && !bar());
+      return [wanted, notOver, slot("picked")]`),
+    ["Pick them: who — a person", true, "person:2"]);
+  check("a command chosen from the list is run as any is: a value it lacks is asked for in its sheet; with nothing typed, accepting runs nothing",
+    await page(`${PALETTE}
+      chord();
+      await until(() => palette());
+      click(palette().querySelector(".ui-sheet-ok"));
+      await until(() => !palette());
+      await wait(150);
+      const nothing = [location.pathname, !!bar(), !!sheet()];
+      chord();
+      await until(() => palette());
+      click(palette().querySelector('.ui-palette-item[data-palette-command="show-ui"] .ui-palette-doc'));
+      const asking = await until(() => !palette() && sheet() && sheet().querySelector("input[type=text]") && sheet());
+      const title = asking.querySelector(".ui-sheet-title").textContent;
+      const field = asking.querySelector("input[type=text]");
+      field.value = "schema";
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => location.pathname === "/ui/schema" && document.querySelector(".ui-schema"));
+      return [nothing, title, location.pathname]`),
+    [["/ui/naming", false, false], "Show a UI", "/ui/schema"]);
+
+  // ------------------------- the history of presentations: what was last pointed at
+  await goto("/ui/naming");
+  check("an object wanted is offered the last pointed at that fits: none before anything was pointed at; then the one a gesture was last made on, by what it was called — taken by its button or by Enter, never unasked",
+    await page(`${PALETTE}
+      const person = (n) => document.querySelector('.ui-root .ui-view a[data-pobj="person:' + n + '"]');
+      const offer = () => bar().querySelector(".ui-accept-default");
+      await until(() => pick() && person(1));
+      click(pick());
+      await until(() => bar());
+      const first = [!!offer(), [...bar().querySelectorAll("button")].map((b) => b.textContent)];
+      click(person(1));
+      await until(() => slot("picked") === "person:1" && !bar());
+      click(pick());
+      await until(() => bar());
+      const answered = offer() && offer().textContent;
+      click(bar().querySelector(".ui-accept-cancel"));
+      await until(() => !bar());
+      person(2).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, altKey: true }));
+      const described = await until(() => document.querySelector("dialog.ui-describing[open]"));
+      click(described.querySelector(".ui-sheet-cancel"));
+      await until(() => !document.querySelector("dialog.ui-describing[open]"));
+      click(pick());
+      await until(() => bar());
+      const pointed = [offer().textContent, slot("picked")];
+      await wait(100);
+      const unasked = [!!bar(), slot("picked")];
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => slot("picked") === "person:2" && !bar());
+      const byEnter = slot("picked");
+      click(pick());
+      await until(() => bar());
+      click(person(1));
+      await until(() => slot("picked") === "person:1" && !bar());
+      chord();
+      await until(() => palette());
+      type("pick").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => bar() && !palette());
+      const fromPalette = offer().textContent;
+      click(person(2));
+      await until(() => slot("picked") === "person:2" && !bar());
+      click(pick());
+      await until(() => bar());
+      const again = offer().textContent;
+      click(offer());
+      await until(() => !bar());
+      return [first, answered, pointed, unasked, byEnter, fromPalette, again, slot("picked")]`),
+    [[false, ["name it…", "cancel"]], "use Ada Lovelace", ["use Grace Hopper", "person:1"], [true, "person:1"], "person:2",
+     "use Ada Lovelace", "use Grace Hopper", "person:2"]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

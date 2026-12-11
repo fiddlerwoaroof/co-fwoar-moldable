@@ -8,8 +8,10 @@
   Shared by the server (co.fwoar.moldable.ui walks the lattice with `chain`) and the browser
   (the client runs the test on every hover and click), and tested on the
   JVM. The command table is the JSON-shaped one co.fwoar.moldable.ui/table makes: string
-  keys throughout. A presentation is {:type :object [:value? :eid :el :view]};
-  one of a plain value (`:value?`: an ingredient's name, a year) belongs to the
+  keys throughout. A presentation is {:type :object [:value? :eid :el :view
+  :views]}; `:views` names the views with a table of their own (composites that
+  say `:commands` or `:translators`) it is drawn inside, the innermost first.
+  One of a plain value (`:value?`: an ingredient's name, a year) belongs to the
   lattice under the table's \"value-root\", not under \"root\" (entity), so what
   applies to any entity does not apply to it."
   (:require [clojure.string :as str]))
@@ -80,11 +82,50 @@
 
 (defn- labels-of [env] (or (:labels env) gesture-labels))
 
+;; Enablement. A command says when it applies, in two ways, and every port asks
+;; here: the operations the session must hold ("ops": the capability's, which the
+;; application gives the table as its own "ops", or a host as the env's :ops), and
+;; a query over the state (its :when, which stays on the server: "tested" says it
+;; has one, and the answer is in the tested answers under "commands", by name).
+
+(defn enabled?
+  "May the command called `name` be run now? `env` is {:table :tested [:ops]}.
+  A command that names operations (\"ops\") needs every one of them among the
+  session's — the env's :ops where the host says them, else the table's \"ops\";
+  where neither says what the session may do, nothing is held back on that
+  account. A command with a :when (\"tested\") is enabled only where the answers
+  say so (`tested`'s \"commands\": {name true}), so until it is answered it is
+  not. A name the table does not have is no command of it: enabled, and running
+  it says it is unknown."
+  [{:keys [table tested ops]} name]
+  (let [cmd  (get-in table ["commands" name])
+        held (or ops (get table "ops"))]
+    (boolean
+     (or (not (map? cmd))
+         (and (or (nil? held) (every? (set held) (get cmd "ops")))
+              (or (not (get cmd "tested")) (true? (get-in tested ["commands" name]))))))))
+
+(defn disabled
+  "The commands of the table that may not be run now, by name, sorted: what a
+  port draws disabled or not at all (a gadget, a menu's entry, a toolbar's item)."
+  [{:keys [table] :as env}]
+  (vec (sort (remove #(enabled? env %) (keys (get table "commands"))))))
+
+(defn tests-commands?
+  "Does a command of the table have a :when for the server to answer?"
+  [table]
+  (boolean (some #(get % "tested") (vals (get table "commands")))))
+
 (defn applicable
   "The translators that apply to presentation `p` for a gesture (nil: any) ->
   [{:t translator :result presentation-or-nil} ...], best first: higher
-  priority, then the document's own before the global table's, then the more
-  specific `from` type, then the table's order.
+  priority, then a view's own (the innermost view's first) before the
+  document's, the document's before the global table's, then the more specific
+  `from` type, then the table's order.
+
+  A translator that names a \"view\" is that view's own: it applies only to a
+  presentation drawn inside the view (`:views` of the presentation names it),
+  and there it outranks the document's.
 
   `env` is {:table :context :tested}. The context is \"command\" at the top
   level, where a translator to a command applies; while an argument is being
@@ -92,33 +133,47 @@
   itself, and a value translator whose `to` is that type (or a subtype)
   supplies what its query found. A tested translator (a :when or :value query,
   answered by the server per object in :tested) applies only where its answer
-  is there; `:result` is the presentation a value translator yields."
-  [{:keys [table context tested]} {:keys [type value? also] :as p} gesture]
+  is there; `:result` is the presentation a value translator yields. A translator
+  to a command that is not enabled (`enabled?`) does not apply: nothing lights
+  up for it, and it is in no menu."
+  [{:keys [table context tested] :as env} {:keys [type value? also views] :as p} gesture]
   (let [anc      (ancestors-of table type value? also)
+        runs?    (memoize (fn [name] (or (nil? name) (enabled? env name))))
         depth-of (fn [t] (first (keep-indexed (fn [i a] (when (= a t) i)) anc)))
+        ;; how far out the translator's view is from the presentation (0: the
+        ;; innermost); one of no view comes after every view's; nil: a view the
+        ;; presentation is not in
+        scope-of (fn [t] (if-let [v (get t "view")]
+                           (first (keep-indexed (fn [i x] (when (= x v) i)) views))
+                           (count views)))
         command? (= context "command")
         self     (when (and (not command?) (some #{context} anc) (contains? #{nil "select"} gesture))
                    [{:t {"id" -1 "from" type "to" context "gesture" "select" "priority" 1000000 "doc" "Choose this"}
                      :depth 0
+                     :scope 0
                      :result p}])
         others   (for [t (get table "translators")
                        :let [depth   (depth-of (get t "from"))
+                             scope   (scope-of t)
                              answers (if command?
                                        (= "command" (get t "to"))
                                        (and (get t "value")
                                             (some #{context} (ancestors-of table (get t "to")))))
                              found   (when (get t "tested") (get-in tested [(str (get t "id")) (object-key p)]))]
-                       :when (and depth answers
+                       :when (and depth scope answers
                                   (or (nil? gesture) (= gesture (get t "gesture")))
+                                  ;; one whose command may not be run now does not apply
+                                  (runs? (first (get t "command")))
                                   (or (not (get t "tested")) found))]
                    {:t t
                     :depth depth
+                    :scope scope
                     :result (when (and (get t "value") (map? found))
                               (cond-> {:type (get found "type") :object (get found "object") :eid (get found "eid")}
                                 (seq (get found "also")) (assoc :also (get found "also"))))})]
     (->> (concat self others)
-         (sort-by (fn [{:keys [t depth]}] [(- (get t "priority" 0)) (if (get t "global") 1 0) depth]))
-         (mapv #(dissoc % :depth)))))
+         (sort-by (fn [{:keys [t depth scope]}] [(- (get t "priority" 0)) scope (if (get t "global") 1 0) depth]))
+         (mapv #(dissoc % :depth :scope)))))
 
 (defn drops
   "What dropping presentation `dragged` on presentation `target` would run: the
@@ -188,6 +243,23 @@
   [prompt type]
   (str prompt " — point at a " type " (Esc cancels)"))
 
+(defn naming
+  "An argument that is pointed at, asked for by name instead: what to ask in a
+  sheet of one field (as the command loop's \"asking\": {\"command\" \"doc\"
+  \"args\"}). It names no command, so no view that accepts the command is its
+  sheet: the field is the one the argument's type has (the view that accepts the
+  type, else one completing among its objects). `doc` is what the command does."
+  [doc arg type]
+  {"command" "" "doc" (str doc ": " arg) "args" [{"arg" arg "type" type}]})
+
+(defn named
+  "What such a sheet gave for the argument (`text`: the object's ref, as its field
+  holds it) -> the object as a presentation ({\"object\" \"type\"}) that answers
+  the argument as one pointed at does, or nil where the field was left empty."
+  [type text]
+  (let [ref (str/trim (str text))]
+    (when (seq ref) {"object" ref "type" type})))
+
 (defn drill
   "A path slot's value (refs joined by |) extended with `object` after the pane
   at `depth` (nil: not in a pane, so the path starts over) -> the new value, or
@@ -214,14 +286,17 @@
 (defn presentation
   "A presentation map as the interaction model sees it: browser presentations
   (with keyword `:object`) are returned unchanged (preserving `:el`), while
-  JSON-shaped maps are keywordized into `{:type :object :value? :eid :also :json}`."
+  JSON-shaped maps are keywordized into `{:type :object :value? :eid :also :views
+  :json}` (\"views\": the views with a table of their own it is drawn inside, as a
+  pane tree says them)."
   [p]
   (if (and (map? p) (contains? p :object))
     p
     (cond-> {:type (get p "type") :object (get p "object") :json p}
       (get p "value")      (assoc :value? true)
       (get p "eid")        (assoc :eid (get p "eid"))
-      (seq (get p "also")) (assoc :also (vec (get p "also"))))))
+      (seq (get p "also")) (assoc :also (vec (get p "also")))
+      (seq (get p "views")) (assoc :views (vec (get p "views"))))))
 
 (defn plain-value
   "Unwrap a tagged value (`{\"value\" text}`) or marked string (`\"=text\"`) to its
@@ -325,9 +400,12 @@
   chord that holds more than Shift runs its command (`:keys`) wherever the focus
   is; a bare character (`:key`) or one with only Shift (`:keys` \"shift+h\") runs
   its command only while nothing is being typed into. Of two commands on one
-  binding, the first by name."
-  [table key mods typing?]
-  (let [commands (sort-by first (get table "commands"))
+  binding, the first by name. Given the interaction's `env` ({:table :tested
+  :ops}) in place of the table, a command that is not enabled has no key."
+  [table-or-env key mods typing?]
+  (let [env      (if (contains? table-or-env :table) table-or-env {:table table-or-env})
+        commands (->> (sort-by first (get-in env [:table "commands"]))
+                      (filter (fn [[n _]] (enabled? env n))))
         mods     (set mods)
         chord    (key-chord key (sort mods))
         named    (fn [pred] (some (fn [[n c]] (when (and (map? c) (pred c)) n)) commands))]
@@ -343,6 +421,110 @@
       :else
       (when (and (string? key) (= 1 (count key)))
         (named #(= key (get % "key")))))))
+
+;; The command palette: every command by name. What it lists, in what order and
+;; with what words is decided here, so every port's palette is the same one; the
+;; port draws the list and, when one is chosen, runs it as it runs any command.
+
+(defn key-label
+  "How a command's binding reads beside its name: its chord (`:keys`) in the
+  platform's own signs — ⌃⌥⇧⌘ on Apple's (`apple?`), Ctrl+Alt+Shift elsewhere,
+  where \"cmd\" is Ctrl — else its bare `:key`; nil where it has neither."
+  [cmd apple?]
+  (if-let [chord (normalize-keys (get cmd "keys"))]
+    (let [parts (str/split chord #"\+" -1)
+          held  (set (butlast parts))
+          k     (str/upper-case (last parts))]
+      (if apple?
+        (str (apply str (for [[m sign] [["ctrl" "⌃"] ["opt" "⌥"] ["shift" "⇧"] ["cmd" "⌘"]] :when (held m)] sign)) k)
+        (str/join "+" (concat (when (or (held "cmd") (held "ctrl")) ["Ctrl"])
+                              (when (held "opt") ["Alt"])
+                              (when (held "shift") ["Shift"])
+                              [k]))))
+    (let [k (get cmd "key")]
+      (when (and (string? k) (seq k)) k))))
+
+(defn listed?
+  "Is a command of the table offered by name? Not one that says it is not
+  (\"unlisted\": a gadget's own, which acts on the element that names it), nor a
+  view's own (\"view\": it is run only inside its view, and there is no view a
+  name is typed in)."
+  [cmd]
+  (and (map? cmd) (not (get cmd "unlisted")) (not (get cmd "view"))))
+
+(defn palette
+  "The commands of `table` offered by name, narrowed to what was typed (`text`:
+  every word of it is in the command's name, what it does, or its label; case
+  ignored) -> [{\"command\" name \"doc\" what-it-does [\"key\" its binding, as
+  `key-label` reads it] \"args\" [[name type] ...]} ...]. Those whose name, doc or
+  label begins with what was typed come first; then by what they do, then by
+  name. The first is what accepting the text as it stands runs. Given the
+  interaction's `env` ({:table :tested :ops}) in place of the table, a command
+  that is not enabled (`enabled?`) is not offered: its name would run nothing."
+  ([table] (palette table "" false))
+  ([table text] (palette table text false))
+  ([table-or-env text apple?]
+   (let [env   (if (contains? table-or-env :table) table-or-env nil)
+         table (if env (:table env) table-or-env)
+         typed (str/lower-case (str/trim (str text)))
+         words (remove str/blank? (str/split typed #"\s+"))]
+     (->> (for [[n cmd] (get table "commands")
+                :when (and (listed? cmd) (or (nil? env) (enabled? env n)))
+                :let [doc   (str (or (get cmd "doc") n))
+                      hay   (mapv str/lower-case (remove nil? [(str n) doc (get cmd "label")]))
+                      all   (str/join "\n" hay)]
+                :when (every? #(str/includes? all %) words)]
+            [[(if (or (empty? typed) (some #(str/starts-with? % typed) hay)) 0 1) (str/lower-case doc) (str n)]
+             (let [k (key-label cmd apple?)]
+               (cond-> {"command" (str n) "doc" doc "args" (mapv #(vec (take 2 %)) (get cmd "args"))}
+                 k (assoc "key" k)))])
+          (sort-by first)
+          (mapv second)))))
+
+;; The history of presentations. What was last pointed at — a presentation a
+;; gesture ran a command on, or one that answered an argument — is kept by the
+;; loop, the newest first, and an argument that wants an object is offered the
+;; last of them that can be one of its type (CLIM's presentation histories, as
+;; the default of an accept). It is offered, never taken: the person says so.
+
+(def history-limit "How many presentations a history keeps." 32)
+
+(defn remember
+  "`history` (presentations, the newest first) with `p` just pointed at: put
+  first, an earlier mention of the same object taken out, the oldest dropped
+  past `history-limit`. A presentation is as either side holds it (the browser's
+  map, or JSON-shaped); one with no object is not kept."
+  [history p]
+  (let [k (fn [x] (let [x (presentation x)] [(boolean (:value? x)) (str (:object x))]))]
+    (if (and (map? p) (seq (str (:object (presentation p)))))
+      (vec (take history-limit (cons p (remove #(= (k %) (k p)) history))))
+      (vec history))))
+
+(defn default-object
+  "The presentation last pointed at that can be a `type` (it is one, or of a
+  subtype, in `table`'s lattice) -> as `history` holds it, or nil: none, or the
+  argument is a value (\"any\"). `taken`: presentations the command already has
+  for its other arguments, which are not proposed again."
+  ([table history type] (default-object table history type nil))
+  ([table history type taken]
+   (when (and (string? type) (not= "any" type))
+     (let [k     (fn [x] (let [x (presentation x)] [(boolean (:value? x)) (str (:object x))]))
+           taken (set (map k (filter map? taken)))]
+       (some (fn [h]
+               (let [{t :type :keys [value? also]} (presentation h)]
+                 (when (and t (not (taken (k h))) (some #{type} (ancestors-of table t value? also))) h)))
+             history)))))
+
+(defn default-args
+  "For a command asked for in a sheet: the object arguments it lacks (`supplied`
+  holds none) that the history can propose -> {argument ref}, each the last
+  pointed at that fits the argument's type. An entity only: a value is typed."
+  [table history specs supplied]
+  (into {} (for [[i [arg type]] (map-indexed vector specs)
+                 :when (nil? (nth supplied i nil))
+                 :let [p (some-> (default-object table history type) presentation)]
+                 :when (and p (not (:value? p)))]
+             [arg (str (:object p))])))
 
 (defn resolve-option
   "What a field that completes holds, given what was typed in it (`text`) and

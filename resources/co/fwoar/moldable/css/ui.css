@@ -108,6 +108,13 @@
   stroke: var(--oxblood);
   stroke-width: 2px;
 }
+/* a gadget whose command is not enabled now (co.fwoar.moldable.client/enablement!):
+   a control is disabled by the browser; anything else that names the command says so */
+.ui-disabled:not(button):not(input):not(select):not(textarea) {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
 .ui-pointer-doc {
   position: sticky;
   bottom: 0;
@@ -193,19 +200,57 @@
 }
 
 /* accepting an argument: only what can supply it is lit */
-.ui-root.ui-accepting [data-pt]:not(.ui-acceptable) {
+.ui-accepting [data-pt]:not(.ui-acceptable) {
   opacity: 0.45;
   cursor: default;
 }
-.ui-root .ui-acceptable {
+.ui-accepting .ui-acceptable {
   outline: 1px dashed var(--oxblood);
   outline-offset: 2px;
   cursor: crosshair;
 }
-.ui-root svg .ui-acceptable rect,
-.ui-root svg .ui-acceptable circle {
+.ui-accepting svg .ui-acceptable rect,
+.ui-accepting svg .ui-acceptable circle {
   stroke: var(--oxblood);
   stroke-dasharray: 3 2;
+}
+/* the line that says an object is wanted, with what can be done other than pointing
+   at one: name it (a sheet), give the command up. A finger has no Escape. */
+.ui-accept-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--paper-card, #f8f3e8);
+  border: 1px dashed var(--oxblood);
+  border-radius: 3px;
+}
+.ui-accept-prompt {
+  flex: 1 1 12rem;
+}
+.ui-accept-button {
+  font: inherit;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper, #f4ede0);
+  cursor: pointer;
+}
+.ui-accept-button:hover,
+.ui-accept-button:focus-visible {
+  border-color: var(--oxblood);
+}
+@media (pointer: coarse) {
+  .ui-accept-button {
+    min-height: 2.75rem;
+    padding: 0.4rem 1rem;
+  }
 }
 /* gadgets */
 .ui-button {
@@ -1250,6 +1295,71 @@ dialog.ui-sheet::backdrop {
   .ui-sheet-actions .ui-button {
     min-height: 2.6rem;
     min-width: 2.6rem;
+  }
+}
+
+/* the palette: every command by name. A field, and under it the commands there are —
+   what each does, its name, its key — each a button; the list scrolls in the sheet. */
+dialog.ui-sheet.ui-palette {
+  width: min(36rem, 94vw);
+}
+.ui-palette-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(22rem, 50vh);
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper, #f3ecdd);
+}
+.ui-palette-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  color: var(--ink);
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-bottom: 1px solid var(--rule-soft, rgba(0, 0, 0, 0.08));
+  background: none;
+  cursor: pointer;
+}
+.ui-palette-item:last-child {
+  border-bottom: 0;
+}
+/* the first is what Enter in the field runs */
+.ui-palette-item:first-child {
+  box-shadow: inset 3px 0 0 var(--oxblood);
+}
+.ui-palette-item:hover,
+.ui-palette-item:focus-visible {
+  background: color-mix(in srgb, var(--oxblood) 10%, transparent);
+  outline: none;
+}
+.ui-palette-doc {
+  flex: 1 1 auto;
+}
+.ui-palette-name,
+.ui-palette-key {
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.ui-palette-key {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+.ui-palette-none {
+  padding: 0.5rem 0.6rem;
+  color: var(--ink-soft);
+}
+@media (pointer: coarse) {
+  .ui-palette-item {
+    min-height: 2.75rem;
+    align-items: center;
   }
 }
 

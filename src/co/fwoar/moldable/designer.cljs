@@ -30,7 +30,11 @@
   sources, slots, keys, table, state), :vocab (the components), :selected (a
   path or nil), :undo / :redo (texts), :pane, :source-name, :trying?, :can-save?,
   :models (the model picker's), :asking? and :proposal (a model's answer: the
-  draft with its commands applied, plus \"commands\" and \"model\")."}
+  draft with its commands applied, plus \"commands\" and \"model\"), :given (the state
+  the working copy is drawn in that the document does not hold: the object an
+  existing view was opened on), :canvas (how the canvas was last drawn: :design
+  or :try), and — opened over the UI it was reached from — :box (the element it
+  is in) and :back (that UI's address, which closing returns to)."}
   ud
   (atom {}))
 
@@ -44,9 +48,9 @@
 (defn- skeleton
   "The text a new UI starts from. A new view starts on the object in hand (the
   address's ?object=, of the type ?presents=): one source, everything said of it."
-  [name]
+  [name params]
   (if-let [tag (view-tag name)]
-    (let [{:strs [object presents]} (dom/search-params)]
+    (let [{:strs [object presents]} params]
       (str "{:ui/title " (pr-str tag) "\n"
            " :ui/view {" (when-not (str/blank? presents) (str ":presents " (keyword presents))) "}\n"
            " :ui/state {:object " (if (str/blank? object) "nil" (pr-str object)) "}\n"
@@ -75,6 +79,12 @@
 (defn- read-path [s] (if (str/blank? s) [] (mapv js/Number (str/split s #","))))
 (defn- spec-of [tag] (first (filter #(= (str ":" tag) (get % "tag")) (:vocab @ud))))
 (defn- bare [s] (str/replace (str s) #"^:" ""))
+
+(defn- here?
+  "Is the designer still what is shown? (An answer that arrives after it has
+  gone is dropped.)"
+  []
+  (boolean (and (get (dom/current) "design") (dom/mount ".ud"))))
 
 (defn- status! [text bad?]
   (when-let [el ($ "#ud-status")]
@@ -257,7 +267,9 @@
   "The slots that hold something, as [slot text]: a slot's value read from its EDN."
   []
   (for [[slot text] (get-in @ud [:draft "slots"])
-        :let [v (try (edn/read-string text) (catch :default _ nil))]
+        ;; the object the designer was opened on, where the document holds another
+        :let [v (or (get-in @ud [:given slot])
+                    (try (edn/read-string text) (catch :default _ nil)))]
         :when (string? v)]
     [slot v]))
 
@@ -441,7 +453,15 @@
                                                   (str "<option value=\"" (esc t) "\"" (when (= t held) " selected") ">"
                                                        (esc t) "</option>")))
                                       "</select>")))
-                             "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>")))
+                             "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>"
+                             ;; drawn on another object than the one it keeps (the one the
+                             ;; designer was opened on): said, and kept only when asked
+                             (let [on (get-in @ud [:given s])]
+                               (when (and on (not= (pr-str on) (get slots s)))
+                                 (str "<div class=\"ud-slot ud-given\"><span class=\"ud-doc\">drawn here on <code>" (esc on)
+                                      "</code>, the object it was opened on</span>"
+                                      "<button data-slot-example=\"" (esc s) "\" title=\"Keep this object as what the slot starts with: a view's example\">"
+                                      "keep it</button></div>"))))))
             "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add>add</button></div>"
             "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
             "until the slot holds something); a command sets one with <code>[:set :slot :arg]</code>.</p>"
@@ -484,8 +504,53 @@
               (str/join (for [c commands] (str "<li>" (esc (js/JSON.stringify (clj->js c))) "</li>")))
               "</ol>"))))))
 
+(defn- draw-canvas!
+  "Draw the working copy on the canvas. It is drawn again by its difference
+  from the last drawing (`dom/draw!`), never put in whole over one: what did
+  not change keeps its elements — the focus, where a box is scrolled to, a graph
+  being dragged — and what goes is evicted, so a graph's simulation is stopped
+  rather than left running on elements no longer on the page. Only between
+  designing and trying is it put in whole (`dom/put!`, which evicts too): the
+  one is a picture, the other the UI running."
+  [canvas]
+  (let [{:keys [source trying? selected name proposal draft]} @ud
+        html  (get (or proposal draft) "html")
+        mode  (if trying? :try :design)
+        same? (and (= mode (:canvas @ud)) (some? (.-firstElementChild canvas)))]
+    (if trying?
+      ;; the ordinary interaction, on the draft: it is the draft that is redrawn,
+      ;; and its state stays out of the address
+      (let [root ($ canvas ".ui-root")]
+        (if (and same? root)
+          ;; running already: drawn again as the client draws any UI again
+          (do (swap! client/rt assoc :table (get draft "table") :source source)
+              (client/apply-ui! root (assoc draft "html" html)))
+          (do (dom/put! canvas html)
+              (client/start! ($ canvas ".ui-root") draft name
+                             {:source source
+                              :draw (fn [state]
+                                      (swap! client/rt assoc :state state)
+                                      (apply! [] false))}))))
+      ;; Designing: the canvas is a picture of the UI. Nothing on it is given its
+      ;; live behaviour — no command loop (co.fwoar.moldable.client/interact!), no graph to
+      ;; drag — and the stylesheet takes the pointer away from everything inside
+      ;; a node, so a click or a drag anywhere lands on the node itself.
+      (do (if same? (dom/draw! canvas html) (dom/put! canvas html))
+          (swap! client/rt assoc :draw nil :source nil :table nil)
+          ;; what the designer adds to the picture is not in either drawing, so it
+          ;; is put right here: every node but the root can be dragged to another
+          ;; place, and the selected one is marked
+          (doseq [node ($$ canvas ".ui-node")]
+            (if (seq (dom/data node "path"))
+              (.setAttribute node "draggable" "true")
+              (.removeAttribute node "draggable"))
+            (dom/class! node "ud-selected" false))
+          (some-> (and selected ($ canvas (str ".ui-node[data-path=\"" (path-key selected) "\"]")))
+                  (dom/class! "ud-selected" true))))
+    (swap! ud assoc :canvas mode)))
+
 (defn- draw! []
-  (let [{:keys [source saved undo redo can-save? trying? selected name proposal]} @ud
+  (let [{:keys [source saved undo redo can-save? trying? proposal]} @ud
         draft    (:draft @ud)
         problems (get draft "problems")
         dirty?   (not= source saved)
@@ -498,29 +563,10 @@
     (set! (.-disabled ($ "#ud-redo")) (empty? redo))
     (set! (.-disabled ($ "#ud-save")) (or (not dirty?) (not can-save?)))
     (set! (.-title ($ "#ud-save")) (if can-save? "" "this session may not design (the 'design' operation)"))
-    (dom/html! canvas (get (or proposal draft) "html"))
     (dom/class! canvas "ud-designing" (not trying?))
     (dom/class! canvas "ud-proposed" (some? proposal))
     (draw-proposal!)
-    (let [root ($ canvas ".ui-root")]
-      (if trying?
-        ;; the ordinary interaction, on the draft: it is the draft that is redrawn,
-        ;; and its state stays out of the address
-        (client/start! root draft name
-                       {:source source
-                        :draw (fn [state]
-                                (swap! client/rt assoc :state state)
-                                (apply! [] false))})
-        ;; Designing: the canvas is a picture of the UI. Nothing on it is given its
-        ;; live behaviour — no command loop (co.fwoar.moldable.client/interact!), no graph to
-        ;; drag — and the stylesheet takes the pointer away from everything inside
-        ;; a node, so a click or a drag anywhere lands on the node itself.
-        (do (swap! client/rt assoc :draw nil :source nil :table nil)
-            ;; every node but the root can be dragged to another place
-            (doseq [node ($$ canvas ".ui-node") :when (seq (dom/data node "path"))]
-              (.setAttribute node "draggable" "true"))
-            (some-> (and selected ($ canvas (str ".ui-node[data-path=\"" (path-key selected) "\"]")))
-                    (dom/class! "ud-selected" true)))))
+    (draw-canvas! canvas)
     (draw-outline!)
     (draw-palette!)
     (draw-pane!)))
@@ -557,11 +603,13 @@
      (-> (dom/post-json (dom/api "ui-draft")
                         {:source before
                          :commands commands
-                         :state (if (:trying? @ud) (:state @client/rt) {})})
+                         ;; what it is drawn on: the object in hand, and — tried —
+                         ;; what has been chosen since
+                         :state (merge (:given @ud) (when (:trying? @ud) (:state @client/rt)))})
          (.then
           (fn [out]
             (cond
-              (not (get (dom/current) "design")) false
+              (not (here?)) false
               (get out "error") (do (status! (get out "error") true) false)
               :else
               (do
@@ -630,10 +678,23 @@
                      (status! (if (pos? n) (str "saved, with " n " problem(s)") "saved") (pos? n)))))
           (.catch (fn [e] (status! (.-message e) true))))
 
+      ;; closing with changes unsaved is asked about first, in a sheet like any
+      ;; other question (never the browser's own confirm()); accepted, the link
+      ;; is followed
       (on "#ud-close")
-      (when (and (not= (:source @ud) (:saved @ud)) (not (js/confirm "Leave without saving?")))
-        (.preventDefault ev)
-        (.stopPropagation ev))
+      (when (not= (:source @ud) (:saved @ud))
+        (let [href (.getAttribute (on "#ud-close") "href")]
+          (.preventDefault ev)
+          (.stopPropagation ev)
+          (-> (client/ask! {:title "Close the designer"
+                            :html  "<p>The working copy has changes that are not saved. Leave without saving them?</p>"
+                            :ok    "Leave without saving"}
+                           (on "#ud-close"))
+              (.then (fn [_]
+                       ;; left on purpose: nothing more to warn about
+                       (swap! ud assoc :saved (:source @ud))
+                       (dom/navigate! href)))
+              (.catch (fn [_] nil)))))
 
       (on ".ud-tabs [data-pane]")
       (do (swap! ud assoc :pane (dom/data (on ".ud-tabs [data-pane]") "pane")) (draw-pane!))
@@ -709,6 +770,11 @@
 
       (on "[data-slot-add]") (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]])
       (on "[data-slot-remove]") (apply! [["remove-slot" (dom/data (on "[data-slot-remove]") "slot-remove")]])
+      ;; the object in hand kept as what the slot starts with (a view's example)
+      (on "[data-slot-example]")
+      (let [slot (dom/data (on "[data-slot-example]") "slot-example")]
+        (when-let [v (get-in @ud [:given slot])]
+          (apply! [["set-slot" slot (pr-str v)]])))
       (on "[data-edn-apply]") (apply! [["replace" (.-value ($ "#ud-edn"))]])
 
       ;; the canvas, in design mode: a click selects the node it is in
@@ -760,12 +826,12 @@
       (set! (.-disabled ($ "#ud-ask button")) true)
       (-> (dom/post-json (dom/api "ui-prompt")
                          {:source (:source @ud) :prompt request :model model
-                          :selected (:selected @ud) :state {}
+                          :selected (:selected @ud) :state (or (:given @ud) {})
                           :history (vec (take-last 8 (:history @ud)))})
           (.then
            (fn [out]
              (cond
-               (not (get (dom/current) "design")) nil
+               (not (here?)) nil
                (get out "error")
                (do (remember! request out (str "could not be used: " (get out "error")))
                    (draw!)
@@ -867,11 +933,16 @@
 ;; --------------------------------------------------------------------- showing
 
 (defn show
-  "The designer on the UI called `name` (a new one starts from a skeleton)."
-  [name]
+  "The designer on the UI called `name` (a new one starts from a skeleton).
+  `over` is given where it is opened over the UI it was reached from, which
+  stays as it is underneath (co.fwoar.moldable.client/set-aside!): {:box the
+  element the designer is put in, :back that UI's address — where closing
+  returns to}. Without it the designer takes the place."
+  [name {:keys [box back]}]
   (dom/current! {:kind "ui" :name name :design true})
-  (dom/showing! {:kind "ui" :name name :design true :label "moldable ui · designer"})
-  (route/current! "ui" nil)
+  (when-not box
+    (dom/showing! {:kind "ui" :name name :design true :label "moldable ui · designer"})
+    (route/current! "ui" nil))
   (dom/title! (str "Designing " name))
   (-> (js/Promise.all
        #js [(-> (dom/fetch-json (dom/api "ui/" (enc name))) (.catch (fn [_] nil)))
@@ -881,9 +952,18 @@
       (.then
        (fn [results]
          (let [[page listing session models] (array-seq results)
-               can-ask? (boolean (some #{"ask"} (get session "ops")))]
+               can-ask? (boolean (some #{"ask"} (get session "ops")))
+               params   (dom/search-params)
+               object   (get params "object")
+               place!   (fn [html] (if box (dom/put! box html) (dom/set-content! html)))]
            (reset! ud {:name name
-                       :source (if page (get page "source") (skeleton name))
+                       :box box :back back
+                       ;; an existing view opened from an object is drawn on that
+                       ;; object, and keeps the example it was saved with: the object
+                       ;; in hand is what it is drawn in, not a change to the document
+                       :given (when (and (view-tag name) page (not (str/blank? object)))
+                                {"object" object})
+                       :source (if page (get page "source") (skeleton name params))
                        :saved (if page (get page "source") "")
                        :existing? (some? page)
                        :vocab (get listing "components")
@@ -895,8 +975,8 @@
                        :history []
                        ;; prompt first (?first=prompt): the designer with only its prompt
                        ;; and the result, the rest a click away
-                       :prompt-first? (= "prompt" (get (dom/search-params) "first"))})
-           (dom/set-content!
+                       :prompt-first? (= "prompt" (get params "first"))})
+           (place!
             (str "<div class=\"ud" (when (:prompt-first? @ud) " ud-prompt-first")
                  (when-not (side-shown? "left") " ud-no-left") (when-not (side-shown? "right") " ud-no-right") "\">"
                  ;; one bar: what is designed, the working copy, a request to a model, the sides, saving
@@ -922,10 +1002,11 @@
                  "<button data-side=\"left\" aria-pressed=\"" (side-shown? "left") "\" title=\"The outline and the components\">outline</button>"
                  "<button data-side=\"right\" aria-pressed=\"" (side-shown? "right") "\" title=\"The selected component, the sources, the state\">properties</button></span>"
                  "<button id=\"ud-save\" class=\"ud-primary\">Save</button>"
-                 "<a class=\"wl\" id=\"ud-close\" href=\"" (esc (dom/ui-href name))
-                 ;; a view is closed onto the object it was being designed on
-                 (let [object (get (dom/search-params) "object")]
-                   (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))
+                 "<a class=\"wl\" id=\"ud-close\" href=\""
+                 (esc (or back ; opened over a UI: closed onto it, as it was left
+                          (str (dom/ui-href name)
+                               ;; a view is closed onto the object it was being designed on
+                               (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))))
                  "\">close</a></div>"
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
@@ -958,13 +1039,8 @@
                     (when (and (:existing? @ud) (:draft @ud))
                       (swap! ud assoc :saved (:source @ud))
                       (draw!))
-                    ;; a view opened from an object is designed on that object: it
-                    ;; becomes the view's example (a change, if it was another's)
-                    (let [object (get (dom/search-params) "object")
-                          asked  (get (dom/search-params) "ask")]
-                      (-> (if (and (view-tag name) (:existing? @ud) (not (str/blank? object)))
-                            (apply! [["set-slot" "object" (pr-str object)]] false)
-                            (js/Promise.resolve true))
+                    (let [asked (get params "ask")]
+                      (-> (js/Promise.resolve true)
                           ;; arrived with a request (?ask=…): it is put in the prompt, beside the
                           ;; model picker, and waits there — nothing goes to a model the person
                           ;; was not shown and could not change; Ask (or Enter) sends it
@@ -976,7 +1052,8 @@
                                          (status! "choose a model, then Ask" false)
                                          (some-> ($ "#ud-model") .focus))))))))))))
       (.catch (fn [e]
-                (dom/set-content! (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"))))))
+                (let [html (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>")]
+                  (if box (dom/put! box html) (dom/set-content! html)))))))
 
 (reset! client/designer show)
 
@@ -989,4 +1066,5 @@
 
 ;; for the end-to-end test: the working copy, to read
 (unchecked-set js/window "udTestState"
-               (fn [] (clj->js (assoc (:draft @ud) "selected" (:selected @ud)))))
+               (fn [] (clj->js (assoc (:draft @ud) "selected" (:selected @ud) "given" (:given @ud)
+                                      "over" (some? (:box @ud))))))

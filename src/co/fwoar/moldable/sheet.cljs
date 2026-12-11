@@ -27,12 +27,13 @@
   UI has for it — sheet-accept (the button `ok`), sheet-cancel (cancel, ✕). It
   has no handlers of its own: whoever shows it (co.fwoar.moldable.client) puts
   it in the UI's tree, where the one listener hears it as it hears anything."
-  [{:keys [title html ok describing?]}]
+  [{:keys [title html ok describing? class]}]
   (let [sheet  (.createElement js/document "dialog")
         cancel (esc (js/JSON.stringify #js ["sheet-cancel"]))
         accept (esc (js/JSON.stringify #js ["sheet-accept"]))]
     ;; a sheet that shows (an entity described) and asks nothing: closed, not accepted
-    (set! (.-className sheet) (if describing? "ui-sheet ui-describing" "ui-sheet ui-accepting-values"))
+    (set! (.-className sheet) (str (if describing? "ui-sheet ui-describing" "ui-sheet ui-accepting-values")
+                                   (when class (str " " class))))
     (dom/html! sheet (str "<header class=\"ui-sheet-head\"><span class=\"ui-sheet-title\">" (esc title) "</span>"
                           "<button class=\"ui-sheet-close\" aria-label=\"close\" data-command=\"" cancel "\">✕</button></header>"
                           "<div class=\"ui-sheet-body\">" html "</div>"
@@ -78,6 +79,37 @@
               (str "<label class=\"ui-input ui-field\"><span class=\"ui-label\">" (esc arg) "</span>"
                    "<input type=\"text\" data-live=\"" (esc arg) "\"" (when (seq (str value)) (str " value=\"" (esc value) "\""))
                    " spellcheck=\"false\" autocomplete=\"off\" /></label>"))))
+
+;; The palette: every command by name. What it lists is the interaction model's
+;; (co.fwoar.moldable.interact/palette); here it is drawn — a field whose typing
+;; issues the command that narrows the list, and a gadget for each command, which
+;; issues the command that runs it. Nothing here listens.
+
+(defn palette-items
+  "The palette's list, for `entries` ([{\"command\" \"doc\" [\"key\"]} ...]): a
+  gadget for each — what it does, its name, its key — or a line saying there is
+  none."
+  [entries]
+  (if (empty? entries)
+    "<p class=\"ui-palette-none\">no command is called that</p>"
+    (str/join
+     (for [{:strs [command doc key]} entries]
+       (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"" (esc command) "\""
+            " data-command=\"" (esc (js/JSON.stringify (clj->js ["palette-run" {"value" command}]))) "\">"
+            "<span class=\"ui-palette-doc\">" (esc doc) "</span>"
+            "<span class=\"ui-palette-name mono\">" (esc command) "</span>"
+            (when key (str "<kbd class=\"ui-palette-key mono\">" (esc key) "</kbd>"))
+            "</button>")))))
+
+(defn palette
+  "What the palette's sheet holds: the field (the live source `palette`) and the
+  list of `entries` under it."
+  [entries]
+  (str "<label class=\"ui-input ui-field ui-palette-field\"><span class=\"ui-label\">command</span>"
+       "<input type=\"text\" data-live=\"palette\" placeholder=\"its name, or what it does\""
+       " data-typing-command=\"" (esc (js/JSON.stringify #js ["palette-filter"])) "\""
+       " spellcheck=\"false\" autocomplete=\"off\" /></label>"
+       "<div class=\"ui-palette-list\">" (palette-items entries) "</div>"))
 
 (defn attach!
   "A document's :dialog sheets: one whose slot holds something is shown; closing

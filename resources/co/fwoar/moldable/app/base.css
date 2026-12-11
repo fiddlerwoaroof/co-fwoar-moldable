@@ -36,7 +36,8 @@ body.moldable-app .mono { font-family: var(--mono); font-size: 0.82em; }
 body.moldable-app h1 { font-family: var(--display); font-weight: 500; margin: 0 0 0.8rem; }
 /* the designer has the whole page */
 body.moldable-app #article:has(> .ud) { padding: 0; }
-body.moldable-app #article > .ud { min-height: calc(100vh - 2.6rem); padding: 0 1rem 1rem; }
+body.moldable-app #article > .ud,
+body.moldable-app #article > .ui-over > .ud { min-height: calc(100vh - 2.6rem); padding: 0 1rem 1rem; }
 /* the links between the screens: a line across the top, the one being shown marked */
 body.moldable-app .moldable-nav {
   display: flex;
@@ -61,4 +62,17 @@ body.moldable-app .moldable-nav a:hover { color: var(--ink); }
 body.moldable-app .moldable-nav a.active { color: var(--oxblood); border-bottom-color: var(--oxblood); }
 @media (pointer: coarse) {
   body.moldable-app .moldable-nav a { padding: 0.9rem 0.2rem; }
+}
+/* every command by name: the palette's control, at the end of the line of links */
+body.moldable-app #shell { position: relative; }
+body.moldable-app .moldable-commands {
+  position: absolute;
+  top: 0.4rem;
+  right: 1.6rem;
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  padding: 0.25rem 0.7rem;
+}
+@media (pointer: coarse) {
+  body.moldable-app .moldable-commands { top: 0.1rem; min-height: 2.4rem; }
 }

@@ -38,7 +38,8 @@
     (for [{:keys [tag kind doc props presents accepts edits provides]} vocabulary
           :let [props (remove :common props)]]
       (str "- " (name tag) " (" (name kind) (when presents (str ", a view of " (name presents)))
-           (when accepts (str ", gathers the arguments of the command " (name accepts)))
+           (when (keyword? accepts) (str ", gathers the arguments of the command " (name accepts)))
+           (when (map? accepts) (str ", is how an argument of the type " (name (:type accepts)) " is asked for in a sheet"))
            (when edits (str ", edits values of the kind " edits)) "): " doc
            (when (seq props)
              (str "\n" (str/join "\n" (for [{:keys [name type required] pdoc :doc} props]
