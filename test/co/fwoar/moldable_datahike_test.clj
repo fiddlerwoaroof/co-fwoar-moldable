@@ -109,3 +109,25 @@
     (is (nil? (:thing/on (db/entity @conn [:thing/name "a"]))) "a false value is retracted")
     (db/transact! conn [[:db.fn/retractEntity [:thing/name "a"]]])
     (is (empty? (db/datoms @conn :eavt)) "and so is an entity that has one")))
+
+(deftest the-past-is-read-where-it-is-kept
+  (let [schema {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many}}
+        conn   (datahike/connect-memory schema true)
+        tx     (fn [data] (:tx (first (:tx-data (db/transact! conn data)))))
+        t1     (tx [{:thing/name "a" :thing/n 1 :thing/tag ["x"]}])
+        _t2    (tx [{:thing/name "a" :thing/n 2} [:db/retract [:thing/name "a"] :thing/tag "x"]])
+        now    @conn
+        n      (fn [d] (db/q '[:find ?n . :where [?e :thing/n ?n]] d))]
+    (is (db/history? now))
+    (is (= 2 (n now)))
+    (is (= 1 (n (db/as-of now t1))) "as it was")
+    (is (= #{"x"} (set (map :v (db/datoms (db/as-of now t1) :aevt :thing/tag)))))
+    (is (= 2 (n (db/since now t1))) "only what came after")
+    (is (= [[1 true] [2 true] [1 false]]
+           (mapv (juxt :v :added) (sort-by (juxt :tx (comp not :added)) (db/datoms (db/history now) :aevt :thing/n))))
+        "each assertion and retraction, none of the engine's own")
+    (is (thrown? Exception (db/db-with (db/as-of now t1) [{:thing/name "b"}])) "the past is read, not written over")
+    (testing "a store without history, and datascript, say so"
+      (doseq [d [@(datahike/connect-memory schema) (ds/empty-db)]]
+        (is (false? (db/history? d)))
+        (is (:no-history (ex-data (try (db/as-of d 1) (catch clojure.lang.ExceptionInfo e e)))))))))
