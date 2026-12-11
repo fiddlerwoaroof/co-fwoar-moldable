@@ -5,7 +5,9 @@
  :ui/doc   "The application's frame: its routes, the links between its screens, and the place a UI is shown in."
  :ui/sources
  {;; what is being shown, live: the router's
-  :current {:from :route :relation :current}}
+  :current {:from :route :relation :current}
+  ;; the commands that take a place in the toolbar, live: those of the table in force
+  :in-force {:from :commands :relation :toolbar}}
  :ui/layout
  [:region {:name "shell"}
   [:router {:as :route
@@ -23,6 +25,8 @@
                    ["Schema" "/ui/schema" "ui:schema"]
                    ["Import" "/ui/import" "ui:import"]
                    ["Guide" "/ui/guide" "ui:guide"]]}]
-  ;; every command by name: the palette's visible control (its chord: cmd+shift+p)
-  [:button {:command [:command-palette] :label "Commands…" :class "moldable-commands"}]
+  ;; the toolbar: the commands in force that name a toolbar group — the shown
+  ;; document's over the frame's own, the palette's (its chord: cmd+shift+p) last
+  [:commands {:as :commands}]
+  [:toolbar {:source :in-force :class "moldable-toolbar"}]
   [:place {:name "article" :role "main"}]]}

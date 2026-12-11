@@ -73,6 +73,10 @@
 .ui-list.ui-list-views > li + li {
   margin-top: 0.6rem;
 }
+/* a tree whose nodes are shown by a view of their type: room between the cards */
+ul.g-tree.ui-tree-views li {
+  margin: 0.5rem 0;
+}
 .ui-note {
   font-size: 0.8rem;
   color: var(--ink-faint);
@@ -387,6 +391,31 @@ body.is-ui #margin-notes {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.3rem 0.6rem;
+}
+
+/* ---------------- the toolbar ---------------- */
+/* A bar of the commands in force (the :toolbar component): its items in a row
+   that wraps where its box is narrow — in the flow of whatever places it, never
+   over what is under it. An item whose command does not apply is not there. */
+.ui-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+}
+.ui-toolbar-item {
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-toolbar-item[hidden] {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ui-toolbar-item {
+    min-height: 2.4rem;
+  }
 }
 
 /* ---------------- the designer (viewer/ui-design.js) ---------------- */
