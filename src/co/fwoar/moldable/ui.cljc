@@ -3723,30 +3723,103 @@
   [tag props ctx]
   ((:render (@registry tag)) (assoc ctx :tag tag) props nil))
 
+(def ^:private view-rows
+  "How many rows a table whose cells are views draws at a time: a view is a
+  drawing with queries of its own, where a link is a word."
+  100)
+
+(defn- column-views
+  "A table's :views prop as the names it gives each column: [names-or-nil ...],
+  or nil where no column names a view."
+  [views]
+  (when (sequential? views)
+    (let [per (mapv view-names views)]
+      (when (some some? per) per))))
+
+(defn- table-order
+  "How a table stands, read from what its :sort slot holds — \"<column>\",
+  \"<column> desc\", \"<column> asc <rows>\" (a plain value: marked) -> {:sort
+  :desc :limit}, each only where the text says it."
+  [slot]
+  (let [held (:value slot)
+        text (when (string? held) (if (value? held) (subs held (count value-mark)) held))
+        [col dir rows] (when text (remove str/blank? (str/split text #" ")))
+        number (fn [x] (when (and x (re-matches #"\d+" x))
+                         #?(:clj (Long/parseLong x) :cljs (js/parseInt x 10))))]
+    (cond-> {}
+      (number col)          (assoc :sort (number col))
+      (#{"asc" "desc"} dir) (assoc :desc (= "desc" dir))
+      (number rows)         (assoc :limit (number rows)))))
+
+(defn- order-value
+  "What the :sort slot is given for a table sorted by `col`, `desc` or not, with
+  `rows` of it shown (nil: the first of them)."
+  [col desc rows]
+  (str value-mark col " " (if desc "desc" "asc") (when rows (str " " rows))))
+
 (register! :table
   {:kind :view :doc "the result as a sortable table" :main "table"
+   :needs #{:inspect}
    :props (assoc view-props
                  :presents {:type :types
                             :doc "a presentation type per column, for plain values: [:course nil] makes the first column's values clickable as courses"}
                  :columns  {:type :value
-                            :doc "what each column is headed, one per column: [\"type\" \"objects\"]; a column with none (nil) is headed by its variable's name"})
-   :render (fn [ctx {:keys [source title presents columns]} _]
+                            :doc "what each column is headed, one per column: [\"type\" \"objects\"]; a column with none (nil) is headed by its variable's name"}
+                 :views    {:type :value
+                            :doc "a view per column to show its objects by, in place of their links: [nil \"wine-brief-view\"] — the name of a component that presents the object's type, or several ([\"wine-brief-view\" \"review-brief\"]) where a column holds more than one kind; nil leaves the column as it is. An object none of a column's views presents is its link. A table with views is drawn through the document, so it is sorted and shown further only where it is given a :sort slot"}
+                 :sort     {:type :slot
+                            :doc "with :views, the slot that holds how the table is sorted and how far it is shown (\"1 desc\", \"1 desc 200\"): a column's heading and the line under a long table are then commands that put that there, and the order is in the address"})
+   :render (fn [ctx {:keys [source title presents columns views sort]} _]
              (let [types (when presents (mapv #(when % (name %)) presents))
-                   heads (when (sequential? columns) (mapv #(when % (str %)) columns))]
+                   heads (when (sequential? columns) (mapv #(when % (str %)) columns))
+                   per   (column-views views)
+                   slot  (when sort (name (:name sort)))]
                (view-figure ctx source {:title title :explorer "table"
                                         :attrs (str (when types (str " data-types=\"" (attr-json types) "\""))
                                                     (when heads (str " data-headings=\"" (attr-json heads) "\"")))}
                             (fn [source]
-                              (let [{:keys [html rows]} (render-view source "table" {:types types :headings heads})]
+                              (let [opts (cond-> {:types types :headings heads}
+                                           ;; cells that are views: the document draws the table each time,
+                                           ;; so how it is sorted is the document's state and not the browser's
+                                           per (merge {:limit view-rows}
+                                                      (table-order sort)
+                                                      {:cell  (fn [i ref]
+                                                                (when-let [found (item-view ctx (nth per i nil) ref)]
+                                                                  ((:draw found))))
+                                                       :order (fn [{:keys [col desc shown total]}]
+                                                                {:head (fn [i]
+                                                                         (when slot
+                                                                           (command-attr ["set-slot" slot (order-value i (and (= i col) (not desc)) nil)])))
+                                                                 :more (when (> total shown)
+                                                                         (str "<p class=\"g-more mono\">showing " shown " of " total " rows"
+                                                                              (when slot
+                                                                                (str " <button class=\"ui-button\""
+                                                                                     (command-attr ["set-slot" slot (order-value col desc (+ shown view-rows))])
+                                                                                     ">more</button>"))
+                                                                              "</p>"))})}))
+                                    {:keys [html rows]} (render-view source "table" opts)]
                                 (if (zero? rows) no-results html))))))
-   :pane (fn [_ {:keys [source title presents columns]} _]
-           (let [types (when presents (mapv #(when % (name %)) presents))]
+   :pane (fn [ctx {:keys [source title presents columns views]} _]
+           (let [types (when presents (mapv #(when % (name %)) presents))
+                 per   (column-views views)]
              (cond-> (view-pane source (fn [source]
                                          (let [{:keys [rows] cols :columns} (data-cells source types)]
                                            {"columns" (vec (map-indexed (fn [i c] (if-let [h (when (sequential? columns) (nth columns i nil))]
                                                                                     (str h) c))
                                                                         cols))
-                                            "rows" rows})))
+                                            ;; a cell shown by a view is its presentation still (what a port
+                                            ;; sorts by and points at), with the view's pane beside it
+                                            "rows" (if-not per
+                                                     rows
+                                                     (mapv (fn [row]
+                                                             (vec (map-indexed
+                                                                   (fn [i cell]
+                                                                     (let [ref   (when (and (map? cell) (not (get cell "value"))) (get cell "object"))
+                                                                           found (item-view ctx (nth per i nil) ref)]
+                                                                       (cond-> cell
+                                                                         found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                                                   row)))
+                                                           rows))})))
                title (assoc "title" title))))})
 
 (defn- render-as

@@ -180,8 +180,20 @@
   a line under it says so and carries how many are shown and how many there are
   (data-shown, data-total), so that a script can ask for the next rows as the
   table is scrolled — `:offset n` draws only those: rows n … n+max-rows, as
-  <tr>s to add to the table."
-  [ctx info rows {:keys [sort desc types offset headings]}]
+  <tr>s to add to the table.
+
+  A caller that draws the table for a component may take over three things (the
+  graph API passes none of them, so a table it draws is as it always was):
+  `:cell` (fn [column ref]) -> the HTML of an entity's cell in place of its
+  link, or nil to leave the link; `:limit`, how many rows are drawn (else
+  `max-rows`); and `:order` (fn [m]) -> {:head :more}, told how the table stands
+  ({:col the column sorted by, :desc, :shown rows drawn, :total rows}) and
+  answering what it draws for it — `:head` (fn [column]) -> attributes for that
+  column's heading (already escaped; nil for none), and `:more`, the line under
+  a table that has more rows than it shows. With `:order` the headings carry no
+  data-col and the line no data-total: nothing asks the graph API to draw the
+  table again, since it could not draw the cells."
+  [ctx info rows {:keys [sort desc types offset headings cell limit order]}]
   (let [kinds (node-columns ctx info rows)
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
         ;; what a column is headed: what the view was told (`headings`), else its
@@ -198,21 +210,36 @@
                        (fn [a b] (cond-> (compare-keys a b) desc? -))
                        rows)
         offset (when (and (integer? offset) (pos? offset)) offset)
-        shown (take max-rows (drop (or offset 0) keyed))
+        limit (if (and (integer? limit) (pos? limit)) limit max-rows)
+        shown (take limit (drop (or offset 0) keyed))
+        ;; an entity's cell as the caller draws it (a view of it), else its link
+        drawn (fn [i v]
+                (or (when cell
+                      (when-let [eid (when-let [kind (nth kinds i nil)] (as-eid ctx v kind))]
+                        (when-let [ref (:ref ((:info ctx) eid))]
+                          (cell i ref))))
+                    (typed-cell ctx v (nth kinds i nil) (nth types i nil))))
         body  (apply str (for [r shown]
-                           (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (typed-cell ctx v (nth kinds i nil) (nth types i nil)) "</td>")) r))
-                                "</tr>")))]
+                           (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (drawn i v) "</td>")) r))
+                                "</tr>")))
+        {:keys [head-attrs more]}
+        (when order
+          (let [{:keys [head more]} (order {:col scol :desc desc? :shown (count shown) :total (count rows)})]
+            {:head-attrs (or head (constantly nil)) :more more}))]
    (if offset
     body
     (str "<table class=\"g-table\"><thead><tr>"
          (apply str (map-indexed (fn [i c]
-                                   (str "<th data-col=\"" i "\" class=\"" (when (= i scol) (if desc? "desc" "asc")) "\""
+                                   (str "<th" (if order (head-attrs i) (str " data-col=\"" i "\""))
+                                        " class=\"" (when (= i scol) (if desc? "desc" "asc")) "\""
                                         " title=\"" (esc c) "\">" (esc (head i c)) "</th>"))
                                  cols))
          "</tr></thead><tbody>"
          body
          "</tbody></table>"
-         (when (> (count rows) max-rows)
+         (cond
+           order more
+           (> (count rows) max-rows)
            (str "<p class=\"g-more mono\" data-shown=\"" max-rows "\" data-total=\"" (count rows) "\">showing "
                 max-rows " of " (count rows) " rows</p>"))))))
 

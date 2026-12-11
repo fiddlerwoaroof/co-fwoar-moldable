@@ -357,6 +357,73 @@
       (is (= ["person-card" "person-card"] (map #(get % "view") (get (nth kids 5) "items"))))
       (is (= 1 (count (get (nth kids 6) "children")))))))
 
+(deftest a-tables-columns-are-shown-by-views-of-their-type
+  (adapt!)
+  (let [library {:person-brief {:presents :person :title "Brief" :props {:object {:type :object}}
+                                :sources {:name {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                                :layout [:stat {:source :name}]}
+                 :year-brief   {:presents :year :props {:object {:type :object}} :layout [:text "a year"]}}
+        doc     {:ui/title "People" :ui/state {:order nil}
+                 :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+                 :ui/layout [:stack
+                             [:table {:source :people}]
+                             [:table {:source :people :views ["person-brief"] :sort :order}]
+                             [:table {:source :people :views [["year-brief" "person-brief"] nil]}]
+                             [:table {:source :people :views ["year-brief" "person-brief"] :sort :order}]]}
+        snap    {:db db :schema {}}
+        draw    (fn [state] (:html (ui/render snap doc {:library library :state state})))
+        tables  (fn [state] (vec (re-seq #"<table class=\"g-table\">.*?</table>(?:<p class=\"g-more[^>]*>.*?</p>)?" (draw state))))
+        names   (fn [table] (map second (re-seq #"ui-stat-value\">(Ada|Grace)</span>" table)))
+        kids    (fn [state] (get-in (ui/panes snap doc {:library library :state state}) ["root" "children"]))]
+    (is (empty? (ui/check doc library)))
+    (testing "a table with no views is as it was: sorted by asking the graph API"
+      (is (str/starts-with? ((tables {}) 0) "<table class=\"g-table\"><thead><tr><th data-col=\"0\" class=\"\""))
+      (is (not (str/includes? ((tables {}) 0) "data-command")))
+      (is (nil? (get-in (first (kids {})) ["rows" 0 0 "pane"]))))
+    (testing "a column given a view shows each object by it; the others are as they were"
+      (let [t ((tables {}) 1)]
+        (is (= 2 (count (re-seq #"<td><figure class=\"dl-block ui-view ui-stat\"" t))))
+        (is (= 2 (count (re-seq #"<td>(Ada|Grace)</td>" t))) "the second column is plain still")
+        (is (= ["Ada" "Grace"] (names t)) "sorted by its last column, as any table")))
+    (testing "its headings are commands on the slot it was given, and never ask the graph API"
+      (let [t ((tables {}) 1)]
+        (is (not (str/includes? t "data-col")))
+        (is (str/includes? t "<th data-command=\"[&quot;set-slot&quot;,&quot;order&quot;,&quot;=0 asc&quot;]\" class=\"\""))
+        (is (str/includes? t "<th data-command=\"[&quot;set-slot&quot;,&quot;order&quot;,&quot;=1 desc&quot;]\" class=\"asc\"")
+            "the column it is sorted by is turned the other way")))
+    (testing "what the slot holds is how it is drawn: the server's first drawing and a redraw are one function"
+      (let [t ((tables {:order "=1 desc"}) 1)]
+        (is (= ["Grace" "Ada"] (names t)))
+        (is (str/includes? t "<th data-command=\"[&quot;set-slot&quot;,&quot;order&quot;,&quot;=1 asc&quot;]\" class=\"desc\"")))
+      (is (= ["Ada" "Grace"] (names ((tables {:order "=0 asc"}) 1)))))
+    (testing "of several views named for a column, the first that is a view of the object"
+      (is (= ["Ada" "Grace"] (names ((tables {}) 2)))))
+    (testing "with no slot it is not sorted by a click"
+      (is (str/starts-with? ((tables {}) 2) "<table class=\"g-table\"><thead><tr><th class=\"\""))
+      (is (not (str/includes? ((tables {}) 2) "data-command"))))
+    (testing "an object none of a column's views presents is its link; so is a plain value"
+      (let [t ((tables {}) 3)]
+        (is (not (str/includes? t "ui-stat")))
+        (is (= 2 (count (re-seq #"<td><a class=\"wl g-ent\"" t))))))
+    (testing "a long table shows so many rows, and a button — a command on the slot — shows more"
+      (with-redefs [ui/view-rows 1]
+        (let [t ((tables {}) 1)]
+          (is (= ["Ada"] (names t)))
+          (is (str/includes? t "<p class=\"g-more mono\">showing 1 of 2 rows <button class=\"ui-button\" data-command=\"[&quot;set-slot&quot;,&quot;order&quot;,&quot;=1 asc 2&quot;]\">more</button></p>"))
+          (is (not (str/includes? t "data-total")) "nothing fetches rows from the graph API"))
+        (let [t ((tables {:order "=1 desc 2"}) 1)]
+          (is (= ["Grace" "Ada"] (names t)))
+          (is (not (str/includes? t "g-more"))))
+        (is (str/ends-with? ((tables {}) 2) "<p class=\"g-more mono\">showing 1 of 2 rows</p>"))))
+    (testing "a port is given every row: a cell shown by a view is its presentation, with the view's pane"
+      (let [rows (get (nth (kids {}) 1) "rows")]
+        (is (= 2 (count rows)))
+        (is (= ["person-brief" "person-brief"] (map #(get-in % [0 "view"]) rows)))
+        (is (= "stat" (get-in rows [0 0 "pane" "tag"])))
+        (is (some? (get-in rows [0 0 "object"])) "and the object still, to point at and sort by")
+        (is (string? (get-in rows [0 1])) "a plain cell is as it was"))
+      (is (nil? (get-in (nth (kids {}) 3) ["rows" 0 0 "view"]))))))
+
 (deftest plain-values-are-inspected-and-problems-are-data
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
