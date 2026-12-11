@@ -676,7 +676,8 @@
               (respond-json 200 out)
               (respond-json 404 {"error" "no view accepts that command"}))
             (= uri "/api/ui-editor")
-            (if-let [out (store/editor @snap (get q "kind") (not-empty (get q "value")))]
+            (if-let [out ((if (= "panes" (get q "format")) store/editor-panes store/editor)
+                          @snap (get q "kind") (not-empty (get q "value")))]
               (respond-json 200 out)
               (respond-json 404 {"error" "no view edits that kind of value"}))
             ;; the graph snapshot itself, in datascript's serializable form (as the
