@@ -2023,3 +2023,28 @@
           (is (= "rename" (interact/keyed-command (env ["edit"] {}) "r" [] false)))
           (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
           (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))
+
+(deftest a-document-as-of-a-moment-is-never-drawn-over-the-present
+  (let [db   (d/db-with (d/empty-db) [{:thing/name "now"}])
+        doc  {:ui/title "t" :ui/state {:when nil} :ui/as-of :when
+              :ui/sources {:all {:query '[:find ?n :where [_ :thing/name ?n]]}}
+              :ui/layout [:table {:source :all}]}
+        now  {:db db :schema {}}
+        html (fn [snap state] (:html (ui/render snap doc {:state state})))
+        pane (fn [snap state] (ui/panes snap doc {:state state}))]
+    (is (empty? (ui/check doc nil)) "a slot of its state")
+    (is (seq (ui/check (assoc doc :ui/as-of :nowhere) nil)) "and no other")
+    (testing "no moment: the present"
+      (is (str/includes? (html now {}) "now"))
+      (is (get (pane now {}) "root")))
+    (testing "a moment, and a graph that is not of it: the problem, on every side"
+      (doseq [state [{:when "=2026-12-01"} {:when "abc1234"}]]
+        (let [h (html now state)]
+          (is (str/includes? h "only the present is held here"))
+          (is (not (str/includes? h ">now<"))))
+        (is (nil? (get (pane now state) "root")))
+        (is (seq (get (pane now state) "problems"))))
+      (is (= (:problems (ui/render now doc {:state {:when "=2026-12-01"}}))
+             (:problems (ui/render-records now doc {:state {:when "=2026-12-01"}})))))
+    (testing "a graph that says it is of that moment is drawn"
+      (is (str/includes? (html (assoc now :as-of "2026-12-01") {:when "=2026-12-01"}) "now")))))

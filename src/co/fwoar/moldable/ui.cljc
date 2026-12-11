@@ -712,6 +712,28 @@
   (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
     (merge slots (select-keys given (keys slots)))))
 
+(defn moment
+  "The moment a document is to be drawn as of: what its :ui/as-of slot holds in `state`
+  (a value's mark dropped), or nil while it holds none."
+  [doc state]
+  (when-let [slot (when (map? doc) (:ui/as-of doc))]
+    (let [v (get state slot)]
+      (when (and (string? v) (seq v))
+        (let [m (if (str/starts-with? v value-mark) (subs v 1) v)]
+          (when (seq (str/trim m)) m))))))
+
+(defn as-of-problems
+  "A document to be drawn as of a moment, over a graph that is not of that moment: the
+  problem it draws as, on every side alike — never the present in its place. A graph
+  of the past says which moment it is (`:as-of` in the snapshot, set by whoever read
+  it): only the server, from a store with history, gives one."
+  [doc state snapshot]
+  (when-let [m (moment doc state)]
+    (when-not (= m (:as-of snapshot))
+      [{:path [:ui/as-of]
+        :message (str "this UI is to be drawn as of " m ", and only the present is held here"
+                      " (the past is read by the server, from a store that keeps its history)")}])))
+
 (defn slot-types
   "What each slot of a document holds, where that is said -> {slot type}: the
   presentation type a slot declares (`:ui/slots {slot {:type type}}`), and, in a
@@ -2396,9 +2418,9 @@
   with problems draws as the list of them, not as a partial UI."
   ([snapshot doc] (render snapshot doc nil))
   ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          html     (str "<div class=\"ui-root\">"
                      (cond
@@ -2535,9 +2557,9 @@
   the caller already holds. Returns {:title :problems :state :regions :records}."
   ([snapshot doc] (render-records snapshot doc nil))
   ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          records  (cond
                     (seq problems)  {"uid" "root" "html" (problems-html problems)}
@@ -2741,9 +2763,9 @@
   \"reuse\" true} in its place: the caller puts back the pane it has."
   ([snapshot doc] (panes snapshot doc nil))
   ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          ;; a tree whose panes say their tokens is kept apart from one whose do not
          mode     (if known-tokens :pane-records :pane)
