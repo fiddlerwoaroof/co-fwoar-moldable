@@ -214,6 +214,44 @@
   stroke: var(--oxblood);
   stroke-dasharray: 3 2;
 }
+/* the line that says an object is wanted, with what can be done other than pointing
+   at one: name it (a sheet), give the command up. A finger has no Escape. */
+.ui-accept-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--paper-card, #f8f3e8);
+  border: 1px dashed var(--oxblood);
+  border-radius: 3px;
+}
+.ui-accept-prompt {
+  flex: 1 1 12rem;
+}
+.ui-accept-button {
+  font: inherit;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper, #f4ede0);
+  cursor: pointer;
+}
+.ui-accept-button:hover,
+.ui-accept-button:focus-visible {
+  border-color: var(--oxblood);
+}
+@media (pointer: coarse) {
+  .ui-accept-button {
+    min-height: 2.75rem;
+    padding: 0.4rem 1rem;
+  }
+}
 /* gadgets */
 .ui-button {
   font: inherit;

@@ -243,6 +243,23 @@
   [prompt type]
   (str prompt " — point at a " type " (Esc cancels)"))
 
+(defn naming
+  "An argument that is pointed at, asked for by name instead: what to ask in a
+  sheet of one field (as the command loop's \"asking\": {\"command\" \"doc\"
+  \"args\"}). It names no command, so no view that accepts the command is its
+  sheet: the field is the one the argument's type has (the view that accepts the
+  type, else one completing among its objects). `doc` is what the command does."
+  [doc arg type]
+  {"command" "" "doc" (str doc ": " arg) "args" [{"arg" arg "type" type}]})
+
+(defn named
+  "What such a sheet gave for the argument (`text`: the object's ref, as its field
+  holds it) -> the object as a presentation ({\"object\" \"type\"}) that answers
+  the argument as one pointed at does, or nil where the field was left empty."
+  [type text]
+  (let [ref (str/trim (str text))]
+    (when (seq ref) {"object" ref "type" type})))
+
 (defn drill
   "A path slot's value (refs joined by |) extended with `object` after the pane
   at `depth` (nil: not in a pane, so the path starts over) -> the new value, or
