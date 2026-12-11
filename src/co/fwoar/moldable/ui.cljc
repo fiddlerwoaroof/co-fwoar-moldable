@@ -4396,13 +4396,61 @@
                       (seq ch) (assoc "children" (mapv #(node % (conj above e)) ch))))))]
     (mapv #(node % #{}) (by-title (remove child? (keys kids))))))
 
+(defn- tree-views
+  "A tree's nodes (as `tree-nodes` gives them), each with the view of `names` its
+  object has: `with-view` is given the node and the view found (nil where it has
+  none, or the node is one met again) and answers the node as it is to be."
+  [ctx names nodes with-view]
+  (mapv (fn [node]
+          (let [found (when-not (get node "cycle") (item-view ctx names (get-in node ["item" "object"])))]
+            (cond-> (with-view node found)
+              (get node "children") (assoc "children" (tree-views ctx names (get node "children") with-view)))))
+        nodes))
+
+(defn- tree-html
+  "A tree of nodes that each carry what is drawn for them (\"html\"), as nested lists."
+  [nodes]
+  (apply str (for [{:strs [html cycle children]} nodes]
+               (str "<li>" html
+                    (when cycle " <span class=\"g-nil\">(cycle)</span>")
+                    (when (seq children) (str "<ul>" (tree-html children) "</ul>"))
+                    "</li>"))))
+
 (register! :tree
-  {:kind :view :doc "the result as a nested tree: rows of [child parent]" :props view-props
-   :render (render-as "tree")
-   ;; drawn by a port too: its nodes as data
-   :pane (fn [_ {:keys [source title]} _]
-           (cond-> (view-pane source (fn [source] {"nodes" (tree-nodes (:rows (data-cells source)))}))
-             title (assoc "title" title)))})
+  {:kind :view :doc "the result as a nested tree: rows of [child parent]"
+   :needs #{:inspect}
+   :props (assoc view-props :view item-view-prop)
+   :render (fn [ctx {:keys [source title view] :as props} kids]
+             (if-let [names (view-names view)]
+               ;; each node by a view of its object: the nodes a port is given, drawn
+               (view-figure ctx source {:title title :explorer "tree"}
+                            (fn [source]
+                              (let [links (into {} (for [[drawn data] (map vector (:rows (cells source)) (:rows (data-cells source)))
+                                                         [h d] (map vector (take 2 drawn) (take 2 data))
+                                                         :when (map? d)]
+                                                     [(get d "eid") h]))
+                                    nodes (tree-views ctx names (tree-nodes (:rows (data-cells source)))
+                                                      (fn [node found]
+                                                        (assoc node "html" (if found
+                                                                             ((:draw found))
+                                                                             (links (get-in node ["item" "eid"]))))))]
+                                (if (empty? nodes)
+                                  no-results
+                                  (str "<ul class=\"g-tree ui-tree-views\">" (tree-html nodes) "</ul>")))))
+               ((render-as "tree") ctx props kids)))
+   ;; drawn by a port too: its nodes as data, each with its view's pane where one is named
+   :pane (fn [ctx {:keys [source title view]} _]
+           (let [names (view-names view)]
+             (cond-> (view-pane source
+                                (fn [source]
+                                  (let [nodes (tree-nodes (:rows (data-cells source)))]
+                                    {"nodes" (if names
+                                               (tree-views ctx names nodes
+                                                           (fn [node found]
+                                                             (cond-> node
+                                                               found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                               nodes)})))
+               title (assoc "title" title))))})
 
 (register! :graph
   {:kind :view

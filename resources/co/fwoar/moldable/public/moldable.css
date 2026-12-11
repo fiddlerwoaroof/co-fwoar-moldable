@@ -622,6 +622,10 @@ ul.g-tree ul li::before {
 .ui-list.ui-list-views > li + li {
   margin-top: 0.6rem;
 }
+/* a tree whose nodes are shown by a view of their type: room between the cards */
+ul.g-tree.ui-tree-views li {
+  margin: 0.5rem 0;
+}
 .ui-note {
   font-size: 0.8rem;
   color: var(--ink-faint);
