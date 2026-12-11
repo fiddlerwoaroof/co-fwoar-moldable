@@ -45,6 +45,30 @@
 (defonce ^{:doc "The view last chosen for each type of object, so walking from
   person to person stays on \"Works\"."} tabs (atom {}))
 
+(defonce ^{:doc "The history of presentations: what was last pointed at — a presentation
+  a gesture ran a command on, or one that answered an argument — the newest first
+  (co.fwoar.moldable.interact/remember). It is the loop's, not a UI's: it is kept
+  from one UI or page to the next (a link followed is the page pointed at), for as
+  long as the page is open. An argument that wants an object is offered the last of
+  them that fits its type."}
+  presented (atom []))
+
+(defn- remember!
+  "Keep a presentation that was pointed at (`presented`): what the interaction
+  model reads of it, and what it was called where it was drawn (its text, if
+  short), to say which it is when it is offered."
+  [p]
+  (when (and (map? p) (seq (str (:object p))))
+    (let [title (when-let [el (:el p)]
+                  ;; (without the mark of its kind an entity's link begins with)
+                  (let [copy (.cloneNode el true)]
+                    (doseq [mark ($$ copy ".g-ns")] (.remove mark))
+                    (not-empty (str/trim (.-textContent copy)))))]
+      (swap! presented interact/remember
+             (cond-> (select-keys p [:type :object :value? :eid :also :title])
+               (and title (<= (count title) 60)) (assoc :title title)))))
+  p)
+
 (defonce ^{:doc "The effects an application added: name -> (fn [[a b c] at])."} effects (atom {}))
 
 (defn effect!
@@ -364,7 +388,12 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
-         name-accepting!)
+         name-accepting! palette! table-in-force)
+
+(defn- apple?
+  "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
+  []
+  (boolean (re-find #"Mac|iPhone|iPad" (str (.-platform js/navigator)))))
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -509,6 +538,24 @@
       "accept-name"   (do (name-accepting! at) (done false))
       "accept-cancel" (do (when-let [accepting (:accepting @rt)] ((:reject accepting) (js/Error. "aborted")))
                           (done false))
+      ;; the object offered — the last pointed at that fits — is taken
+      "accept-default" (do (when-let [{:keys [default resolve]} (:accepting @rt)]
+                             (when default (resolve default)))
+                           (done false))
+      ;; every command by name: the sheet that lists them, its list narrowed as its
+      ;; field is typed in, and the one chosen run (the sheet's own gadgets issue
+      ;; the last two)
+      "palette"        (do (palette! at) (done false))
+      "palette-filter" (do (when-let [box (some-> (:sheet @rt) :el ($ ".ui-palette-list"))]
+                             (when-not (dom/drawn? box) (dom/remember! box))
+                             (dom/draw! box (sheet/palette-items (interact/palette (table-in-force) (value-text a) (apple?)))))
+                           (done false))
+      "palette-run"    (let [name (value-text a)]
+                         (when (some-> (:sheet @rt) :el (dom/matches? "dialog.ui-palette"))
+                           (settle-sheet! false)
+                           ;; once the sheet has gone: as a gadget or a key would run it
+                           (js/setTimeout (fn [] (run-command! [name] {} nil)) 0))
+                         (done false))
       "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
       "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
       ;; the gadgets': every position is an argument
@@ -562,12 +609,17 @@
   than pointing: name it (a sheet), give the command up. Its buttons are gadgets
   naming the commands every UI has for that; a finger has no Escape and cannot
   point at what is not on the screen."
-  [prompt type]
+  [prompt type default]
   (let [bar     (.createElement js/document "div")
         command (fn [name] (esc (js/JSON.stringify #js [name])))]
     (set! (.-className bar) "ui-accept-bar")
     (.setAttribute bar "role" "group")
     (dom/html! bar (str "<span class=\"ui-accept-prompt\">" (esc prompt) " — a " (esc type) "</span>"
+                        ;; the last pointed at that can be one: offered, and taken only when said
+                        (when default
+                          (str "<button type=\"button\" class=\"ui-accept-button ui-accept-default\" data-command=\"" (command "accept-default")
+                               "\" title=\"the " (esc type) " last pointed at: " (esc (:object default)) " (Enter)\">use "
+                               (esc (or (:title default) (:object default))) "</button>"))
                         "<button type=\"button\" class=\"ui-accept-button ui-accept-name\" data-command=\"" (command "accept-name")
                         "\" title=\"name it in a sheet instead of pointing at it ( / )\">name it…</button>"
                         "<button type=\"button\" class=\"ui-accept-button ui-accept-cancel\" data-command=\"" (command "accept-cancel")
@@ -578,15 +630,21 @@
   "Wait for the reader to point at something that can be a `type` -> a promise
   of the presentation, rejected on Esc. `doc` is what the command does and `arg`
   the argument wanted: while it waits a line says so (`accept-bar`), from which
-  the object can be named instead (`name-accepting!`; the key /)."
-  [type doc arg]
-  (let [root   (dom/mount ".ui-root")
-        prompt (str doc ": " arg)
-        bar    (accept-bar prompt type)]
+  the object can be named instead (`name-accepting!`; the key /) or the one
+  offered taken — the last pointed at that can be a `type` (the history of
+  presentations), `taken` (what the command's other arguments are) apart."
+  [type doc arg taken]
+  (let [;; (where what is showing is no UI's root — a page, drawn into the frame's
+        ;; places — the line is put in the place itself, which the frame's listener hears)
+        root    (or (dom/mount ".ui-root") (dom/mount))
+        prompt  (str doc ": " arg)
+        default (interact/default-object (table-in-force) @presented type taken)
+        bar     (accept-bar prompt type default)]
     (-> (js/Promise.
          (fn [resolve reject]
            (swap! rt assoc :context type
-                  :accepting {:type type :prompt prompt :doc doc :arg arg :resolve resolve :reject reject})
+                  :accepting {:type type :prompt prompt :doc doc :arg arg :default default
+                              :resolve resolve :reject reject})
            ;; (in the sheet a gesture is made in while one is open: what is outside it is inert)
            (when-let [place (or (open-sheet) root)]
              (.insertBefore place bar (.-firstChild place)))
@@ -595,6 +653,8 @@
              (dom/class! el "ui-acceptable"
                          (seq (interact/applicable (env) (presentation-at el root) "select"))))
            (pointer-doc! (interact/accept-prompt prompt type))))
+        ;; what answered it was pointed at (or named, or the one offered): it is the newest
+        (.then remember!)
         (.finally
          (fn []
            (swap! rt assoc :context "command" :accepting nil)
@@ -667,7 +727,10 @@
   is the view that accepts the command (rendered by the server), or a field for each."
   [name cmd supplied at]
   (let [specs  (vec (get cmd "args"))
-        given  (interact/supplied-args specs supplied)
+        ;; what it has, and for an object it lacks the last pointed at that fits:
+        ;; proposed in its field, where it is seen and can be changed
+        given  (merge (interact/default-args (table-in-force) @presented specs supplied)
+                      (interact/supplied-args specs supplied))
         title  (or (get cmd "doc") name)
         values (fn [el sources]
                  (into {} (for [[arg _] specs
@@ -734,6 +797,35 @@
   (or (get-in @rt [:table "commands" name])
       (get-in (shell-table) ["commands" name])))
 
+(defn- table-in-force
+  "The command table in force: the UI's that is showing over the shell's own (a
+  command of either is run by its name: `command-named`)."
+  []
+  (let [shell (shell-table)
+        ui    (:table @rt)]
+    (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands")))))
+
+(defn- palette!
+  "Every command by name: a sheet that lists the commands of the table in force
+  (interact/palette) under a field — what is typed narrows the list — each a
+  gadget that runs it. Accepting the sheet (Enter in the field, its button) runs
+  the first of what the text finds; with nothing typed, nothing. The command
+  chosen is run by `run-command!` with nothing given, as a key would run it: what
+  it lacks is asked for as any command's is. Not while an object is being pointed
+  at, nor over a sheet that is asking."
+  [at]
+  (when-not (or (:accepting @rt) (and (:sheet @rt) (not (:describing? (:sheet @rt)))))
+    (let [table (table-in-force)]
+      (-> (ask-in-sheet! {:title "Commands" :class "ui-palette" :ok "run"
+                          :html  (sheet/palette (interact/palette table "" (apple?)))}
+                         at)
+          (.then (fn [el]
+                   (let [text (str (sheet/live-value el "palette"))]
+                     (when-not (str/blank? text)
+                       (when-let [{:strs [command]} (first (interact/palette table text))]
+                         (js/setTimeout (fn [] (run-command! [command] {} nil)) 0))))))
+          (.catch (fn [_] nil)))))) ; closed, or one of its commands was chosen
+
 (defn run-command!
   "Run a command `[name arg ...]`. An argument is a name in `given` (a
   translator's \"object\" is the presentation it fired on), a literal, or missing
@@ -756,7 +848,8 @@
                           (let [[arg type] (specs i)
                                 v (nth supplied i nil)]
                             (if (nil? v)
-                              (js-await [p (accept! type (or (get cmd "doc") name) arg)]
+                              ;; (what its other arguments are is not proposed for this one)
+                              (js-await [p (accept! type (or (get cmd "doc") name) arg (vals args))]
                                 (gather (inc i) (assoc args arg p)))
                               (gather (inc i) (assoc args arg (interact/bound-arg given type v)))))))
            effects (fn effects [todo args changed?]
@@ -800,6 +893,7 @@
   (if-let [accepting (:accepting @rt)]
     ((:resolve accepting) (or result p))
     (when-let [command (get t "command")]
+      (remember! p)
       (run-command! command {"object" p} (:el p)))))
 
 ;; --------------------------------------------------------------------- sorting
@@ -1098,6 +1192,7 @@
                    (when-let [command (get-in hit [:t "command"])]
                      (.preventDefault ev)
                      (pointer-doc! "")
+                     (remember! dragged)
                      (run-command! command {"object" dragged "target" p} (:el p)))))))))
 
 (defn- after-long-press?
@@ -1339,6 +1434,33 @@
     (.removeAttribute root "data-ui-listening")
     (hear! root)))
 
+(defn- keyed
+  "The command of `table` a key press runs, by name, or nil: its :key (while
+  nothing is typed into) or its :keys chord, found as every port finds them."
+  [table ev]
+  (let [apple?  (apple?)
+        ;; "cmd" is the platform's command modifier: ⌘, or Ctrl elsewhere
+        mods    (cond-> []
+                  (if apple? (.-metaKey ev) (.-ctrlKey ev)) (conj "cmd")
+                  (and apple? (.-ctrlKey ev))               (conj "ctrl")
+                  (.-altKey ev)                             (conj "opt")
+                  (.-shiftKey ev)                           (conj "shift"))
+        typing? (boolean (dom/closest (.-target ev) "input, textarea, select, [contenteditable]"))
+        lower   (str/lower-case (str (.-key ev)))]
+    (if (some #{"cmd" "opt" "ctrl"} mods)
+      (interact/keyed-command table lower mods typing?)
+      ;; a bare character as it is typed ("R" is its own key); else, with Shift,
+      ;; the chord shift+r
+      (or (interact/keyed-command table (.-key ev) [] typing?)
+          (when (seq mods) (interact/keyed-command table lower mods typing?))))))
+
+(defn- palette-chord?
+  "Is this key press the palette's own chord, in the table in force? (Asked only
+  of a press that holds a modifier: every other key is the showing UI's.)"
+  [ev]
+  (and (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev))
+       (= "command-palette" (keyed (table-in-force) ev))))
+
 (defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
   accelerators), installed once."} global-listeners
   (do
@@ -1354,7 +1476,15 @@
              (fn [ev] (when-not (dom/closest (.-target ev) ".ui-menu") (close-menu!))))
     (dom/on! js/document "keydown"
              (fn [ev]
-               (when (and (showing? (:name @rt)) (:table @rt))
+               (if (palette-chord? ev)
+                 ;; the palette's own chord is the frame's: it is the way to every
+                 ;; command, so it is heard wherever the frame is — on a page too,
+                 ;; where no UI's keys are running
+                 (do (.preventDefault ev)
+                     (run-command! ["command-palette"]))
+               ;; (while an object is pointed at its keys are heard wherever it is asked
+               ;; for: Escape, / and Enter — on a page too)
+               (when (and (:table @rt) (or (showing? (:name @rt)) (:accepting @rt)))
                  (cond
                    ;; Escape undoes one thing, the innermost: a menu, else a pending
                    ;; choice. (A sheet then stays: its own Escape comes after this.)
@@ -1370,35 +1500,26 @@
                            accepting ((:reject accepting) (js/Error. "aborted"))))
 
                    ;; while an object is pointed at, / names it instead (a sheet)
+                   ;; and Enter takes the one offered (the last pointed at that fits)
                    (:accepting @rt)
-                   (when (and (= "/" (.-key ev)) (not (:sheet @rt))
+                   (when (and (not (:sheet @rt))
                               (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev)))
                               (not (dom/closest (.-target ev) "input, textarea, select, [contenteditable]")))
-                     (.preventDefault ev)
-                     (run-command! ["accept-name"] {} ($ ".ui-accept-bar .ui-accept-name")))
+                     (cond
+                       (= "/" (.-key ev))
+                       (do (.preventDefault ev)
+                           (run-command! ["accept-name"] {} ($ ".ui-accept-bar .ui-accept-name")))
+
+                       (and (= "Enter" (.-key ev)) (not (.-repeat ev)) (:default (:accepting @rt)))
+                       (do (.preventDefault ev)
+                           (run-command! ["accept-default"] {} ($ ".ui-accept-bar .ui-accept-default")))))
 
                    ;; keystroke accelerators: a command's :key (while nothing is typed
                    ;; into) or its :keys chord, found as every port finds them
                    :else
-                   (let [apple?  (boolean (re-find #"Mac|iPhone|iPad" (str (.-platform js/navigator))))
-                         ;; "cmd" is the platform's command modifier: ⌘, or Ctrl elsewhere
-                         mods    (cond-> []
-                                   (if apple? (.-metaKey ev) (.-ctrlKey ev)) (conj "cmd")
-                                   (and apple? (.-ctrlKey ev))               (conj "ctrl")
-                                   (.-altKey ev)                             (conj "opt")
-                                   (.-shiftKey ev)                           (conj "shift"))
-                         typing? (boolean (dom/closest (.-target ev) "input, textarea, select, [contenteditable]"))
-                         table   (:table @rt)
-                         lower   (str/lower-case (str (.-key ev)))
-                         name    (if (some #{"cmd" "opt" "ctrl"} mods)
-                                   (interact/keyed-command table lower mods typing?)
-                                   ;; a bare character as it is typed ("R" is its own
-                                   ;; key); else, with Shift, the chord shift+r
-                                   (or (interact/keyed-command table (.-key ev) [] typing?)
-                                       (when (seq mods) (interact/keyed-command table lower mods typing?))))]
-                     (when name
-                       (.preventDefault ev)
-                       (run-command! [name])))))))
+                   (when-let [name (keyed (:table @rt) ev)]
+                     (.preventDefault ev)
+                     (run-command! [name])))))))
     true))
 
 ;; --------------------------------------------------------------------- showing

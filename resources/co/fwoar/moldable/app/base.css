@@ -63,3 +63,16 @@ body.moldable-app .moldable-nav a.active { color: var(--oxblood); border-bottom-
 @media (pointer: coarse) {
   body.moldable-app .moldable-nav a { padding: 0.9rem 0.2rem; }
 }
+/* every command by name: the palette's control, at the end of the line of links */
+body.moldable-app #shell { position: relative; }
+body.moldable-app .moldable-commands {
+  position: absolute;
+  top: 0.4rem;
+  right: 1.6rem;
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  padding: 0.25rem 0.7rem;
+}
+@media (pointer: coarse) {
+  body.moldable-app .moldable-commands { top: 0.1rem; min-height: 2.4rem; }
+}

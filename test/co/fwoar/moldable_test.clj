@@ -780,6 +780,89 @@
       (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
       (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
 
+(deftest every-command-by-name
+  (adapt!)
+  (let [doc   (ui/parse (str "{:ui/state {:picked nil}"
+                             " :ui/commands {:pick {:doc \"Pick them\" :args [[:who :person]] :key \"p\" :do [[:set :picked :who]]}"
+                             "               :tidy {:doc \"Tidy the picked away\" :args [] :keys \"cmd+shift+t\" :label \"Put Away\" :do [[:clear :picked]]}"
+                             "               :mine {:doc \"A gadget's own\" :unlisted true :args [] :do [[:clear :picked]]}}"
+                             " :ui/layout [:stack]}"))
+        lib   {:person-wave {:presents :person :props {:object {:type :object}}
+                             :commands {:wave {:doc "Wave at them" :args [[:who :entity]] :do [[:describe :who]]}}
+                             :layout [:stack]}}
+        table (ui/table doc db lib)
+        names (fn [entries] (mapv #(get % "command") entries))]
+    (testing "a command says whether it is offered by name; a view's own says whose it is"
+      (is (empty? (ui/check doc)))
+      (is (some #(= [:ui/commands :mine :unlisted] (:path %))
+                (ui/check (assoc-in doc [:ui/commands :mine :unlisted] "no"))))
+      (is (true? (get-in table ["commands" "mine" "unlisted"])))
+      (is (= "person-wave" (get-in table ["commands" "person-wave.wave" "view"])))
+      (is (interact/listed? (get-in table ["commands" "pick"])))
+      (is (not (interact/listed? (get-in table ["commands" "mine"]))))
+      (is (not (interact/listed? (get-in table ["commands" "person-wave.wave"])))))
+    (testing "the palette lists the commands offered by name, by what they do; not a gadget's, not a view's, not itself"
+      (let [all (interact/palette table)]
+        (is (= (sort-by str/lower-case (map #(get % "doc") all)) (map #(get % "doc") all)))
+        (is (every? (set (names all)) ["pick" "tidy" "open" "describe" "inspect" "show-home"]))
+        (is (not-any? (set (names all)) ["mine" "person-wave.wave" "command-palette" "palette-run" "palette-filter"
+                                         "set-slot" "sheet-accept" "accept-name" "sort-view"]))
+        (is (= {"command" "pick" "doc" "Pick them" "key" "p" "args" [["who" "person"]]}
+               (first (filter #(= "pick" (get % "command")) all))))))
+    (testing "what is typed narrows it: every word, in the name, what it does or its label; what begins with it comes first"
+      (is (= ["pick"] (names (interact/palette table "pick them"))))
+      (is (= ["tidy"] (names (interact/palette table "put aw"))) "by its label")
+      (is (= ["tidy"] (names (interact/palette table "AWAY tidy"))) "the words in any order, case ignored")
+      (is (= [] (names (interact/palette table "no such thing"))))
+      (is (= ["explore" "show-graph" "show-home" "show-page" "show-ui"] (sort (take 5 (names (interact/palette table "show")))))
+          "the name begins with it: before those that only hold it")
+      (is (= "inspect" (first (names (interact/palette table "ins")))))
+      (is (some #{"describe"} (names (interact/palette table "fact")))))
+    (testing "a binding reads in the platform's signs"
+      (is (= "⇧⌘T" (interact/key-label {"keys" "cmd+shift+t"} true)))
+      (is (= "Ctrl+Shift+T" (interact/key-label {"keys" "Shift+Cmd+T"} false)))
+      (is (= "⌥⌘D" (interact/key-label {"keys" "cmd+opt+d"} true)))
+      (is (= "Ctrl+Alt+D" (interact/key-label {"keys" "cmd+opt+d"} false)))
+      (is (= "p" (interact/key-label {"key" "p"} true)))
+      (is (nil? (interact/key-label {} true)))
+      (is (= "⇧⌘T" (get (first (interact/palette table "tidy" true)) "key")))
+      (is (= "Ctrl+Shift+T" (get (first (interact/palette table "tidy")) "key"))))
+    (testing "the palette's own command is in every table, on a chord of its own"
+      (is (= "command-palette" (interact/keyed-command table "p" ["cmd" "shift"] true)))
+      (is (empty? (ui/check-global-table))))))
+
+(deftest the-history-of-presentations
+  (let [table {"root" "entity" "value-root" "value"
+               "types" {"person" ["agent"] "agent" ["entity"] "work" ["entity"] "year" ["value"]}}
+        ada   {:type "person" :object "ada" :eid 1}
+        book  {"type" "work" "object" "book"}
+        y1815 {:type "year" :object "1815" :value? true}
+        h     (-> [] (interact/remember ada) (interact/remember book) (interact/remember y1815))]
+    (testing "what was pointed at is kept, the newest first; an object pointed at again moves up, once"
+      (is (= [y1815 book ada] h))
+      (is (= [ada y1815 book] (interact/remember h {:type "person" :object "ada" :eid 1})))
+      (is (= h (interact/remember h nil)))
+      (is (= h (interact/remember h {:type "person" :object ""})))
+      (is (= interact/history-limit
+             (count (reduce interact/remember [] (for [i (range 100)] {:type "person" :object (str "p" i)})))))
+      (is (= "p99" (:object (first (reduce interact/remember [] (for [i (range 100)] {:type "person" :object (str "p" i)})))))))
+    (testing "an argument is offered the last of them that can be of its type"
+      (is (= ada (interact/default-object table h "person")))
+      (is (= ada (interact/default-object table h "agent")) "by a supertype")
+      (is (= book (interact/default-object table h "entity")) "the newest that fits")
+      (is (= book (interact/default-object table h "work")) "as the history holds it: JSON-shaped here")
+      (is (= y1815 (interact/default-object table h "year")))
+      (is (= y1815 (interact/default-object table h "value")))
+      (is (nil? (interact/default-object table h "any")) "a value typed is not an object pointed at")
+      (is (nil? (interact/default-object table h "place")))
+      (is (nil? (interact/default-object table [] "person"))))
+    (testing "a command asked for in a sheet is proposed, for each object it lacks, the last pointed at that fits"
+      (let [specs [["who" "person"] ["what" "work"] ["when" "year"] ["note" "any"] ["where" "place"]]]
+        (is (= {"who" "ada" "what" "book"} (interact/default-args table h specs []))
+            "an entity only: a value is typed, and nothing is proposed where nothing fits")
+        (is (= {"what" "book"} (interact/default-args table h specs ["grace"])) "not what it already has")
+        (is (= {} (interact/default-args table [] specs [])))))))
+
 (deftest a-querys-inputs-go-with-it-to-the-explorer
   (adapt!)
   (let [doc  {:ui/title "Q" :ui/state {:q nil :in nil} :ui/layout [:query {:slot :q :inputs :in}]}

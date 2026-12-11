@@ -311,6 +311,10 @@
                         change one attribute of an object from the value it holds
                         (`from`; nil for none) to another (`to`; nil to take it
                         away) — refused when it no longer holds `from`
+  and the palette's (every command by name, in a sheet):
+    [:palette]              open it
+    [:palette-filter text]  narrow its list to what was typed
+    [:palette-run name]     close it and run the command of that name
   An application adds its own with `extend-table!`."
   {:assign           {:doc "put a value in a slot" :arity 2}
    :unassign         {:doc "empty a slot" :arity 1}
@@ -328,6 +332,10 @@
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
    :accept-name      {:doc "ask, in a sheet, for the object being pointed at" :arity 0}
    :accept-cancel    {:doc "give up the command an object is being pointed at for" :arity 0}
+   :accept-default   {:doc "take the object offered for the one being pointed at: the last pointed at that fits" :arity 0}
+   :palette          {:doc "list the commands there are, to run one by name" :arity 0}
+   :palette-filter   {:doc "narrow the palette's list to what was typed" :arity 1}
+   :palette-run      {:doc "close the palette and run the command chosen in it" :arity 1}
    :show-home        {:doc "show the home page" :arity 0}
    :show-page        {:doc "show a page" :arity 1}
    :show-ui          {:doc "show a UI" :arity 1}
@@ -375,37 +383,54 @@
   handler of its own but an element naming a command (data-command; a control
   whose value changes names one with data-value-command, and the new value is
   its last argument). So everything a UI does goes through the one command
-  loop, and a designer has one thing to switch off."
+  loop, and a designer has one thing to switch off.
+
+  A command that is only a gadget's — it acts on the element that names it, or
+  takes what only a gadget holds — says `:unlisted true`: the palette, which
+  offers commands by name, leaves it out (co.fwoar.moldable.interact/listed?)."
   {:commands
-   {:set-slot     {:doc "Put a value in a slot" :args [[:slot :slot] [:value :any]] :do [[:assign :slot :value]]}
-    :clear-slot   {:doc "Empty a slot" :args [[:slot :slot]] :do [[:unassign :slot]]}
-    :show-tab     {:doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
-    :sort-view    {:doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
-    :explain-view {:doc "Explain this view's query" :args [] :do [[:explain]]}
+   {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :slot] [:value :any]] :do [[:assign :slot :value]]}
+    :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :slot]] :do [[:unassign :slot]]}
+    :show-tab     {:unlisted true :doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
+    :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
+    :explain-view {:unlisted true :doc "Explain this view's query" :args [] :do [[:explain]]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
-    :import-data  {:doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
+    :import-data  {:unlisted true :doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
                    :do [[:import-data :file :mapping]]}
     ;; the graph edited (the :schema and :facts components' gadgets)
-    :schema-set    {:doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
-    :schema-remove {:doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
-    :schema-declare {:doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]}
-    :fact-assert   {:doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
+    :schema-set    {:unlisted true :doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
+    :schema-remove {:unlisted true :doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
+    :schema-declare {:unlisted true :doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]}
+    :fact-assert   {:unlisted true :doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
                     :do [[:fact-assert :object :fact]]}
-    :fact-retract  {:doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
+    :fact-retract  {:unlisted true :doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
                     :do [[:fact-retract :object :attribute :value]]}
     ;; one attribute of the object a view presents, from the value the view saw to
     ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
     ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"]
-    :change        {:doc "Change an attribute of an object, from one value to another"
+    :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any]]
                     :do [[:change :object :attribute :from :to]]}
     ;; the sheet that asks for a command's values: its buttons issue these
-    :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
-    :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
+    :sheet-accept {:unlisted true :doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
+    :sheet-cancel {:unlisted true :doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
     ;; while an object is pointed at for a command: name it in a sheet instead (an
     ;; object not on the screen; a port with no pointer), or give the command up
-    :accept-name   {:doc "Name it instead of pointing at it" :args [] :do [[:accept-name]]}
-    :accept-cancel {:doc "Give the command up" :args [] :do [[:accept-cancel]]}
+    :accept-name   {:unlisted true :doc "Name it instead of pointing at it" :args [] :do [[:accept-name]]}
+    :accept-cancel {:unlisted true :doc "Give the command up" :args [] :do [[:accept-cancel]]}
+    ;; … or take the one offered: the last pointed at that can be what is wanted (the
+    ;; history of presentations, co.fwoar.moldable.interact/default-object)
+    :accept-default {:unlisted true :doc "Use the one last pointed at" :args [] :do [[:accept-default]]}
+    ;; every command by name: a sheet that lists those of the table in force, narrowed
+    ;; as their names or what they do are typed; the one chosen is run as a gadget
+    ;; would run it (its arguments asked for as any command's are). Its own gadgets'
+    ;; commands follow.
+    :command-palette {:doc "Run a command by name" :args [] :do [[:palette]] :unlisted true
+                      :label "Commands…" :keys "cmd+shift+p"
+                      ;; a port's visible ways to it: its menu bar, and its toolbar
+                      :menu "Go" :toolbar "primary" :symbol "command" :order 90}
+    :palette-filter  {:unlisted true :doc "Narrow the commands listed" :args [[:text :any]] :do [[:palette-filter :text]]}
+    :palette-run     {:unlisted true :doc "Run the command chosen" :args [[:command :any]] :do [[:palette-run :command]]}
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
     :open-window {:doc "Open in a new window" :args [[:object :entity]] :do [[:open-window :object]]
                   :menu "Object" :label "Open in New Window"}
@@ -425,8 +450,8 @@
                :menu "Object" :label "Show in Graph Explorer"}
     :inspect  {:doc "Inspect: its views, and where they lead" :args [[:object :entity]] :do [[:inspect :object]]
                :menu "Object" :label "Inspect" :keys "cmd+opt+i"}
-    :fold       {:doc "Fold or unfold a list" :args [[:what :any]] :do [[:fold :what]]}
-    :scroll-to  {:doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}
+    :fold       {:unlisted true :doc "Fold or unfold a list" :args [[:what :any]] :do [[:fold :what]]}
+    :scroll-to  {:unlisted true :doc "Scroll to a part of the page" :args [[:target :any]] :do [[:scroll-to :target]]}
     ;; what a document's parts offer (co.fwoar.moldable.markdown-presentations)
     :copy-text  {:doc "Copy it" :args [[:text :value]] :do [[:copy :text]]}
     :copy-link  {:doc "Copy a link to this section" :args [[:section :heading]] :do [[:copy-link :section]]}
@@ -503,7 +528,8 @@
           (into {} (for [[tag d] (scoped-views doc library)
                          [n c] (when (map? (:commands d)) (:commands d))
                          :when (keyword? n)]
-                     [(scoped-name tag n) c]))
+                     ;; (it says whose it is: what lists commands by name leaves it out)
+                     [(scoped-name tag n) (cond-> c (map? c) (assoc :view tag))]))
           (when (map? (:ui/commands doc)) (:ui/commands doc)))))
 
 (defn- translators-of
@@ -696,7 +722,7 @@
     @found))
 
 (def ^:private command-keys
-  #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar})
+  #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar :unlisted})
 
 (def normalize-keys
   "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
@@ -728,6 +754,8 @@
        (for [k (keys c) :when (not (command-keys k))]
          {:path (conj path k)
           :message (str "unknown key (known: " (str/join " " (sort command-keys)) ")")})
+       (when (and (contains? c :unlisted) (not (boolean? (:unlisted c))))
+         [{:path (conj path :unlisted) :message "must be true or false: whether the command is left out of what is offered by name (the palette)"}])
        (when (and (contains? c :sheet) (not (boolean? (:sheet c))))
          [{:path (conj path :sheet) :message "must be true or false: whether the command asks in or opens a sheet"}])
        (when (and (contains? c :confirm) (not (string? (:confirm c))))

@@ -64,6 +64,19 @@ body.moldable-app .moldable-nav a.active { color: var(--oxblood); border-bottom-
 @media (pointer: coarse) {
   body.moldable-app .moldable-nav a { padding: 0.9rem 0.2rem; }
 }
+/* every command by name: the palette's control, at the end of the line of links */
+body.moldable-app #shell { position: relative; }
+body.moldable-app .moldable-commands {
+  position: absolute;
+  top: 0.4rem;
+  right: 1.6rem;
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  padding: 0.25rem 0.7rem;
+}
+@media (pointer: coarse) {
+  body.moldable-app .moldable-commands { top: 0.1rem; min-height: 2.4rem; }
+}
 /* graph store views (viewer/graph.js): /graph explorer, ```datalog blocks,
    and the per-page "in the graph" panel. Uses style.css's tokens. */
 
@@ -729,17 +742,17 @@ ul.g-tree ul li::before {
 }
 
 /* accepting an argument: only what can supply it is lit */
-.ui-root.ui-accepting [data-pt]:not(.ui-acceptable) {
+.ui-accepting [data-pt]:not(.ui-acceptable) {
   opacity: 0.45;
   cursor: default;
 }
-.ui-root .ui-acceptable {
+.ui-accepting .ui-acceptable {
   outline: 1px dashed var(--oxblood);
   outline-offset: 2px;
   cursor: crosshair;
 }
-.ui-root svg .ui-acceptable rect,
-.ui-root svg .ui-acceptable circle {
+.ui-accepting svg .ui-acceptable rect,
+.ui-accepting svg .ui-acceptable circle {
   stroke: var(--oxblood);
   stroke-dasharray: 3 2;
 }
@@ -1824,6 +1837,71 @@ dialog.ui-sheet::backdrop {
   .ui-sheet-actions .ui-button {
     min-height: 2.6rem;
     min-width: 2.6rem;
+  }
+}
+
+/* the palette: every command by name. A field, and under it the commands there are —
+   what each does, its name, its key — each a button; the list scrolls in the sheet. */
+dialog.ui-sheet.ui-palette {
+  width: min(36rem, 94vw);
+}
+.ui-palette-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(22rem, 50vh);
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper, #f3ecdd);
+}
+.ui-palette-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  color: var(--ink);
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  border-bottom: 1px solid var(--rule-soft, rgba(0, 0, 0, 0.08));
+  background: none;
+  cursor: pointer;
+}
+.ui-palette-item:last-child {
+  border-bottom: 0;
+}
+/* the first is what Enter in the field runs */
+.ui-palette-item:first-child {
+  box-shadow: inset 3px 0 0 var(--oxblood);
+}
+.ui-palette-item:hover,
+.ui-palette-item:focus-visible {
+  background: color-mix(in srgb, var(--oxblood) 10%, transparent);
+  outline: none;
+}
+.ui-palette-doc {
+  flex: 1 1 auto;
+}
+.ui-palette-name,
+.ui-palette-key {
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.ui-palette-key {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+.ui-palette-none {
+  padding: 0.5rem 0.6rem;
+  color: var(--ink-soft);
+}
+@media (pointer: coarse) {
+  .ui-palette-item {
+    min-height: 2.75rem;
+    align-items: center;
   }
 }
 

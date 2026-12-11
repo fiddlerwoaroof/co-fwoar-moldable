@@ -23,4 +23,6 @@
                    ["Schema" "/ui/schema" "ui:schema"]
                    ["Import" "/ui/import" "ui:import"]
                    ["Guide" "/ui/guide" "ui:guide"]]}]
+  ;; every command by name: the palette's visible control (its chord: cmd+shift+p)
+  [:button {:command [:command-palette] :label "Commands…" :class "moldable-commands"}]
   [:place {:name "article" :role "main"}]]}

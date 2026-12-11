@@ -380,6 +380,106 @@
       (when (and (string? key) (= 1 (count key)))
         (named #(= key (get % "key")))))))
 
+;; The command palette: every command by name. What it lists, in what order and
+;; with what words is decided here, so every port's palette is the same one; the
+;; port draws the list and, when one is chosen, runs it as it runs any command.
+
+(defn key-label
+  "How a command's binding reads beside its name: its chord (`:keys`) in the
+  platform's own signs — ⌃⌥⇧⌘ on Apple's (`apple?`), Ctrl+Alt+Shift elsewhere,
+  where \"cmd\" is Ctrl — else its bare `:key`; nil where it has neither."
+  [cmd apple?]
+  (if-let [chord (normalize-keys (get cmd "keys"))]
+    (let [parts (str/split chord #"\+" -1)
+          held  (set (butlast parts))
+          k     (str/upper-case (last parts))]
+      (if apple?
+        (str (apply str (for [[m sign] [["ctrl" "⌃"] ["opt" "⌥"] ["shift" "⇧"] ["cmd" "⌘"]] :when (held m)] sign)) k)
+        (str/join "+" (concat (when (or (held "cmd") (held "ctrl")) ["Ctrl"])
+                              (when (held "opt") ["Alt"])
+                              (when (held "shift") ["Shift"])
+                              [k]))))
+    (let [k (get cmd "key")]
+      (when (and (string? k) (seq k)) k))))
+
+(defn listed?
+  "Is a command of the table offered by name? Not one that says it is not
+  (\"unlisted\": a gadget's own, which acts on the element that names it), nor a
+  view's own (\"view\": it is run only inside its view, and there is no view a
+  name is typed in)."
+  [cmd]
+  (and (map? cmd) (not (get cmd "unlisted")) (not (get cmd "view"))))
+
+(defn palette
+  "The commands of `table` offered by name, narrowed to what was typed (`text`:
+  every word of it is in the command's name, what it does, or its label; case
+  ignored) -> [{\"command\" name \"doc\" what-it-does [\"key\" its binding, as
+  `key-label` reads it] \"args\" [[name type] ...]} ...]. Those whose name, doc or
+  label begins with what was typed come first; then by what they do, then by
+  name. The first is what accepting the text as it stands runs."
+  ([table] (palette table "" false))
+  ([table text] (palette table text false))
+  ([table text apple?]
+   (let [typed (str/lower-case (str/trim (str text)))
+         words (remove str/blank? (str/split typed #"\s+"))]
+     (->> (for [[n cmd] (get table "commands")
+                :when (listed? cmd)
+                :let [doc   (str (or (get cmd "doc") n))
+                      hay   (mapv str/lower-case (remove nil? [(str n) doc (get cmd "label")]))
+                      all   (str/join "\n" hay)]
+                :when (every? #(str/includes? all %) words)]
+            [[(if (or (empty? typed) (some #(str/starts-with? % typed) hay)) 0 1) (str/lower-case doc) (str n)]
+             (let [k (key-label cmd apple?)]
+               (cond-> {"command" (str n) "doc" doc "args" (mapv #(vec (take 2 %)) (get cmd "args"))}
+                 k (assoc "key" k)))])
+          (sort-by first)
+          (mapv second)))))
+
+;; The history of presentations. What was last pointed at — a presentation a
+;; gesture ran a command on, or one that answered an argument — is kept by the
+;; loop, the newest first, and an argument that wants an object is offered the
+;; last of them that can be one of its type (CLIM's presentation histories, as
+;; the default of an accept). It is offered, never taken: the person says so.
+
+(def history-limit "How many presentations a history keeps." 32)
+
+(defn remember
+  "`history` (presentations, the newest first) with `p` just pointed at: put
+  first, an earlier mention of the same object taken out, the oldest dropped
+  past `history-limit`. A presentation is as either side holds it (the browser's
+  map, or JSON-shaped); one with no object is not kept."
+  [history p]
+  (let [k (fn [x] (let [x (presentation x)] [(boolean (:value? x)) (str (:object x))]))]
+    (if (and (map? p) (seq (str (:object (presentation p)))))
+      (vec (take history-limit (cons p (remove #(= (k %) (k p)) history))))
+      (vec history))))
+
+(defn default-object
+  "The presentation last pointed at that can be a `type` (it is one, or of a
+  subtype, in `table`'s lattice) -> as `history` holds it, or nil: none, or the
+  argument is a value (\"any\"). `taken`: presentations the command already has
+  for its other arguments, which are not proposed again."
+  ([table history type] (default-object table history type nil))
+  ([table history type taken]
+   (when (and (string? type) (not= "any" type))
+     (let [k     (fn [x] (let [x (presentation x)] [(boolean (:value? x)) (str (:object x))]))
+           taken (set (map k (filter map? taken)))]
+       (some (fn [h]
+               (let [{t :type :keys [value? also]} (presentation h)]
+                 (when (and t (not (taken (k h))) (some #{type} (ancestors-of table t value? also))) h)))
+             history)))))
+
+(defn default-args
+  "For a command asked for in a sheet: the object arguments it lacks (`supplied`
+  holds none) that the history can propose -> {argument ref}, each the last
+  pointed at that fits the argument's type. An entity only: a value is typed."
+  [table history specs supplied]
+  (into {} (for [[i [arg type]] (map-indexed vector specs)
+                 :when (nil? (nth supplied i nil))
+                 :let [p (some-> (default-object table history type) presentation)]
+                 :when (and p (not (:value? p)))]
+             [arg (str (:object p))])))
+
 (defn resolve-option
   "What a field that completes holds, given what was typed in it (`text`) and
   what it offers (`options`: [{\"value\" \"text\"} ...]) -> the value of the option

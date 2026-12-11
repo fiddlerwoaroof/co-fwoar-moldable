@@ -59,6 +59,11 @@
             (.catch (fn [_] nil))))
     (js/Promise.resolve nil)))
 
+;; the frame's own gadgets (its button for the palette) are heard by the one
+;; listener, as a UI's are
+(defonce ^{:doc "The frame is listened to, once."} heard
+  (do (client/listen! (dom/$ "#shell")) true))
+
 (defonce ^{:doc "The address is shown, once a capability handed over has been adopted, the page is in place and the project's plugins have run."} started
   (do (-> (adopt-capability!)
           (.then (fn [_] (plugins/load!)))
