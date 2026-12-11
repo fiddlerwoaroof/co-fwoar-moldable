@@ -595,6 +595,14 @@ ul.g-tree ul li::before {
 .ui-list {
   padding-left: 1.2rem;
 }
+/* items shown by a view of their type: cards one under another, not bullets */
+.ui-list.ui-list-views {
+  list-style: none;
+  padding-left: 0;
+}
+.ui-list.ui-list-views > li + li {
+  margin-top: 0.6rem;
+}
 .ui-note {
   font-size: 0.8rem;
   color: var(--ink-faint);

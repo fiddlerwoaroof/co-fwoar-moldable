@@ -5,7 +5,7 @@
   on the server (co.fwoar.moldable.app) and wherever else its UIs are drawn — a
   native port's core, running in a JavaScript engine (libs/moldable-native) — and
   both draw the same thing."
-  (:require #?(:cljs [clojure.string :as str])
+  (:require [clojure.string :as str]
             [co.fwoar.moldable.db :as d])
   #?(:clj (:import (java.net URLEncoder))))
 
@@ -43,11 +43,19 @@
                    (:object/id e) (or (:object/type e) "object"))
      :exists true}))
 
+(defn- explorer-input
+  "One input of a view's query as the query screen reads it back: an entity's id
+  or a number as it is, anything else as a string."
+  [x]
+  (let [s (str x)]
+    (if (and (seq s) (every? (set "0123456789") s)) s (pr-str s))))
+
 (def adapter
   "The host adapter (co.fwoar.moldable.graph/adapt!) for these objects. An
   object's address opens it in the inspector; a view's query is explored on the
-  query screen (ui/query), where it is written out to change and run (what it was
-  given as input is not carried)."
+  query screen (ui/query), where it is written out to change and run — with what
+  it was given as its inputs (the screen's `in` slot: a vector, an entity by its
+  id), so that a view of one object opens on that object's answer."
   {:ident         :object/id
    :entid         (fn [db ref] (d/entid db [:object/id ref]))
    :object?       (fn [db eid] (some? (:object/id (d/entity db eid))))
@@ -55,4 +63,7 @@
    :primary-type  (fn [db eid] (or (:object/type (d/entity db eid)) "entity"))
    :href          (fn [ref] (str "/ui/inspect?path=" (form-encode ref)))
    :link-attr     :object/links
-   :explorer-href (fn [src _inputs _view] (str "/ui/query?q=" (form-encode (str "=" src))))})
+   :explorer-href (fn [src inputs _view]
+                    (str "/ui/query?q=" (form-encode (str "=" src))
+                         (when (seq inputs)
+                           (str "&in=" (form-encode (str "=[" (str/join " " (map explorer-input inputs)) "]"))))))})

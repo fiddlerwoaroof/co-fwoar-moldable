@@ -1,9 +1,9 @@
 ;; A query written and run: what the graph answers, as a table. Shown at /ui/query in an
 ;; application that has not made a `query` of its own.
 {:ui/title "Query"
- :ui/doc   "Write a Datalog query and see what the graph answers. The query is in the address, so a query can be linked to."
+ :ui/doc   "Write a Datalog query and see what the graph answers. The query is in the address — and what it is given, where it takes inputs — so a query can be linked to."
  :ui/exemplifies [:query]
- :ui/state {:q nil}
+ :ui/state {:q nil :in nil}
  :ui/layout
  [:stack
-  [:query {:slot :q}]]}
+  [:query {:slot :q :inputs :in}]]}

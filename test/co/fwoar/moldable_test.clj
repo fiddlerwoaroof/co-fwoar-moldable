@@ -10,6 +10,7 @@
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.ui :as ui]
@@ -308,6 +309,174 @@
       (is (str/includes? (draw {}) "<p class=\"g-empty\">no such view</p>"))
       (is (= ["person-card" "person-line" nil] (map #(get % "view") (drop 4 kids))))
       (is (= "heading" (get-in (nth kids 4) ["pane" "tag"])) "its pane is the view's own"))))
+
+(deftest items-are-shown-by-views-of-their-type
+  (adapt!)
+  (let [library {:person-card  {:presents :person :title "Card" :props {:object {:type :object}}
+                                :layout [:heading {:level 3} "a person"]}
+                 :person-brief {:presents :person :title "Brief" :order 60 :props {:object {:type :object}}
+                                :sources {:name {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                                :layout [:stat {:source :name}]}
+                 :year-brief   {:presents :year :props {:object {:type :object}} :layout [:text "a year"]}}
+        doc     {:ui/title "People"
+                 :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}
+                              :names  {:query '[:find ?n :where [_ :person/name ?n]]}}
+                 :ui/layout [:stack
+                             [:list {:source :people}]
+                             [:list {:source :people :view "person-brief"}]
+                             [:list {:source :people :view ["year-brief" "person-brief"]}]
+                             [:list {:source :people :view "year-brief"}]
+                             [:list {:source :names :view "person-brief"}]
+                             [:tiles {:source :people}]
+                             [:tiles {:source :people :view "person-brief" :size "small"} [:text "and one more"]]]}
+        html    (:html (ui/render {:db db :schema {}} doc {:library library}))
+        kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
+        lists   (vec (re-seq #"<ul class=\"ui-list[^\"]*\">.*?</ul>" html))]
+    (is (empty? (ui/check doc library)))
+    (testing "a list with no view named is as it was: each item its link"
+      (is (str/starts-with? (lists 0) "<ul class=\"ui-list\"><li><a class=\"wl g-ent\""))
+      (is (nil? (get-in (nth kids 0) ["items" 0 "pane"]))))
+    (testing "with a view named, each item is that view of it, its further columns still its note"
+      (is (str/starts-with? (lists 1) "<ul class=\"ui-list ui-list-views\"><li><figure class=\"dl-block ui-view ui-stat\""))
+      (is (= ["Ada" "Ada" "Grace" "Grace"]
+             (map second (re-seq #"(?:ui-stat-value|ui-note)\">(Ada|Grace)</span>" (lists 1))))
+          "each person's own name, from the view's query with the item bound")
+      (is (= ["person-brief" "person-brief"] (map #(get % "view") (get (nth kids 1) "items"))))
+      (is (= "stat" (get-in (nth kids 1) ["items" 0 "pane" "tag"])) "a port is given the view's pane beside the item")
+      (is (some? (get-in (nth kids 1) ["items" 0 "item" "object"])) "and the item still, to point at"))
+    (testing "of several views named, the first that is a view of the item"
+      (is (= (lists 1) (lists 2))))
+    (testing "an item none of them presents is its link; so is a plain value"
+      (is (str/includes? (lists 3) "<li><a class=\"wl g-ent\""))
+      (is (not (str/includes? (lists 4) "ui-stat")))
+      (is (nil? (get-in (nth kids 4) ["items" 0 "view"]))))
+    (testing "tiles of a source: a tile for each object, by the first view of its type or the one named"
+      (is (= 2 (count (re-seq #"<div class=\"ui-tile\"><h3>a person</h3></div>" html))))
+      (is (str/includes? html "<div class=\"ui-tiles ui-tiles-small\" data-source=\"people\"><div class=\"ui-tile\"><figure"))
+      (is (str/includes? html "</figure></div><div class=\"ui-tile\"><p>and one more</p></div></div>") "its children come after")
+      (is (= ["person-card" "person-card"] (map #(get % "view") (get (nth kids 5) "items"))))
+      (is (= 1 (count (get (nth kids 6) "children")))))))
+
+(deftest plain-values-are-inspected-and-problems-are-data
+  (adapt!)
+  (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:heading {:level 3} "a person"]}
+                 :name-uses   {:presents :name :title "Who has it" :props {:object {:type :object}}
+                               :sources {:who {:query '[:find ?p :in $ ?n :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                               :layout [:list {:source :who}]}
+                 :long-name   {:presents :name :title "Long" :order 60 :props {:object {:type :object}}
+                               :when '[:find ?n . :in $ ?n :where [(count ?n) ?c] [(> ?c 3)]]
+                               :layout [:text "a long name"]}
+                 :any-value   {:presents :value :title "Value" :order 90 :props {:object {:type :object}}
+                               :layout [:text "some value"]}}
+        doc     {:ui/title "Values" :ui/types {:name {:isa :value}}
+                 :ui/state {:picked nil :loose nil :who nil}
+                 :ui/slots {:picked {:type :name}}
+                 :ui/layout [:stack
+                             [:inspector {:slot :picked}]
+                             [:inspector {:slot :loose}]
+                             [:object-view {:value [:state :picked] :presents :name}]
+                             [:object-view {:value "Ada" :presents :name :view "long-name" :empty "not long"}]
+                             [:object-view {:object [:state :who] :view "nope"}]
+                             [:inspector {:slot :who}]]}
+        snap    {:db db :schema {}}
+        draw    (fn [state] (:html (ui/render snap doc {:library library :state state})))
+        kids    (fn [state] (get-in (ui/panes snap doc {:library library :state state}) ["root" "children"]))]
+    (is (empty? (ui/check doc library)))
+    (testing "a slot that holds a plain value is inspected through the views of the type the slot declares"
+      (let [html (draw {:picked "=Grace"})
+            [typed] (kids {:picked "=Grace"})]
+        (is (str/includes? html "<div class=\"ui-inspector\" data-type=\"name\">"))
+        (is (str/includes? html "data-pt=\"name\" data-pobj=\"Grace\" data-pvalue=\"1\">Grace</span>"))
+        (is (str/includes? html "href=\"/people/grace\"") "its view's query was given the value")
+        (is (= ["name-uses" "long-name" "any-value"] (map #(get % "tag") (get-in typed ["inspecting" "views"])))
+            "the type's views, then the value root's")
+        (is (= {"object" "Grace" "type" "name" "value" true "text" "Grace"} (get-in typed ["inspecting" "object"])))
+        (is (= ["name-uses" "any-value"] (map #(get % "tag") (get-in (first (kids {:picked "=Ada"})) ["inspecting" "views"])))
+            "a view that says :when it applies is asked of the value")))
+    (testing "a value in a slot that declares no type is a value, and has the value root's views"
+      (is (= ["any-value"] (map #(get % "tag") (get-in (second (kids {:loose "=7"})) ["inspecting" "views"])))))
+    (testing "an :object-view of a value, by the first view of its type or the one named"
+      (is (str/includes? (draw {:picked "=Grace"}) "<p class=\"g-empty\">not long</p>"))
+      (is (= "name-uses" (get (nth (kids {:picked "=Grace"}) 2) "view")))
+      (is (nil? (get (nth (kids {}) 2) "object")) "nothing while the slot is empty"))
+    (testing "what is wrong is data, not only a drawing"
+      (is (= {"kind" "no-view" "ref" "=Ada" "view" "long-name" "message" "long-name is not a view of =Ada"}
+             (get (nth (kids {}) 3) "problem")))
+      (is (= "no-view" (get-in (nth (kids {:who "ada"}) 4) ["problem" "kind"])))
+      (is (= {"kind" "missing" "ref" "nobody" "message" "nothing called nobody"}
+             (get (nth (kids {:who "nobody"}) 4) "problem")
+             (get-in (nth (kids {:who "nobody"}) 5) ["inspecting" "problem"])))
+      (is (nil? (get-in (nth (kids {:who "ada"}) 5) ["inspecting" "problem"])))
+      (is (str/includes? (draw {:who "nobody"}) "<span class=\"g-empty\">nothing called nobody</span>") "drawn as it was"))))
+
+(deftest an-inspectors-hidden-views-are-not-worked-out
+  (adapt!)
+  (let [drawn   (atom [])
+        _       (ui/register! :test-mark {:kind :text :doc "says it was drawn" :props {:name {:type :string}}
+                                          :render (fn [_ {:keys [name]} _] (swap! drawn conj name) (str "<p>" name "</p>"))
+                                          :pane (fn [_ {:keys [name]} _] (swap! drawn conj name) {})})
+        library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:test-mark {:name "card"}]}
+                 :person-line {:presents :person :title "Line" :order 60 :props {:object {:type :object}}
+                               :layout [:test-mark {:name "line"}]}}
+        doc     (fn [props] {:ui/title "I" :ui/state {:who "ada" :tab nil}
+                             :ui/layout [:inspector (merge {:slot :who} props)]})
+        snap    {:db db :schema {}}
+        draw    (fn [props state] (reset! drawn []) (:html (ui/render snap (doc props) {:library library :state state})))
+        pane    (fn [props state] (reset! drawn []) (get-in (ui/panes snap (doc props) {:library library :state state}) ["root" "inspecting"]))]
+    (try
+      (is (empty? (ui/check (doc {:tab :tab}) library)))
+      (testing "with no slot for the tab, every view is drawn and the browser shows one: as it was"
+        (let [html (draw {} {})]
+          (is (= ["card" "line"] @drawn))
+          (is (str/includes? html "data-tab=\"person-line\" hidden>"))
+          (is (str/includes? html "data-command=\"[&quot;show-tab&quot;,&quot;person-card&quot;]\""))))
+      (testing "with one, only the view shown is drawn; a tab is a command that puts its view in the slot"
+        (let [html (draw {:tab :tab} {})]
+          (is (= ["card"] @drawn))
+          (is (str/includes? html "<button role=\"tab\" class=\"active\" aria-selected=\"true\" data-command=\"[&quot;set-slot&quot;,&quot;tab&quot;,&quot;=person-card&quot;]\""))
+          (is (str/includes? html "data-command=\"[&quot;set-slot&quot;,&quot;tab&quot;,&quot;=person-line&quot;]\" title=\"\">Line</button>"))
+          (is (= 1 (count (re-seq #"class=\"ui-tab-panel\"" html))))
+          (is (not (str/includes? html "hidden"))))
+        (draw {:tab :tab} {:tab "=person-line"})
+        (is (= ["line"] @drawn))
+        (draw {:tab :tab} {:tab "=no-such"})
+        (is (= ["card"] @drawn) "a view it has not: the first"))
+      (testing "a port is given the pane of the one shown, and a gadget for each tab"
+        (let [p (pane {:tab :tab} {:tab "=person-line"})]
+          (is (= ["line"] @drawn))
+          (is (= 1 (get p "shown")))
+          (is (= [false true] (map #(contains? % "pane") (get p "views"))))
+          (is (= ["set-slot" "tab" "=person-card"] (get-in p ["tabs" 0 "activate"]))))
+        (let [p (pane {} {})]
+          (is (= [true true] (map #(contains? % "pane") (get p "views"))))
+          (is (nil? (get p "tabs")))))
+      (finally (swap! ui/registry dissoc :test-mark)))))
+
+(deftest a-querys-inputs-go-with-it-to-the-explorer
+  (adapt!)
+  (let [doc  {:ui/title "Q" :ui/state {:q nil :in nil} :ui/layout [:query {:slot :q :inputs :in}]}
+        q    "=[:find ?n :in $ ?p :where [?p :person/name ?n]]"
+        ada  (d/entid db [:person/id "ada"])
+        draw (fn [state] (:html (ui/render {:db db :schema {}} doc {:state state})))
+        pane (fn [state] (get (ui/panes {:db db :schema {}} doc {:state state}) "root"))]
+    (is (empty? (ui/check doc nil)))
+    (is (= [] (ui/query-inputs nil) (ui/query-inputs "=") (ui/query-inputs "=not a vector")))
+    (is (= [42 "egg"] (ui/query-inputs "=[42 \"egg\"]")))
+    (testing "the query is run with what the slot holds"
+      (is (str/includes? (draw {:q q :in (str "=[" ada "]")}) ">Ada<"))
+      (is (str/includes? (draw {:q q :in (str "=[" ada "]")}) (str "<span class=\"ui-chip-value mono\">[" ada "]</span>")))
+      (is (= [["Ada"]] (get-in (pane {:q q :in (str "=[" ada "]")}) ["answer" "rows"])))
+      (is (= (str "[" ada "]") (get (pane {:q q :in (str "=[" ada "]")}) "inputs"))))
+    (testing "with none it is as it was"
+      (is (not (str/includes? (draw {:q "=[:find ?n :where [_ :person/name ?n]]"}) "ui-query-in")))
+      (is (nil? (get (pane {:q "=[:find ?n :where [_ :person/name ?n]]"}) "inputs"))))
+    (testing "the framework's own application carries them in the address"
+      (is (= "/ui/query?q=%3D%5B%3Afind+%3Fe%5D&in=%3D%5B42+%22egg%22%5D"
+             ((:explorer-href co.fwoar.moldable.objects/adapter) "[:find ?e]" ["42" "egg"] "table")))
+      (is (= "/ui/query?q=%3D%5B%3Afind+%3Fe%5D"
+             ((:explorer-href co.fwoar.moldable.objects/adapter) "[:find ?e]" [] "table"))))))
 
 (deftest controls-regions-and-inspectors-are-panes-too
   (adapt!)
