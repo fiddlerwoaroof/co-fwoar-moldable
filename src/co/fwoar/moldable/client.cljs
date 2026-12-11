@@ -341,7 +341,7 @@
 
 ;; -------------------------------------------------------------------- commands
 
-(declare explain! sort-view! show settle-sheet! run-command! ask-in-sheet!)
+(declare explain! sort-view! show settle-sheet! run-command! ask-in-sheet! strict-fields-settled!)
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -463,7 +463,9 @@
             (.then (fn [_] (pointer-doc! "") true))
             (.catch (fn [e] (pointer-doc! (str "not done: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'
-      "sheet-accept" (do (settle-sheet! true) (done false))
+      ;; (a field that accepts only what it offers is settled first: what was
+      ;; typed becomes the value it names, or the sheet stays and says which is not one)
+      "sheet-accept" (do (when (strict-fields-settled! (:el (:sheet @rt))) (settle-sheet! true)) (done false))
       "sheet-cancel" (do (settle-sheet! false) (done false))
       "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
       "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
@@ -487,6 +489,30 @@
       (if-let [f (get @effects effect)]
         (-> (js/Promise.resolve (f [a b c] at)) (.then boolean))
         (done false)))))
+
+(defn- strict-fields-settled!
+  "Every field of a sheet that accepts only what it offers (data-strict: its
+  datalist's options) holds one of them — what was typed is replaced by the value
+  it names — or is empty -> true. One that holds something else is marked
+  (aria-invalid), given the focus, and the answer is false."
+  [sheet]
+  (let [bad (when sheet
+              (vec (for [el ($$ sheet "input[data-strict]")
+                         :let [options (for [o ($$ sheet (str "datalist#" (.getAttribute el "list") " > option"))]
+                                         {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
+                               typed   (.-value el)
+                               found   (interact/resolve-option options typed)
+                               _       (when found (set! (.-value el) found))
+                               wrong?  (and (not (str/blank? typed)) (nil? found))
+                               _       (if wrong?
+                                         (.setAttribute el "aria-invalid" "true")
+                                         (.removeAttribute el "aria-invalid"))]
+                         :when wrong?]
+                     el)))]
+    (when-let [el (first bad)]
+      (.focus el)
+      (pointer-doc! (str "“" (.-value el) "” is not one of the choices")))
+    (empty? bad)))
 
 (defn- accept!
   "Wait for the reader to point at something that can be a `type` -> a promise
@@ -570,7 +596,11 @@
                                 :let [v (sheet/live-value el (get sources arg arg))]
                                 :when (some? v)]
                             [arg v])))]
-    (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))))
+    (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
+                             ;; its signature: a command no view accepts is asked for in the
+                             ;; sheet that makes (a field for each argument, completing among
+                             ;; the objects of its type)
+                             "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)))
         (.then (fn [view]
                  (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
                      (.then (fn [el] (values el (get view "args")))))))
@@ -1219,13 +1249,28 @@
                      (cond menu?     (close-menu!)
                            accepting ((:reject accepting) (js/Error. "aborted"))))
 
-                   ;; keystroke accelerators: a command's :key, when not typing somewhere
-                   (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (:accepting @rt)
-                            (dom/closest (.-target ev) "input, textarea, select, [contenteditable]")))
-                   (when-let [[name _] (first (filter (fn [[_ c]] (= (.-key ev) (get c "key")))
-                                                      (get-in @rt [:table "commands"])))]
-                     (.preventDefault ev)
-                     (run-command! [name]))))))
+                   ;; keystroke accelerators: a command's :key (while nothing is typed
+                   ;; into) or its :keys chord, found as every port finds them
+                   (not (:accepting @rt))
+                   (let [apple?  (boolean (re-find #"Mac|iPhone|iPad" (str (.-platform js/navigator))))
+                         ;; "cmd" is the platform's command modifier: ⌘, or Ctrl elsewhere
+                         mods    (cond-> []
+                                   (if apple? (.-metaKey ev) (.-ctrlKey ev)) (conj "cmd")
+                                   (and apple? (.-ctrlKey ev))               (conj "ctrl")
+                                   (.-altKey ev)                             (conj "opt")
+                                   (.-shiftKey ev)                           (conj "shift"))
+                         typing? (boolean (dom/closest (.-target ev) "input, textarea, select, [contenteditable]"))
+                         table   (:table @rt)
+                         lower   (str/lower-case (str (.-key ev)))
+                         name    (if (some #{"cmd" "opt" "ctrl"} mods)
+                                   (interact/keyed-command table lower mods typing?)
+                                   ;; a bare character as it is typed ("R" is its own
+                                   ;; key); else, with Shift, the chord shift+r
+                                   (or (interact/keyed-command table (.-key ev) [] typing?)
+                                       (when (seq mods) (interact/keyed-command table lower mods typing?))))]
+                     (when name
+                       (.preventDefault ev)
+                       (run-command! [name])))))))
     true))
 
 ;; --------------------------------------------------------------------- showing

@@ -10,7 +10,8 @@
   ever address a file in those two directories. The application says where the
   directory is (`configure!`), and hands a drawing what its capabilities read
   by binding `*given*`."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as mg]
@@ -257,25 +258,45 @@
         (update "problems" into (for [{:keys [path message]} problems]
                                   {"path" (mapv pr-str path) "message" message}))))))
 
+(defn arg-specs
+  "A command's arguments as a port sends them with a request for its sheet — JSON
+  text, [[name type] ...] — or nil where it sent none or something else."
+  [text]
+  (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
+    (when (and (sequential? v) (seq v)
+               (every? #(and (sequential? %) (= 2 (count %)) (every? string? %)) v))
+      (mapv vec v))))
+
 (defn accept
   "The view that gathers `command`'s arguments, drawn for a sheet -> {\"title\"
   \"html\" \"args\" {argument live-source-name}}, or nil when no view accepts the
-  command. `supplied` is the arguments it already has ({\"argument\" value})."
-  [snapshot command supplied]
+  command. `supplied` is the arguments it already has ({\"argument\" value}).
+  `asked` may give the command's arguments (:specs [[name type] ...]) and what it
+  is called (:doc): then a command no view accepts is asked for in the sheet its
+  signature makes (`co.fwoar.moldable.ui/signature-view`), and the answer is not nil."
+  ([snapshot command supplied] (accept snapshot command supplied nil))
+  ([snapshot command supplied {:keys [specs] cmd-doc :doc}]
   (let [{:keys [components]} (library)]
-    (when-let [[tag d] (ui/accepting components command)]
-      (let [{:keys [title doc args]} (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
-            {:keys [html]} (ui/render snapshot doc (merge *given* {
+    (when-let [{:keys [title doc args]}
+               (if-let [[tag d] (ui/accepting components command)]
+                 (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
+                 ;; no view accepts it: the sheet its signature makes
+                 (when (seq specs)
+                   (ui/signature-view (:db snapshot) nil specs
+                                      (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
+                                      (or cmd-doc (str command)))))]
+      (let [{:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
-        {"title" title "html" html "args" args}))))
+        {"title" title "html" html "args" args})))))
 
 (defn accept-panes
   "The view that gathers `command`'s arguments, as a pane tree for a native port's
   sheet -> the tree with \"title\" and \"args\" {argument live-source-name}, or nil
   when no view accepts the command (`co.fwoar.moldable.ui/accept-panes`)."
-  [snapshot command supplied]
+  ([snapshot command supplied] (accept-panes snapshot command supplied nil))
+  ([snapshot command supplied asked]
   (let [{:keys [components]} (library)]
-    (ui/accept-panes snapshot components command supplied *given*)))
+    (ui/accept-panes snapshot components command supplied (merge *given* (select-keys asked [:specs :doc]))))))
 
 (defn editor
   "The view that edits a kind of value, drawn with the value as it stands (as
