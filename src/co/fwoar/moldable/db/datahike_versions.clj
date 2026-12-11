@@ -22,6 +22,7 @@
   (:require [clojure.core.async :as async]
             [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike :as a]
+            [co.fwoar.moldable.db.schema :as schema]
             [datahike.api :as dh]
             [datahike.experimental.versioning :as dv]
             [datahike.gc :as gc]
@@ -60,7 +61,7 @@
         (do (when (and create? (not (dh/database-exists? cfg))) (dh/create-database cfg))
             (when (dh/database-exists? cfg)
               (let [store {:path path :id id :schema schema :key k
-                           :raw (atom (dh/connect cfg)) :conns (atom {}) :opened (atom 1)
+                           :raw (atom (dh/connect cfg)) :conns (atom {}) :opened (atom 1) :made (Object.)
                            ;; held shared by whatever uses a connection, alone by what lets
                            ;; go of them (`refresh!`, `close`)
                            :lock (ReentrantReadWriteLock.)}]
@@ -89,17 +90,27 @@
   [store]
   (using store (disj (set (k/get (kv store) :branches nil {:sync? true})) root)))
 
+(defn- schema-of
+  "The schema a stored database is read under: its own (a branch may have been migrated to
+  another than the next one's: co.fwoar.moldable.db.schema), or the handle's while it has
+  none yet."
+  [store stored]
+  (let [own (a/stored stored)]
+    (if (seq own) own (:schema store))))
+
 (defn- conn-of
   "The adapter's connection to a branch, made when first asked for and again after the store
   was read again; nil where the store has no such branch. (Asked for while `using`.)"
   ^Conn [store branch]
   (or (get @(:conns store) branch)
       (when (contains? (branches store) branch)
-        (locking (:conns store)
-          (or (get @(:conns store) branch)
-              (let [conn (Conn. (dh/connect (config (:path store) (:id store) branch)) (:schema store))]
-                (swap! (:conns store) assoc branch conn)
-                conn))))))
+        (let [made (:made store)]
+          (locking made
+            (or (get @(:conns store) branch)
+                (let [raw  (dh/connect (config (:path store) (:id store) branch))
+                      conn (Conn. raw (atom (schema-of store @raw)))]
+                  (swap! (:conns store) assoc branch conn)
+                  conn)))))))
 
 (defn- gone! [branch]
   (throw (ex-info (str "the store no longer has the branch " (subs (str branch) 1)) {:branch branch})))
@@ -111,7 +122,10 @@
   clojure.lang.IDeref
   (deref [_] (using store @(or (conn-of store branch) (gone! branch))))
   db/Connection
-  (-transact! [_ tx-data] (using store (db/transact! (or (conn-of store branch) (gone! branch)) tx-data))))
+  (-transact! [_ tx-data] (using store (db/transact! (or (conn-of store branch) (gone! branch)) tx-data)))
+  schema/SchemaChange
+  (-transact-schema! [_ new tx-data]
+    (using store (schema/transact! (or (conn-of store branch) (gone! branch)) new tx-data))))
 
 (defn connect
   "A connection (co.fwoar.moldable.db's) to a branch of the store, or nil where it has no such
@@ -181,7 +195,7 @@
   "The store as of the commit `id`: a value, or nil when the commit is not (or no longer) kept."
   [store id]
   (when-let [db (using store (dv/commit-as-db (kv store) id))]
-    (a/value-of db (:schema store))))
+    (a/value-of db (schema-of store db))))
 
 (defn as-of
   "`value` as it was after transaction `tx`, from the history it holds. Read only: `db-with`

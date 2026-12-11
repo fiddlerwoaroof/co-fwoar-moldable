@@ -444,13 +444,20 @@
     (let [k (get cmd "key")]
       (when (and (string? k) (seq k)) k))))
 
+(defn of-view?
+  "Is a command of the table a view's own (\"view\": the composite that says it)?
+  It is run only inside its view, so it takes no place in the frame: no name in
+  the palette (`listed?`), no item in a toolbar (co.fwoar.moldable.toolbar/rows)."
+  [cmd]
+  (boolean (and (map? cmd) (get cmd "view"))))
+
 (defn listed?
   "Is a command of the table offered by name? Not one that says it is not
   (\"unlisted\": a gadget's own, which acts on the element that names it), nor a
-  view's own (\"view\": it is run only inside its view, and there is no view a
+  view's own (`of-view?`: it is run only inside its view, and there is no view a
   name is typed in)."
   [cmd]
-  (and (map? cmd) (not (get cmd "unlisted")) (not (get cmd "view"))))
+  (and (map? cmd) (not (get cmd "unlisted")) (not (of-view? cmd))))
 
 (defn palette
   "The commands of `table` offered by name, narrowed to what was typed (`text`:
@@ -601,11 +608,16 @@
        :clj  (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
     (catch #?(:clj Exception :cljs :default) _ s)))
 
-(defn- encode-query-component [s]
-  #?(:cljs (js/encodeURIComponent (str s))
-     :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
-               (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
-               (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))))
+(defn- encode-query-component
+  "A query's name or value as encodeURIComponent writes it, but with `:` left
+  as it is (a query may hold one as it stands), so a namespaced ref reads
+  `ticket:4c33258d` in the address bar."
+  [s]
+  (str/replace #?(:cljs (js/encodeURIComponent (str s))
+                  :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+                            (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
+                            (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~")))
+               "%3A" ":"))
 
 (defn parse-query
   "Decode a URL query string (`a=1&b=two+words`, without leading `?`) into

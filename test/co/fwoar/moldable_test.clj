@@ -13,6 +13,7 @@
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
+            [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
             [co.fwoar.moldable.db :as d]))
@@ -99,7 +100,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :markdown :markdown-doc :page :import :schema :facts :query :query-data} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :query :query-data} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -847,6 +848,63 @@
       (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
       (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
 
+(deftest a-toolbar-of-the-commands-in-force
+  (adapt!)
+  (let [doc   (ui/parse (str "{:ui/state {:picked nil}"
+                             " :ui/sources {:in-force {:from :commands :relation :toolbar}}"
+                             " :ui/commands {:tidy {:doc \"Tidy the picked away\" :args [] :keys \"cmd+shift+t\" :do [[:clear :picked]]"
+                             "                      :toolbar \"desk\" :label \"Put Away\" :short-label \"Tidy\" :symbol \"tray\" :order 20}"
+                             "               :sweep {:doc \"Sweep up\" :args [] :do [[:clear :picked]] :ops [\"edit\"]"
+                             "                       :toolbar \"desk\" :label \"Sweep\" :symbol \"wind\" :order 10}"
+                             "               :ask-it {:doc \"Ask\" :args [] :do [[:clear :picked]] :toolbar \"ask\" :symbol \"bubble\""
+                             "                        :when [:find ?p . :where [?p :person/id]]}"
+                             "               :quiet {:doc \"Names no group\" :args [] :do [[:clear :picked]]}}"
+                             " :ui/layout [:stack [:commands {:as :commands}] [:toolbar {:source :in-force :without [\"ask\"] :id \"bar\"}]]}"))
+        lib   {:person-wave {:presents :person :props {:object {:type :object}}
+                             :commands {:wave {:doc "Wave at them" :args [[:who :entity]] :do [[:describe :who]]}}
+                             :layout [:stack]}}
+        table (ui/table doc db lib)
+        rows  (toolbar/rows table)
+        names (fn [rows] (mapv first rows))]
+    (is (empty? (ui/check doc lib)))
+    (testing "what a bar holds is found in the table: the commands that name a group, by group then order, the frame's own last"
+      (is (= ["ask-it" "sweep" "tidy" "command-palette"] (names rows)))
+      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false]
+             (first (filter #(= "tidy" (first %)) rows)))
+          "its short label, what it does and its chord both ways, its symbol")
+      (is (true? (last (first (filter #(= "sweep" (first %)) rows)))) "operations it needs: gated")
+      (is (true? (last (first (filter #(= "ask-it" (first %)) rows)))) "a :when: gated")
+      (is (= ["Commands" "Run a command by name (⇧⌘P, or Ctrl+Shift+P)"]
+             (subvec (last rows) 2 4))))
+    (testing "a view's own command takes no place in it — the test the palette leaves it out by"
+      (let [t (assoc-in table ["commands" "person-wave.wave" "toolbar"] "desk")]
+        (is (interact/of-view? (get-in t ["commands" "person-wave.wave"])))
+        (is (= (names rows) (names (toolbar/rows t))))))
+    (testing "a bar leaves out the groups its frame has another control for"
+      (is (= ["sweep" "tidy" "command-palette"] (names (toolbar/kept rows ["ask"]))))
+      (is (= rows (toolbar/kept rows nil))))
+    (testing "drawn: each a gadget keyed by its command, there only where the command is enabled; a gated one comes hidden"
+      (let [html (:html (ui/render {:db db :schema {}} doc {:library lib}))
+            bar  (subs html (str/index-of html "<div id=\"bar\""))]
+        (is (str/includes? html "data-behaviour=\"commands\" data-live=\"commands/toolbar\""))
+        (is (str/starts-with? bar (str "<div id=\"bar\" class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"Commands\""
+                                       " data-follows=\"commands/toolbar\" data-rows=\"toolbar\" data-without=\"ask\">")))
+        (is (str/includes? bar (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"sweep\" data-group=\"desk\""
+                                    " data-symbol=\"wind\" hidden data-when-command=\"sweep\" title=\"Sweep up\""
+                                    " data-command=\"[&quot;sweep&quot;]\">Sweep</button>")))
+        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\"")))
+        (is (not (str/includes? bar "ask-it")))
+        (is (< (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")
+               (str/index-of bar "data-key=\"command-palette\"")))
+        (is (= (toolbar/items-html (toolbar/kept rows ["ask"]))
+               (subs bar (inc (str/index-of bar ">")) (str/index-of bar "</div>")))
+            "what the server draws is what the browser draws again from the rows")))
+    (testing "a port draws no bar: its toolbar is its platform's, made of the table"
+      (let [panes (ui/panes {:db db :schema {}} doc {:library lib})
+            found (filter #(= "toolbar" (get % "tag")) (tree-seq coll? #(if (map? %) (vals %) %) panes))]
+        (is (= 1 (count found)))
+        (is (not (contains? (first found) "items")))))))
+
 (deftest every-command-by-name
   (adapt!)
   (let [doc   (ui/parse (str "{:ui/state {:picked nil}"
@@ -1551,6 +1609,9 @@
     (is (= ["ann" "example-concept" {"value" "note text"}]
            (interact/accepted-command specs "ann" ["example-concept"] {"page" "  " "note" "note text"})))
     (is (= "a=1&b=two%20words" (interact/state-query {"b" "two words" "c" nil "a" "1"})))
+    (is (= "ticket=ticket:4c33258d" (interact/state-query {"ticket" "ticket:4c33258d"}))
+        "a namespace's colon stays as it is")
+    (is (= {"ticket" "ticket:4c33258d"} (interact/parse-query "ticket=ticket:4c33258d")))
     (is (= {"a" "1" "b" "two words"} (interact/parse-query "a=1&b=two+words")))))
 
 (deftest html-draw-avoids-pane-only-work-and-keeps-facts-of-and-field-markup
@@ -2023,3 +2084,57 @@
           (is (= "rename" (interact/keyed-command (env ["edit"] {}) "r" [] false)))
           (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
           (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))
+
+(deftest a-menu-changes-what-an-object-holds
+  (adapt!)
+  (let [doc  {:ui/state   {:task "task:a"}
+              :ui/sources {:statuses {:query '[:find ?v :where [_ :person/name ?v]]}
+                           :status   {:query '[:find ?v :where [?e :person/id "ada"] [?e :person/name ?v]]}
+                           :none     {:query '[:find ?v :where [?e :person/id "zz"] [?e :person/name ?v]]}}
+              :ui/layout  [:stack
+                           [:menu {:source :statuses :current :status
+                                   :command [:change [:state :task] ":task/status"]}]]}
+        html (fn [doc] (:html (ui/render {:db db :schema {}} doc {:state (:ui/state doc)})))]
+    (testing "choosing runs the command, given what is held now and then the choice"
+      (is (str/includes? (html doc) "data-value-command=\"[&quot;change&quot;,&quot;task:a&quot;,"))
+      (is (str/includes? (html doc) "&quot;Ada&quot;]\"")))
+    (testing "it begins on what is held now, with no empty choice"
+      (is (str/includes? (html doc) "<option value=\"Ada\" selected>"))
+      (is (not (str/includes? (html doc) ">—</option>"))))
+    (testing "holding nothing, it begins on an empty choice and the change is from nothing"
+      (let [h (html (assoc-in doc [:ui/layout 1 1 :current] :none))]
+        (is (str/includes? h ">—</option>"))
+        (is (str/includes? h "null]\""))))
+    (testing "a menu with no command still only holds its choice"
+      (is (not (str/includes? (html (update-in doc [:ui/layout 1 1] dissoc :command :current)) "data-value-command"))))))
+
+(deftest a-tree-shows-each-object-by-its-view
+  (adapt!)
+  (let [library {:person-brief {:presents :person :title "Brief" :props {:object {:type :object}}
+                                :sources {:name {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                                :layout [:stat {:source :name}]}}
+        doc     {:ui/title "Who knows whom"
+                 :ui/sources {:known {:query '[:find ?k ?p :where [?p :person/knows ?k]]}}
+                 :ui/layout [:stack
+                             [:tree {:source :known}]
+                             [:tree {:source :known :view "person-brief"}]
+                             [:tree {:source :known :view "no-such-view"}]]}
+        html    (:html (ui/render {:db db :schema {}} doc {:library library}))
+        kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
+        trees   (vec (re-seq #"<ul class=\"g-tree[^\"]*\">.*?</ul></li></ul>" html))]
+    (is (empty? (ui/check doc library)))
+    (testing "with no view named a tree is as it was: each node its link"
+      (is (str/starts-with? (trees 0) "<ul class=\"g-tree\"><li><a class=\"wl g-ent\""))
+      (is (nil? (get-in (nth kids 0) ["nodes" 0 "pane"]))))
+    (testing "with a view named each node is that view of it, parent and child alike"
+      (is (str/starts-with? (trees 1) "<ul class=\"g-tree ui-tree-views\"><li><figure class=\"dl-block ui-view ui-stat\""))
+      (is (= 2 (count (re-seq #"ui-stat-value" (trees 1)))))
+      (is (str/includes? (trees 1) "</figure><ul><li><figure") "the child is nested under its parent")
+      (is (= "person-brief" (get-in (nth kids 1) ["nodes" 0 "view"])))
+      (is (= "Ada" (get-in (nth kids 1) ["nodes" 0 "item" "title"])))
+      (is (str/includes? (pr-str (get-in (nth kids 1) ["nodes" 0 "pane"])) "\"value\" \"Ada\"") "the node carries its view's pane")
+      (is (= "person-brief" (get-in (nth kids 1) ["nodes" 0 "children" 0 "view"]))))
+    (testing "an object with no such view keeps its link"
+      (is (str/starts-with? (trees 2) "<ul class=\"g-tree ui-tree-views\"><li><a class=\"wl g-ent\""))
+      (is (nil? (get-in (nth kids 2) ["nodes" 0 "pane"]))))))
+
