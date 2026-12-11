@@ -33,10 +33,12 @@
   [conn schema tx-data]
   (if (satisfies? SchemaChange conn)
     (-transact-schema! conn schema tx-data)
-    (do (when-not (same? schema (:schema @conn))
-          ;; (the numbering goes on from where it was, not from the last datom still held:
-          ;; a transaction that only retracted is a number all the same)
-          (let [was @conn]
-            (reset! conn (assoc (db/from-datoms (db/datoms was :eavt) schema)
-                                :max-tx (:max-tx was) :max-eid (:max-eid was)))))
-        (db/transact! conn tx-data))))
+    (let [was @conn]
+      (when-not (same? schema (:schema was))
+        ;; (the numbering goes on from where it was, not from the last datom still held:
+        ;; a transaction that only retracted is a number all the same)
+        (reset! conn (assoc (db/from-datoms (db/datoms was :eavt) schema)
+                            :max-tx (:max-tx was) :max-eid (:max-eid was))))
+      ;; (failing, the database is what it was, its schema included)
+      (try (db/transact! conn tx-data)
+           (catch Throwable e (reset! conn was) (throw e))))))
