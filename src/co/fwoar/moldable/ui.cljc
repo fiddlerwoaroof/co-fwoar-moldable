@@ -379,7 +379,8 @@
     :clear-slot   {:doc "Empty a slot" :args [[:slot :slot]] :do [[:unassign :slot]]}
     :show-tab     {:doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
-    :explain-view {:doc "Explain this view's query" :args [] :do [[:explain]]}
+    ;; (a model is asked: only for a session that may)
+    :explain-view {:doc "Explain this view's query" :args [] :do [[:explain]] :ops ["ask"]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
     :import-data  {:doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
                    :do [[:import-data :file :mapping]]}
@@ -546,28 +547,47 @@
               (into {} (for [[t {:keys [isa]}] (when (map? (:ui/types doc)) (:ui/types doc))]
                          [t (if (keyword? isa) [isa] (vec isa))]))))
 
+(def ^:dynamic *operations*
+  "What the session a UI is drawn for may do: the operations of its capability, as
+  the application names them ([\"read\" \"ask\" …]), or nil where it is not said
+  (nothing is then held back on that account). The application binds it around
+  what it draws — access is granted by a capability and by nothing else, so it is
+  read from the request's token — and `table` gives it to the table (\"ops\"),
+  where every port finds it: a command that names operations (`:ops`) is enabled
+  only for a session that holds them all (co.fwoar.moldable.interact/enabled?)."
+  nil)
+
 (defn table
   "The command table a document's UI runs on, as JSON-ready data: {\"root\"
   \"value-root\" \"types\"
-  {type [supertype ...]} \"commands\" {name {doc args do key}} \"translators\" [{id
-  from to gesture command doc priority action tested value view} ...]}. A
+  {type [supertype ...]} \"commands\" {name {doc args do key ops tested}}
+  \"translators\" [{id
+  from to gesture command doc priority action tested value view} ...] [\"ops\"]}. A
   translator's queries stay here: `tested` says it has a `:when` or `:value`,
-  which `applicable` answers for the objects on the page. With a `library` (the
+  which `applicable` answers for the objects on the page. So does a command's
+  `:when`: \"tested\" says it has one, answered by `enabled-commands` for the
+  state. \"ops\" is what the session may do, where the application says
+  (`*operations*`). With a `library` (the
   composites), the table holds what the views that have a table of their own
   bring: their commands as \"<view>.<name>\", their translators with \"view\"."
   ([doc] (table doc nil nil))
   ([doc db] (table doc db nil))
   ([doc db library]
-  (plain {:root  root-type
+  (plain (cond->
+         {:root  root-type
           :value-root value-root
           :types (types-of-table doc db)
-          :commands (commands-of doc library)
+          :commands (into {} (for [[n c] (commands-of doc library)]
+                               [n (if (and (map? c) (contains? c :when))
+                                    (assoc (dissoc c :when) :tested true)
+                                    c)]))
           :translators (vec (map-indexed
                              (fn [i t]
                                (cond-> (assoc (dissoc t :when :value) :id i)
                                  (or (:when t) (:value t)) (assoc :tested true)
                                  (:value t) (assoc :value true)))
-                             (translators-of doc library)))})))
+                             (translators-of doc library)))}
+           (some? *operations*) (assoc :ops (vec (sort (map str *operations*))))))))
 
 (defn- object
   "A state value or a translator's object as a query sees it: the entity, when it
@@ -589,14 +609,51 @@
         (seq (g/extra-types db (g/type-lattice db) eid))
         (assoc "also" (g/extra-types db (g/type-lattice db) eid))))))
 
+(declare state)
+
+(defn enabled-commands
+  "Which of the document's commands that say `:when` apply in a state -> {name
+  true} (by the names `table` gives them; absent where it does not hold). A
+  `:when` is a query, or {:query q :inputs [...]} as a source is written: an input
+  `[:state slot]` is what the slot holds (an object as the entity), and the
+  command applies where the query finds anything. Where a slot it reads is empty,
+  or is no slot of this document, it does not apply — so a command about \"the
+  page shown\" is enabled exactly in the documents that show one. A query that
+  throws counts as not applicable. `given` is the state ({slot value}, keys as
+  keywords or their names), over the document's initial values."
+  ([snapshot doc given] (enabled-commands snapshot doc given nil))
+  ([{:keys [db]} doc given library]
+   (let [held (state doc (into {} (for [[k v] given] [(keyword k) v])))]
+     (into {}
+           (for [[n c] (commands-of doc library)
+                 :when (and (map? c) (contains? c :when))
+                 :let [w      (:when c)
+                       source? (and (map? w) (contains? w :query))
+                       q      (if source? (:query w) w)
+                       ins    (if source? (vec (:inputs w)) [])
+                       vals   (mapv (fn [i] (if (state-ref? i) (object db (get held (second i))) i)) ins)
+                       ok?    (and db
+                                   (not-any? nil? vals)
+                                   (try (let [r (apply g/run-query db (pr-str q) vals)]
+                                          (some? (if (coll? r) (first (flatten (seq r))) r)))
+                                        (catch #?(:clj Exception :cljs :default) _ false)))]
+                 :when ok?]
+             [(plain n) true])))))
+
 (defn applicable
   "Run the document's tested translators against objects (node refs) -> {id {ref
   result}}: for a `:when`, whether its query finds anything with the object bound
   to its input; for a `:value`, the entity its query finds, as a presentation
   (absent when it finds none). A query that throws counts as not applicable.
   `library`: the composites, for the translators of the views that have their own
-  (as `table` is given it: the ids are the same table's)."
+  (as `table` is given it: the ids are the same table's). Given the `state` the
+  UI is in ({slot value}), the answer also says which commands that have a
+  `:when` apply in it, under \"commands\" (`enabled-commands`): the whole of what
+  a port must ask to know what can be done."
   ([snapshot doc refs] (applicable snapshot doc refs nil))
+  ([snapshot doc refs library state]
+   (cond-> (applicable snapshot doc refs library)
+     (map? state) (assoc "commands" (enabled-commands snapshot doc state library))))
   ([{:keys [db]} doc refs library]
   (into {}
         (for [[i t] (map-indexed vector (translators-of doc library))
@@ -690,7 +747,7 @@
     @found))
 
 (def ^:private command-keys
-  #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar})
+  #{:args :confirm :do :doc :id :key :keys :label :menu :ops :order :sheet :short-label :symbol :toolbar :when})
 
 (def normalize-keys
   "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
@@ -721,6 +778,24 @@
          [{:path (conj path :sheet) :message "must be true or false: whether the command asks in or opens a sheet"}])
        (when (and (contains? c :confirm) (not (string? (:confirm c))))
          [{:path (conj path :confirm) :message "must be a string: what to ask before the command is run"}])
+       ;; when it applies: the operations the session must hold, and a query over the state
+       (when (and (contains? c :ops)
+                  (not (and (vector? (:ops c)) (seq (:ops c)) (every? #(and (string? %) (seq %)) (:ops c)))))
+         [{:path (conj path :ops) :message "must be a vector of operations the session must hold, e.g. [\"edit\"]"}])
+       (when (contains? c :when)
+         (let [w (:when c)
+               q (if (and (map? w) (contains? w :query)) (:query w) w)]
+           (cond
+             (and (map? w) (contains? w :query) (some #(not (#{:query :inputs} %)) (keys w)))
+             [{:path (conj path :when) :message "unknown key (known: :inputs :query)"}]
+             (not (or (vector? q) (map? q)))
+             [{:path (conj path :when) :message "must be a Datalog query, or {:query q :inputs [[:state slot] …]}: the command applies where it finds anything"}]
+             (and (map? w) (contains? w :inputs) (not (sequential? (:inputs w))))
+             [{:path (conj path :when :inputs) :message "must be a vector of values for the query's :in"}]
+             :else
+             (for [i (when (map? w) (:inputs w))
+                   :when (and slots (state-ref? i) (not (contains? slots (second i))))]
+               {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")}))))
        (for [k [:id :menu :toolbar :label :short-label :symbol]
              :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
          {:path (conj path k) :message "must be a non-empty string"})
@@ -2590,6 +2665,9 @@
      (cond-> {"title"    title
               "state"    (plain state)
               "table"    (table (if (seq problems) {} doc) (:db snapshot) library)
+              ;; the commands that say :when, answered for this state: what a port
+              ;; begins with (its tested translators it asks about once it has drawn)
+              "tested"   {"commands" (if (seq problems) {} (enabled-commands snapshot doc state library))}
               "problems" (vec (for [{:keys [path message]} problems]
                                 {"path" (mapv pr-str path) "message" message}))
               ;; (named from the whole tree: a region the caller holds is still one)

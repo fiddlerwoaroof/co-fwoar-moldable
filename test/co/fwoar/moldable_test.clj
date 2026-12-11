@@ -1659,3 +1659,70 @@
     (is (str/includes? (html {:task "task:a"})
                        "data-command=\"[&quot;change&quot;,&quot;task:a&quot;,"))
     (is (str/includes? (html {}) "[&quot;change&quot;,null,") "an empty slot gives the command nothing to act on")))
+
+(deftest a-command-says-when-it-is-enabled
+  ;; ticket:47c5e005: the operations the session must hold, and a query over the state
+  (adapt!)
+  (let [doc {:ui/title "People"
+             :ui/state {:who nil}
+             :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+             :ui/commands {:pick   {:doc "Choose" :args [[:who :person]] :do [[:set :who :who]]}
+                           :rename {:doc "Rename" :args [] :do [[:clear :who]] :ops ["edit"] :key "r"}
+                           ;; only where the one chosen knows somebody
+                           :visit  {:doc "Visit whom they know" :args [] :do [[:clear :who]]
+                                    :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                           :inputs [[:state :who]]}}
+                           :always {:doc "Any time" :args [] :do [[:clear :who]]
+                                    :when '[:find ?p . :where [?p :person/name "Ada"]]}}
+             :ui/translators [{:from :person :gesture :select :command [:pick :object]}
+                              {:from :person :gesture :menu :command [:rename]}
+                              {:from :person :gesture :menu :command [:visit]}]
+             :ui/layout [:table {:source :people}]}
+        snap {:db db :schema {}}
+        table (ui/table doc db)
+        ada   {:type "person" :object "ada"}
+        menu  (fn [env] (set (map #(first (get-in % [:t "command"])) (interact/menu-items env ada))))]
+    (testing "the document checks; a malformed :ops or :when is a problem, as is a slot it has not"
+      (is (empty? (ui/check doc nil)))
+      (is (= [[:ui/commands :rename :ops]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :rename :ops] "edit") nil))))
+      (is (= [[:ui/commands :visit :when]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :when] "sometimes") nil))))
+      (is (= [[:ui/commands :visit :when :inputs]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :when :inputs] [[:state :nobody]]) nil)))))
+    (testing "the table says what a command needs, and keeps its query"
+      (is (= ["edit"] (get-in table ["commands" "rename" "ops"])))
+      (is (true? (get-in table ["commands" "visit" "tested"])))
+      (is (not (contains? (get-in table ["commands" "visit"]) "when")) "the query stays on the server")
+      (is (not (contains? table "ops")) "what the session may do is not said unless the application says it")
+      (is (= ["ask" "read"] (get (binding [ui/*operations* ["read" "ask"]] (ui/table doc db)) "ops"))))
+    (testing "a :when is answered for a state: a query over what the slots hold"
+      (is (= {"always" true} (ui/enabled-commands snap doc {})) "an empty slot: it does not apply")
+      (is (= {"always" true "visit" true} (ui/enabled-commands snap doc {:who "ada"})))
+      (is (= {"always" true "visit" true} (ui/enabled-commands snap doc {"who" "ada"})) "a state as a port sends it")
+      (is (= {"always" true} (ui/enabled-commands snap doc {:who "grace"})) "Grace knows nobody")
+      (is (= {"commands" {"always" true "visit" true}} (ui/applicable snap doc [] nil {"who" "ada"}))
+          "answered where the tested translators are")
+      (is (= {} (ui/applicable snap doc ["ada"] nil)) "and not where no state is given")
+      (is (= {"commands" {"always" true "visit" true}} (get (ui/panes snap doc {:state {:who "ada"}}) "tested"))
+          "a drawing comes with the answer for its state"))
+    (testing "every port asks the one predicate"
+      (let [env (fn [ops tested] (cond-> {:table (cond-> table ops (assoc "ops" ops)) :context "command" :tested tested}))]
+        (is (interact/enabled? (env nil {}) "rename") "where the session's operations are not said, nothing is held back")
+        (is (interact/enabled? (env ["read" "edit"] {}) "rename"))
+        (is (not (interact/enabled? (env ["read"] {}) "rename")))
+        (is (interact/enabled? {:table (assoc table "ops" ["read"]) :ops ["edit"] :tested {}} "rename")
+            "what the host says the session may do outranks the table")
+        (is (not (interact/enabled? (env nil {}) "visit")) "a :when not yet answered does not hold")
+        (is (interact/enabled? (env nil {"commands" {"visit" true}}) "visit"))
+        (is (interact/enabled? (env ["read"] {}) "pick") "a command that says nothing is always enabled")
+        (is (interact/enabled? (env ["read"] {}) "no-such-command"))
+        (is (= ["rename" "visit"] (filter #{"rename" "visit" "pick" "always"} (interact/disabled (env ["read"] {"commands" {"always" true}})))))
+        (testing "a translator to a command that is not enabled does not apply"
+          (is (= #{"pick" "rename" "visit" "open" "describe" "open-window" "inspect" "explore"}
+                 (menu (env ["edit"] {"commands" {"visit" true}}))))
+          (is (= #{"pick" "open" "describe" "open-window" "inspect" "explore"} (menu (env ["read"] {})))))
+        (testing "and it has no key"
+          (is (= "rename" (interact/keyed-command (env ["edit"] {}) "r" [] false)))
+          (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
+          (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))

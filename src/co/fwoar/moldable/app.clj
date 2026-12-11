@@ -615,7 +615,10 @@
       (let [q    (query-map query-string)
             snap (delay (snapshot root))]
        ;; an object's text (what :markdown draws of it) is its :object/text
-       (binding [store/*given* {;; an object's text is what it holds for the attribute the schema
+       (binding [;; what this session may do, for the command tables drawn for it: a
+                 ;; command that names operations is enabled only where they are held
+                 ui/*operations* (get (session-info access request) "ops")
+                 store/*given* {;; an object's text is what it holds for the attribute the schema
                                 ;; gives that role (:object/text, unless the project says otherwise)
                                 :text   (fn [ref]
                                           (let [db (:db @snap)]
@@ -802,7 +805,8 @@
                 (respond-json 404 {"error" (str "no UI called " name)})))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
-                                           (filter string? (get @req "objects")) nil)]
+                                           (filter string? (get @req "objects")) nil
+                                           (let [st (get @req "state")] (when (map? st) st)))]
               (respond-json 200 out)
               (respond-json 404 {"error" "no such UI"}))
             (respond-json 404 {"error" "unknown endpoint"}))

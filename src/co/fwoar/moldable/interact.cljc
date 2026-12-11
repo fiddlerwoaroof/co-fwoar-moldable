@@ -82,6 +82,40 @@
 
 (defn- labels-of [env] (or (:labels env) gesture-labels))
 
+;; Enablement. A command says when it applies, in two ways, and every port asks
+;; here: the operations the session must hold ("ops": the capability's, which the
+;; application gives the table as its own "ops", or a host as the env's :ops), and
+;; a query over the state (its :when, which stays on the server: "tested" says it
+;; has one, and the answer is in the tested answers under "commands", by name).
+
+(defn enabled?
+  "May the command called `name` be run now? `env` is {:table :tested [:ops]}.
+  A command that names operations (\"ops\") needs every one of them among the
+  session's — the env's :ops where the host says them, else the table's \"ops\";
+  where neither says what the session may do, nothing is held back on that
+  account. A command with a :when (\"tested\") is enabled only where the answers
+  say so (`tested`'s \"commands\": {name true}), so until it is answered it is
+  not. A name the table does not have is no command of it: enabled, and running
+  it says it is unknown."
+  [{:keys [table tested ops]} name]
+  (let [cmd  (get-in table ["commands" name])
+        held (or ops (get table "ops"))]
+    (boolean
+     (or (not (map? cmd))
+         (and (or (nil? held) (every? (set held) (get cmd "ops")))
+              (or (not (get cmd "tested")) (true? (get-in tested ["commands" name]))))))))
+
+(defn disabled
+  "The commands of the table that may not be run now, by name, sorted: what a
+  port draws disabled or not at all (a gadget, a menu's entry, a toolbar's item)."
+  [{:keys [table] :as env}]
+  (vec (sort (remove #(enabled? env %) (keys (get table "commands"))))))
+
+(defn tests-commands?
+  "Does a command of the table have a :when for the server to answer?"
+  [table]
+  (boolean (some #(get % "tested") (vals (get table "commands")))))
+
 (defn applicable
   "The translators that apply to presentation `p` for a gesture (nil: any) ->
   [{:t translator :result presentation-or-nil} ...], best first: higher
@@ -99,9 +133,12 @@
   itself, and a value translator whose `to` is that type (or a subtype)
   supplies what its query found. A tested translator (a :when or :value query,
   answered by the server per object in :tested) applies only where its answer
-  is there; `:result` is the presentation a value translator yields."
-  [{:keys [table context tested]} {:keys [type value? also views] :as p} gesture]
+  is there; `:result` is the presentation a value translator yields. A translator
+  to a command that is not enabled (`enabled?`) does not apply: nothing lights
+  up for it, and it is in no menu."
+  [{:keys [table context tested] :as env} {:keys [type value? also views] :as p} gesture]
   (let [anc      (ancestors-of table type value? also)
+        runs?    (memoize (fn [name] (or (nil? name) (enabled? env name))))
         depth-of (fn [t] (first (keep-indexed (fn [i a] (when (= a t) i)) anc)))
         ;; how far out the translator's view is from the presentation (0: the
         ;; innermost); one of no view comes after every view's; nil: a view the
@@ -125,6 +162,8 @@
                              found   (when (get t "tested") (get-in tested [(str (get t "id")) (object-key p)]))]
                        :when (and depth scope answers
                                   (or (nil? gesture) (= gesture (get t "gesture")))
+                                  ;; one whose command may not be run now does not apply
+                                  (runs? (first (get t "command")))
                                   (or (not (get t "tested")) found))]
                    {:t t
                     :depth depth
@@ -344,9 +383,12 @@
   chord that holds more than Shift runs its command (`:keys`) wherever the focus
   is; a bare character (`:key`) or one with only Shift (`:keys` \"shift+h\") runs
   its command only while nothing is being typed into. Of two commands on one
-  binding, the first by name."
-  [table key mods typing?]
-  (let [commands (sort-by first (get table "commands"))
+  binding, the first by name. Given the interaction's `env` ({:table :tested
+  :ops}) in place of the table, a command that is not enabled has no key."
+  [table-or-env key mods typing?]
+  (let [env      (if (contains? table-or-env :table) table-or-env {:table table-or-env})
+        commands (->> (sort-by first (get-in env [:table "commands"]))
+                      (filter (fn [[n _]] (enabled? env n))))
         mods     (set mods)
         chord    (key-chord key (sort mods))
         named    (fn [pred] (some (fn [[n c]] (when (and (map? c) (pred c)) n)) commands))]
