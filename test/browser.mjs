@@ -250,6 +250,87 @@ try {
       return [scoped, first, second, inMenu.some((t) => t.startsWith("Hail them")), outMenu.some((t) => t.startsWith("Hail them")),
               outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
     [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
+
+  // ------------------------------- an object wanted: pointed at, or named in a sheet
+  const naming = `{:ui/title "Naming"
+ :ui/state {:picked nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}}
+ :ui/layout [:stack [:table {:source :people}] [:button {:command [:pick] :label "Pick…"}]
+             [:value {:slot :picked :label "picked"}]]}`;
+  const aPerson = `{:ui/title "A person"
+ :ui/view {:accepts {:type :person} :value :picked
+           :props {:label {:type :string} :value {:type :string}}}
+ :ui/state {:label nil :value nil}
+ :ui/sources {:people {:query [:find ?p :where [?p :person/born _]]}
+              :picked {:from :chosen :relation :value}}
+ :ui/layout [:menu {:as :chosen :source :people :label [:state :label]}]}`;
+  const NAMING = `const slot = (k) => new URLSearchParams(location.search).get(k);
+      const pick = () => [...document.querySelectorAll(".ui-root .ui-button")].find((b) => b.textContent === "Pick…");
+      const bar = () => document.querySelector(".ui-root .ui-accept-bar");
+      const sheet = () => document.querySelector("dialog.ui-accepting-values[open]");
+      const slash = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));`;
+  check("a document whose command lacks an object is saved",
+    await page(`return (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "naming", source: ${JSON.stringify(naming)} }) })).json()).problems`),
+    0);
+  await goto("/ui/naming");
+  check("while an object is pointed at a line says so, with a way to name it and to give up; / opens a sheet of the one field, completing among the type's objects; cancelled, it is still pointed at; what is named answers it",
+    await page(`${NAMING}
+      await until(() => pick());
+      click(pick());
+      await until(() => bar());
+      const shown = [bar().querySelector(".ui-accept-prompt").textContent, [...bar().querySelectorAll("button")].map((b) => b.textContent)];
+      slash();
+      await until(() => sheet());
+      const field = sheet().querySelector('input[data-live="arg-0/value"]');
+      const asked = [sheet().querySelector(".ui-sheet-title").textContent, field.hasAttribute("data-strict"), sheet().querySelectorAll("datalist option").length > 1];
+      click(sheet().querySelector(".ui-sheet-cancel"));
+      await until(() => !sheet());
+      await wait(100);
+      const still = [!sheet(), !!bar(), slot("picked")];
+      click(bar().querySelector(".ui-accept-name"));
+      await until(() => sheet());
+      const again = sheet().querySelector('input[data-live="arg-0/value"]');
+      again.value = "nobody";
+      again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await wait(200);
+      const refused = [!!sheet(), again.getAttribute("aria-invalid")];
+      again.value = "person:2";
+      again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => slot("picked") === "person:2" && !bar());
+      return [shown, asked, still, refused, [slot("picked"), !!bar(), !!document.querySelector("dialog.ui-accepting-values")]]`),
+    [["Pick them: who — a person", ["name it…", "cancel"]], ["Pick them: who", true, true], [true, true, null], [true, "true"], ["person:2", false, false]]);
+  check("its cancel gives the command up, as Escape does; Escape in the sheet closes only the sheet",
+    await page(`${NAMING}
+      click(pick());
+      await until(() => bar());
+      slash();
+      await until(() => sheet());
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await wait(50);
+      const kept = !!bar() && !!sheet();
+      sheet().dispatchEvent(new Event("cancel", { cancelable: true }));
+      await until(() => !sheet());
+      const still = !sheet() && !!bar();
+      click(bar().querySelector(".ui-accept-cancel"));
+      await until(() => !bar());
+      await wait(100);
+      return [kept, still, !!bar(), slot("picked"), document.querySelectorAll(".ui-acceptable").length]`),
+    [true, true, false, "person:2", 0]);
+  check("a view that accepts a type is saved, and is then the field of an argument of that type",
+    await page(`${NAMING}
+      const problems = (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "view:a-person", source: ${JSON.stringify(aPerson)} }) })).json()).problems;
+      click(pick());
+      await until(() => bar());
+      click(bar().querySelector(".ui-accept-name"));
+      await until(() => sheet());
+      const menu = sheet().querySelector('select[data-live="arg-0.chosen/value"]');
+      const made = [!!menu, !!sheet().querySelector("input[data-strict]"), menu && [...menu.options].some((o) => o.value === "person:1")];
+      menu.value = "person:1";
+      click(sheet().querySelector(".ui-sheet-ok"));
+      await until(() => slot("picked") === "person:1" && !bar());
+      return [problems, made, slot("picked")]`),
+    [0, [true, false, true], "person:1"]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

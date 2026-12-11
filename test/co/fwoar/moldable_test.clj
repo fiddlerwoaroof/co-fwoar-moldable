@@ -620,6 +620,78 @@
         (is (nil? (interact/resolve-option options "nobody")))
         (is (nil? (interact/resolve-option options "")))))))
 
+(def ^:private a-person
+  "A view that accepts a person: a menu of the people, read under the instance's name."
+  {:accepts {:type :person}
+   :props   {:label {:type :string} :value {:type :string} :type {:type :value}}
+   :sources {:people {:query '[:find ?e :where [?e :person/name]]}
+             :held   {:query '[:find ?r :in $ ?r] :inputs [[:prop :value]]}
+             :picked {:from :chosen :relation :value}}
+   :value   :picked
+   :layout  [:menu {:as :chosen :source :people :label [:prop :label] :initial :held}]})
+
+(deftest an-argument-is-asked-for-by-the-view-that-accepts-its-type
+  (adapt!)
+  (let [typed (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}
+                             {:type/name "poet" :type/isa "person"}])
+        snap  {:db typed :schema {}}
+        lib   {:a-person a-person}
+        specs [["from" "person"] ["to" "poet"] ["word" "any"] ["thing" "entity"]]]
+    (testing "the check: a type to accept, and the source that holds what was chosen"
+      (is (empty? (ui/check-composite [] :a-person a-person)))
+      (is (= :person (ui/accepted-type a-person)))
+      (is (nil? (ui/accepted-type {:accepts :note})))
+      (is (some #(= [:accepts] (:path %)) (ui/check-composite [] :x (assoc a-person :accepts {:type "person"}))))
+      (is (some #(= [:value] (:path %)) (ui/check-composite [] :x (dissoc a-person :value))))
+      (is (some #(= [:value] (:path %)) (ui/check-composite [] :x (assoc a-person :value :people)))
+          "the source is a component's data")
+      (is (some #(= [:args] (:path %)) (ui/check-composite [] :x (assoc a-person :args {:who :picked})))
+          "a view that accepts a type gathers no command's arguments")
+      (is (some #(= [:value] (:path %))
+                (ui/check-composite [] :x {:accepts :note :value :v :sources {:v {:from :f :relation :value}}
+                                           :layout [:field {:as :f}]}))
+          "nor has a view that accepts a command a :value"))
+    (testing "found by the argument's type, else the nearest supertype's; not for another type"
+      (let [supers {:poet [:person]}]
+        (is (= :a-person (first (ui/accepting-type lib supers :entity "person"))))
+        (is (= :a-person (first (ui/accepting-type lib supers :entity "poet"))))
+        (is (nil? (ui/accepting-type lib supers :entity "place")))
+        (is (nil? (ui/accepting-type lib supers :entity "entity")))
+        (is (nil? (ui/accepting-type {} supers :entity "person")))
+        (is (= :near (first (ui/accepting-type (assoc lib :near (assoc a-person :accepts {:type :poet})) supers :entity "poet"))))
+        (is (nil? (ui/accepting lib "person")) "it accepts no command of that name")
+        (is (nil? (ui/accepting lib nil)))
+        (is (nil? (ui/accepting lib "")))))
+    (let [{:keys [doc args]} (ui/signature-view typed nil specs {"from" "grace" "word" "hi"} "Send it" lib)
+          html (:html (ui/render snap doc {:library lib}))
+          tree (ui/accept-panes snap lib "" {"from" "grace"} {:specs specs :doc "Send it"})
+          gadgets (map #(get % "gadget") (get-in tree ["root" "children"]))]
+      (testing "the sheet: the accepting view for each argument of the type, named for its argument"
+        (is (empty? (ui/check doc lib)))
+        (is (= {"from" "arg-0.chosen/value" "to" "arg-1.chosen/value" "word" "arg-2/value" "thing" "arg-3/value"}
+               args (get tree "args")))
+        (is (= [:a-person {:as :arg-0 :label "from" :type "person" :value "grace"}] (get-in doc [:ui/layout 1])))
+        (is (= [:a-person {:as :arg-1 :label "to" :type "poet"}] (get-in doc [:ui/layout 2])))
+        (is (= [:field {:as :arg-3 :label "thing" :source :arg-3-options :strict true}] (get-in doc [:ui/layout 4]))
+            "no view accepts its type: the field that completes"))
+      (testing "two arguments of one type are two live sources, each holding its own"
+        (is (str/includes? html "data-live=\"arg-0.chosen/value\""))
+        (is (str/includes? html "data-live=\"arg-1.chosen/value\""))
+        (is (= ["arg-0.chosen/value" "arg-1.chosen/value" "arg-2/value" "arg-3/value"] (map #(get % "live") gadgets)))
+        (is (= ["option-pane" "option-pane" "text-field" "text-field"] (map #(get % "class") gadgets)))
+        (is (= "grace" (get (first gadgets) "value")) "what the command already has is chosen")
+        (is (= "ada" (get (second gadgets) "value")))
+        (is (= [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"}] (get (first gadgets) "options"))
+            "a menu of objects: each its ref, called by its title")))
+    (testing "an instance's name is its nodes' names' beginning; one not named is as it was"
+      (let [named   (:doc (ui/expand {:ui/layout [:stack [:a-person {:as :who}] [:a-person {:label "x"}]]} lib))
+            sources (:ui/sources named)]
+        (is (= :who.chosen (get-in named [:ui/layout 1 1 :as])))
+        (is (= :chosen (get-in named [:ui/layout 2 1 :as])))
+        (is (= #{:who.chosen :chosen} (set (keep :from (vals sources)))))
+        (is (empty? (:problems (ui/expand {:ui/layout [:a-person {:as :who}]} lib))))
+        (is (seq (:problems (ui/expand {:ui/layout [:a-person {:as "who"}]} lib))))))))
+
 (deftest a-key-runs-the-same-command-on-every-port
   (let [table {"commands" {"refresh" {"key" "r"}
                            "Reverse" {"key" "R"}

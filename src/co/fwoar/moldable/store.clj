@@ -288,7 +288,8 @@
                  (when (seq specs)
                    (ui/signature-view (:db snapshot) nil specs
                                       (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
-                                      (or cmd-doc (str command)))))]
+                                      (or cmd-doc (str command))
+                                      components)))]
       (let [{:keys [html]} (ui/render snapshot doc (merge *given* {
                                                     :library components}))]
         {"title" title "html" html "args" args})))))

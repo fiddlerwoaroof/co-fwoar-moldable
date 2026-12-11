@@ -363,7 +363,8 @@
 
 ;; -------------------------------------------------------------------- commands
 
-(declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!)
+(declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
+         name-accepting!)
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -503,6 +504,11 @@
       ;; typed becomes the value it names, or the sheet stays and says which is not one)
       "sheet-accept" (do (when (strict-fields-settled! (:el (:sheet @rt))) (settle-sheet! true)) (done false))
       "sheet-cancel" (do (settle-sheet! false) (done false))
+      ;; while an object is pointed at: it is named in a sheet instead, or the
+      ;; command is given up (the gadgets of the line that says what is wanted)
+      "accept-name"   (do (name-accepting! at) (done false))
+      "accept-cancel" (do (when-let [accepting (:accepting @rt)] ((:reject accepting) (js/Error. "aborted")))
+                          (done false))
       "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
       "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
       ;; the gadgets': every position is an argument
@@ -550,14 +556,39 @@
       (pointer-doc! (str "“" (.-value el) "” is not one of the choices")))
     (empty? bad)))
 
+(defn- accept-bar
+  "The line that says an object is wanted, with what can be done about it other
+  than pointing: name it (a sheet), give the command up. Its buttons are gadgets
+  naming the commands every UI has for that; a finger has no Escape and cannot
+  point at what is not on the screen."
+  [prompt type]
+  (let [bar     (.createElement js/document "div")
+        command (fn [name] (esc (js/JSON.stringify #js [name])))]
+    (set! (.-className bar) "ui-accept-bar")
+    (.setAttribute bar "role" "group")
+    (dom/html! bar (str "<span class=\"ui-accept-prompt\">" (esc prompt) " — a " (esc type) "</span>"
+                        "<button type=\"button\" class=\"ui-accept-button ui-accept-name\" data-command=\"" (command "accept-name")
+                        "\" title=\"name it in a sheet instead of pointing at it ( / )\">name it…</button>"
+                        "<button type=\"button\" class=\"ui-accept-button ui-accept-cancel\" data-command=\"" (command "accept-cancel")
+                        "\" title=\"give the command up (Esc)\">cancel</button>"))
+    (dom/mark-ephemeral! bar)))
+
 (defn- accept!
   "Wait for the reader to point at something that can be a `type` -> a promise
-  of the presentation, rejected on Esc."
-  [type prompt]
-  (let [root (dom/mount ".ui-root")]
+  of the presentation, rejected on Esc. `doc` is what the command does and `arg`
+  the argument wanted: while it waits a line says so (`accept-bar`), from which
+  the object can be named instead (`name-accepting!`; the key /)."
+  [type doc arg]
+  (let [root   (dom/mount ".ui-root")
+        prompt (str doc ": " arg)
+        bar    (accept-bar prompt type)]
     (-> (js/Promise.
          (fn [resolve reject]
-           (swap! rt assoc :context type :accepting {:type type :prompt prompt :resolve resolve :reject reject})
+           (swap! rt assoc :context type
+                  :accepting {:type type :prompt prompt :doc doc :arg arg :resolve resolve :reject reject})
+           ;; (in the sheet a gesture is made in while one is open: what is outside it is inert)
+           (when-let [place (or (open-sheet) root)]
+             (.insertBefore place bar (.-firstChild place)))
            (dom/class! root "ui-accepting" true)
            (doseq [el ($$ root "[data-pt]")]
              (dom/class! el "ui-acceptable"
@@ -566,6 +597,7 @@
         (.finally
          (fn []
            (swap! rt assoc :context "command" :accepting nil)
+           (.remove bar)
            (dom/class! root "ui-accepting" false)
            (doseq [el ($$ root ".ui-acceptable")] (dom/class! el "ui-acceptable" false))
            (pointer-doc! ""))))))
@@ -659,6 +691,35 @@
                                        at)
                         (.then (fn [el] (values el {}))))))))))
 
+(defn- name-accepting!
+  "The object being pointed at is asked for by name instead: a sheet of one field
+  — the view that accepts the argument's type, else a field completing among
+  that type's objects (drawn by the server from the argument's signature alone)
+  — and what it gives answers the argument as an object pointed at does.
+  Cancelled, or left empty, the argument is still to be pointed at."
+  [at]
+  (when-let [{:keys [type doc arg]} (:accepting @rt)]
+    ;; (one sheet asks at a time: not over one already asking)
+    (when-not (and (:sheet @rt) (not (:describing? (:sheet @rt))))
+      (let [{:strs [args] title "doc"} (interact/naming doc arg type)
+            specs (vec (for [{:strs [arg type]} args] [arg type]))]
+        (-> (dom/fetch-json (str (dom/api "ui-accept?command=&args=") (enc "{}")
+                                 "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)))
+            (.then (fn [view]
+                     (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok "use it"} at)
+                         (.then (fn [el] (sheet/live-value el (get-in view ["args" arg] arg)))))))
+            ;; the server draws none: a bare field for its ref
+            (.catch (fn [e]
+                      (if (= "cancelled" (.-message e))
+                        (throw e)
+                        (-> (ask-in-sheet! {:title title :html (sheet/fields [[arg nil]]) :ok "use it"} at)
+                            (.then (fn [el] (sheet/live-value el arg)))))))
+            (.then (fn [text]
+                     (when-let [object (interact/named type text)]
+                       (when-let [accepting (:accepting @rt)]
+                         ((:resolve accepting) (interact/bound-arg {} type object))))))
+            (.catch (fn [_] nil))))))) ; the sheet was cancelled: still pointed at
+
 (defonce ^:private shell-ui (atom nil)) ; the shell's own command table, read once
 
 (defn- shell-table []
@@ -694,7 +755,7 @@
                           (let [[arg type] (specs i)
                                 v (nth supplied i nil)]
                             (if (nil? v)
-                              (js-await [p (accept! type (str (or (get cmd "doc") name) ": " arg))]
+                              (js-await [p (accept! type (or (get cmd "doc") name) arg)]
                                 (gather (inc i) (assoc args arg p)))
                               (gather (inc i) (assoc args arg (interact/bound-arg given type v)))))))
            effects (fn effects [todo args changed?]
@@ -1092,8 +1153,12 @@
                    (let [target (target-el (.-target ev))
                          ;; a gadget: an element naming the command it issues (unmodified click only;
                          ;; an inner link, button, or field inside a container gadget keeps its own click)
+                         ;; (while an object is pointed at, only those of the line that says
+                         ;; so and of the sheet that asks for it by name)
+                         answering? (boolean (and (:accepting @rt)
+                                                  (dom/closest target ".ui-accept-bar, dialog.ui-accepting-values")))
                          gadget (when-not (or (.-altKey ev) (.-metaKey ev) (.-ctrlKey ev) (.-shiftKey ev)
-                                              (not= 0 (.-button ev)) (:accepting @rt))
+                                              (not= 0 (.-button ev)) (and (:accepting @rt) (not answering?)))
                                   (gadget-for target root "data-command"))
                          header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
                      (cond
@@ -1127,7 +1192,7 @@
 
                        gadget
                        (do (.preventDefault ev)
-                           (when-not (:accepting @rt)
+                           (when (or answering? (not (:accepting @rt)))
                              (run-command! (js->clj (js/JSON.parse (dom/data gadget "command"))) {} gadget)))
 
                        ;; a table's column header is a gadget too (wiki.views draws it
@@ -1287,16 +1352,26 @@
                    ;; choice. (A sheet then stays: its own Escape comes after this.)
                    (= "Escape" (.-key ev))
                    (let [menu?     (some? ($ ".ui-menu"))
-                         accepting (:accepting @rt)]
+                         ;; (while its sheet asks for the object by name, Escape is the sheet's)
+                         accepting (when-not (and (:sheet @rt) (not (:describing? (:sheet @rt))))
+                                     (:accepting @rt))]
                      (when (or menu? accepting)
                        (reset! escape-used true)
                        (js/setTimeout (fn [] (reset! escape-used false)) 0))
                      (cond menu?     (close-menu!)
                            accepting ((:reject accepting) (js/Error. "aborted"))))
 
+                   ;; while an object is pointed at, / names it instead (a sheet)
+                   (:accepting @rt)
+                   (when (and (= "/" (.-key ev)) (not (:sheet @rt))
+                              (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev)))
+                              (not (dom/closest (.-target ev) "input, textarea, select, [contenteditable]")))
+                     (.preventDefault ev)
+                     (run-command! ["accept-name"] {} ($ ".ui-accept-bar .ui-accept-name")))
+
                    ;; keystroke accelerators: a command's :key (while nothing is typed
                    ;; into) or its :keys chord, found as every port finds them
-                   (not (:accepting @rt))
+                   :else
                    (let [apple?  (boolean (re-find #"Mac|iPhone|iPad" (str (.-platform js/navigator))))
                          ;; "cmd" is the platform's command modifier: ⌘, or Ctrl elsewhere
                          mods    (cond-> []
