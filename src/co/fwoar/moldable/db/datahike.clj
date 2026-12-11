@@ -88,6 +88,17 @@
         report (dh/with value (into own tx-data))]
     (into own (changes (:db-before report) schema (:max-tx (:db-after report)) (remove own? (:tx-data report))))))
 
+(defn- dated
+  "Transaction data -> [it without the time it gives its own transaction, that time]. A
+  transaction may say when it happened (`{:db/id \"datomic.tx\" :db/txInstant t}`), as one
+  replayed from a history does: the time is the engine's, given as Datahike takes it."
+  [tx-data]
+  (let [tx? #(and (map? %) (contains? #{"datomic.tx" :db/current-tx} (:db/id %)) (contains? % :db/txInstant))
+        at  (some #(when (tx? %) (:db/txInstant %)) tx-data)]
+    (if at
+      [(into [] (keep #(if (tx? %) (let [m (dissoc % :db/txInstant)] (when (next m) m)) %)) tx-data) at]
+      [tx-data nil])))
+
 ;; `value` is what is read; `stored` what is written over. They differ only while the store
 ;; is empty, when the schema is laid over the one and not yet in the other.
 (deftype Value [value stored schema]
@@ -99,7 +110,7 @@
   (-pull [_ pattern eid] (dh/pull value pattern eid))
   (-entity [_ eid] (dh/entity value eid))
   (-entid [_ eid] (dbu/entid value eid))
-  (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema tx-data))] (Value. after after schema)))
+  (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema (first (dated tx-data))))] (Value. after after schema)))
   (-datoms [_ index components] (remove own? (apply dh/datoms value index components))))
 
 (defn- value-of [stored schema]
@@ -114,7 +125,10 @@
     ;; (one writer at a time through this connection: what is written was worked out from
     ;; the value before it)
     (locking conn
-      (update (dh/transact conn (worked-out @conn schema tx-data)) :tx-data #(remove own? %)))))
+      (let [[tx-data at] (dated tx-data)
+            ops          (worked-out @conn schema tx-data)]
+        (update (dh/transact conn (cond-> {:tx-data ops} at (assoc :tx-meta {:db/txInstant at})))
+                :tx-data #(remove own? %))))))
 
 (defn connect
   "A connection to the store of this configuration (datahike.api's), which is made if there
