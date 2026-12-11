@@ -1551,6 +1551,9 @@
     (is (= ["ann" "example-concept" {"value" "note text"}]
            (interact/accepted-command specs "ann" ["example-concept"] {"page" "  " "note" "note text"})))
     (is (= "a=1&b=two%20words" (interact/state-query {"b" "two words" "c" nil "a" "1"})))
+    (is (= "ticket=ticket:4c33258d" (interact/state-query {"ticket" "ticket:4c33258d"}))
+        "a namespace's colon stays as it is")
+    (is (= {"ticket" "ticket:4c33258d"} (interact/parse-query "ticket=ticket:4c33258d")))
     (is (= {"a" "1" "b" "two words"} (interact/parse-query "a=1&b=two+words")))))
 
 (deftest html-draw-avoids-pane-only-work-and-keeps-facts-of-and-field-markup

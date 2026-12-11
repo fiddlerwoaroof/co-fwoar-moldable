@@ -601,11 +601,16 @@
        :clj  (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
     (catch #?(:clj Exception :cljs :default) _ s)))
 
-(defn- encode-query-component [s]
-  #?(:cljs (js/encodeURIComponent (str s))
-     :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
-               (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
-               (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))))
+(defn- encode-query-component
+  "A query's name or value as encodeURIComponent writes it, but with `:` left
+  as it is (a query may hold one as it stands), so a namespaced ref reads
+  `ticket:4c33258d` in the address bar."
+  [s]
+  (str/replace #?(:cljs (js/encodeURIComponent (str s))
+                  :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
+                            (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
+                            (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~")))
+               "%3A" ":"))
 
 (defn parse-query
   "Decode a URL query string (`a=1&b=two+words`, without leading `?`) into
