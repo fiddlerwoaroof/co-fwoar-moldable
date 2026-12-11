@@ -100,3 +100,12 @@
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/up {:db/valueType :db.type/ref}))))
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/tag {})))))
     (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
+
+(deftest false-is-a-value
+  (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? false}
+                               {:thing/name {:db/unique :db.unique/identity}})]
+    (db/transact! conn [{:thing/name "a" :thing/on false :thing/n 0}])
+    (db/transact! conn [[:db/retract [:thing/name "a"] :thing/on false]])
+    (is (nil? (:thing/on (db/entity @conn [:thing/name "a"]))) "a false value is retracted")
+    (db/transact! conn [[:db.fn/retractEntity [:thing/name "a"]]])
+    (is (empty? (db/datoms @conn :eavt)) "and so is an entity that has one")))

@@ -70,9 +70,10 @@
      (reduce (fn [[ops held] dt]
                (let [{:keys [e a v added]} dt
                      now  (or (get held [e a]) (set (map :v (dh/datoms value :eavt e a))))
-                     gone (cond (not added) (filter #{v} now)
+                     ;; (by =, not as a set: a set of false finds nothing)
+                     gone (cond (not added) (filter #(= v %) now)
                                 (many? a)   nil
-                                :else       (remove #{v} now))
+                                :else       (remove #(= v %) now))
                      new? (and added (not (contains? now v)))]
                  [(cond-> (into ops (map #(op :db/retract e a %)) gone)
                     new? (conj (op :db/add e a v)))
