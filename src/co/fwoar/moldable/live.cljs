@@ -81,6 +81,7 @@
                        (fn [_]
                          (when-not @waiting
                            (reset! waiting true)
-                           (js/requestAnimationFrame (fn [] (reset! waiting false) (observe-scroll!)))))
+                           (js/requestAnimationFrame (fn [] (reset! waiting false)
+                                                       (observe-scroll!)))))
                        #js {:passive true})
     true))
