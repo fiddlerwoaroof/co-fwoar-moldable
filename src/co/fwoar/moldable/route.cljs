@@ -36,6 +36,7 @@
 
 (defonce ^{:doc "(fn [command]) -> a promise: the command loop, given by co.fwoar.moldable.client."} run-command (atom nil))
 (defonce ^{:doc "(fn [name]) -> the names of a command's arguments, in order: given by co.fwoar.moldable.client."} command-args (atom nil))
+(defonce ^{:doc "(fn []) -> true where what the address names is already on the page, set aside under something shown over it, and has been brought back — nothing is then run for the address: given by co.fwoar.moldable.client."} returning (atom nil))
 (defonce ^:private from-address? (atom false)) ; a command being run for the address: it is not then put back there
 
 ;; ---------------------------------------------------------------- the table
@@ -95,12 +96,13 @@
   []
   ;; the application tidies before another view shows
   (dom/leaving!)
-  (let [p (path)]
-    (if-let [{:keys [command params]} (match (table) p)]
-      (do (reset! from-address? true)
-          (-> (@run-command (into [command] (map #(get params %) (@command-args command))))
-              (.finally (fn [] (reset! from-address? false)))))
-      (dom/lost! (subs p 1)))))
+  (when-not (some-> @returning (apply nil))
+    (let [p (path)]
+      (if-let [{:keys [command params]} (match (table) p)]
+        (do (reset! from-address? true)
+            (-> (@run-command (into [command] (map #(get params %) (@command-args command))))
+                (.finally (fn [] (reset! from-address? false)))))
+        (dom/lost! (subs p 1))))))
 
 (defn go!
   "Go to an address inside the viewer."
