@@ -102,7 +102,10 @@
   (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema tx-data))] (Value. after after schema)))
   (-datoms [_ index components] (remove own? (apply dh/datoms value index components))))
 
-(defn- value-of [stored schema]
+(defn value-of
+  "A stored Datahike database (a connection's, a commit's) as a value of
+  co.fwoar.moldable.db, under `schema` (datascript's form)."
+  [stored schema]
   (let [own (to-install stored schema)]
     (Value. (if (seq own) (dh/db-with stored own) stored) stored schema)))
 
