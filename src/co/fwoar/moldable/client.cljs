@@ -32,8 +32,9 @@
 
 (defonce ^{:doc "The running UI: its name, command table, state, input context,
   the pending accept ({:type :prompt :resolve :reject}), the server's answers for
-  tested translators, and — while a designer is trying its working copy — :draw
-  ((fn [state]) draws the copy in that state) and :source (its text)."}
+  tested translators, :href (the address it is shown at, as last put there), and
+  — while a designer is trying its working copy — :draw ((fn [state]) draws the
+  copy in that state) and :source (its text)."}
   rt
   (atom {:name nil :table nil :state {} :context "command" :accepting nil :tested {}
          :draw nil :source nil :history (replay/create-history)}))
@@ -88,6 +89,9 @@
   ([key f] (swap! attached add-hook key f) nil))
 
 (defn- env [] (select-keys @rt [:table :context :tested]))
+
+(defn- address "The address being shown: its path and query." []
+  (str (.-pathname js/location) (.-search js/location)))
 
 (defn ui-path [name given]
   (str (dom/api "ui/" (enc name))
@@ -291,9 +295,10 @@
 (def ^:private opaque-selector
   ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
 
-(defn- apply-ui!
+(defn apply-ui!
   "Apply a server or local UI response (`records` tree or `html` string) into
-  `root` using CLIM keyed reconciliation, hydration, and column scroll alignment."
+  `root` using CLIM keyed reconciliation, hydration, and column scroll alignment.
+  (A designer trying its working copy draws the copy again with it.)"
   [root ui]
   (swap! rt assoc :state (get ui "state"))
   (let [opts {:opaque   opaque-selector
@@ -313,8 +318,10 @@
   "Draw the UI again in the current state, changing on the page what differs
   between the last drawing and this one (`dom/draw!`): what the state did not
   change is left as it is — a view's sort order, a dragged graph, a field being
-  typed in. -> a promise."
-  []
+  typed in. -> a promise. The state is put in the address as a step of the
+  history unless `push?` is false (the UI brought back as it was: `return!`)."
+  ([] (redraw! true))
+  ([push?]
   (let [{:keys [name draw] hist :history} @rt
         given (into {} (remove (comp nil? val) (:state @rt)))]
     (if draw
@@ -322,9 +329,10 @@
       (do
         ;; the state travels in the address — unless the UI is a page's view, whose
         ;; address is the page's own
-        (when-not (:route @rt)
-          (.pushState js/history nil ""
-                      (str (dom/ui-href name) (let [q (interact/state-query given)] (when (seq q) (str "?" q))))))
+        (when (and push? (not (:route @rt)))
+          (let [href (str (dom/ui-href name) (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
+            (.pushState js/history nil "" href)
+            (swap! rt assoc :href href)))
         (let [root  (dom/mount ".ui-root")
               known (if (and root hist) (replay/known-tokens hist root) {})]
           (-> (dom/post-json (dom/api "ui-records") {:name name :state given :known known})
@@ -337,11 +345,11 @@
                  (let [root (dom/mount ".ui-root")]
                    (when (and root (showing? name))
                      (apply-ui! root ui)))))
-              (.catch (fn [e] (pointer-doc! (.-message e))))))))))
+              (.catch (fn [e] (pointer-doc! (.-message e)))))))))))
 
 ;; -------------------------------------------------------------------- commands
 
-(declare explain! sort-view! show settle-sheet! run-command! ask-in-sheet! strict-fields-settled!)
+(declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!)
 
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
@@ -570,6 +578,15 @@
        (sheet/recall! sheet)
        (.showModal sheet)
        (sheet/focus-first! sheet)))))
+
+(defn ask!
+  "Ask something in a sheet — `what` is {:title :html :ok (the accepting
+  button's words)}, `at` the element the question comes from -> a promise,
+  resolved when it is accepted and rejected when it is cancelled. What code
+  outside the command loop asks with (a designer, before it is left with
+  changes unsaved), in place of the browser's confirm()."
+  [what at]
+  (ask-in-sheet! what at))
 
 (defn- settle-sheet!
   "The sheet that is asking is answered: accepted (whoever waits is given its
@@ -1280,7 +1297,8 @@
   translators. `more` is merged into the runtime (a designer's :draw, :source)."
   [root {:strs [state table]} name more]
   (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
-                     :tested {} :draw nil :source nil :history (replay/create-history)}
+                     :tested {} :draw nil :source nil :history (replay/create-history)
+                     :href (address)}
                     more))
   ;; as it came drawn, before anything is added to it: what the next drawing is compared with
   (dom/remember! root)
@@ -1360,11 +1378,92 @@
       (.catch (fn [e]
                 (dom/set-content! (str "<h1>UIs</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"))))))
 
-(defonce ^{:doc "Set by co.fwoar.moldable.designer: (fn [name]) shows the designer."} designer (atom nil))
+(defonce ^{:doc "Set by co.fwoar.moldable.designer: (fn [name over]) shows the designer
+  — `over` nil in the place of what was there, else over the UI set aside (`set-aside!`)."}
+  designer (atom nil))
+
+;; ------------------------------------------------------------ molding in place
+;;
+;; The designer reached from a UI that is showing — a view's ✎ in an inspector,
+;; a document's own ✎ design — opens *over* that UI, which is set aside as it
+;; is: its drawing stays on the page under the designer and its runtime (state,
+;; table, what was drilled into, what a query was) is kept. Closing the
+;; designer, or going back, is the address of the UI set aside being shown
+;; again, and instead of being fetched and drawn from nothing it is brought
+;; back and drawn again by what differs — the view just molded among it. Any
+;; other address drops what was set aside and is shown as usual.
+
+(defonce ^{:doc "The UI set aside while the designer is shown over it: {:rt its
+  runtime, :current and :title what the application was showing, :href its
+  address, :over the designer's, :box the element the designer is in, :whole?
+  that the document designed is the one set aside (it is shown from nothing
+  again)}; or nil."}
+  under (atom nil))
+
+(defn- set-aside!
+  "Set the UI that is showing aside, for the designer of `name` to be shown over
+  it -> {:box (the element to put the designer in) :back (the address of the UI
+  set aside)}, or nil where no UI is showing to set aside (the address was
+  arrived at from elsewhere: the designer takes the place)."
+  [name]
+  (if-let [{:keys [box href]} @under]
+    ;; the designer's address shown again: in the same box
+    {:box box :back href}
+    (let [{:keys [table draw href] shown :name} @rt
+          root (dom/mount ".ui-root")]
+      (when (and root table href (not draw) (showing? shown)
+                 (not (get (dom/current) "design"))
+                 (not= href (address)))
+        (let [box (.createElement js/document "div")]
+          (set! (.-className box) "ui-over")
+          ;; not part of the place's drawing: a drawing of the place leaves it be
+          (dom/mark-ephemeral! box)
+          (.insertBefore (dom/mount) box (.-firstChild (dom/mount)))
+          (reset! under {:rt @rt :current (dom/current) :title (.-title js/document)
+                         :href href :over (address) :box box :whole? (= name shown)})
+          {:box box :back href})))))
+
+(defn- drop-under!
+  "Take away what was shown over the UI set aside (evicted: a graph tried there
+  stops), and forget the UI -> what was kept of it."
+  []
+  (when-let [{:keys [box] :as u} @under]
+    (reset! under nil)
+    (dom/evict-tree! box)
+    (.remove box)
+    u))
+
+(defn- return!
+  "The address has changed while a UI is set aside -> true where the address is
+  that UI's and it has been brought back as it was (nothing more is to be
+  shown). The designer's own address leaves things as they are; any other drops
+  what was set aside."
+  []
+  (when-let [{:keys [href over whole?]} @under]
+    (cond
+      (= over (address)) false
+      (and (= href (address)) (not whole?))
+      (let [{saved :rt :keys [current title]} (drop-under!)]
+        (reset! rt saved)
+        (dom/current! current)
+        (set! (.-title js/document) title)
+        ;; drawn again by what differs: the view that was molded, among what stays
+        (redraw! false)
+        true)
+      :else (do (drop-under!) false))))
 
 (defn show
   "The viewer's route for /ui and /ui/<name> (app.js calls it as showUi)."
   [name]
+  (let [design? (and (not (str/blank? name)) (= "1" (get (dom/search-params) "design")))]
+    (if-let [over (when design? (set-aside! name))]
+      ;; the designer reached from a UI that is showing: over it, in place
+      (@designer name over)
+      (show-whole name design?))))
+
+(defn- show-whole
+  "Show the list of UIs, a UI, or the designer in the place of whatever was there."
+  [name design?]
   (dom/current! {:kind "ui" :name name})
   (dom/showing! {:kind "ui" :name name :label "moldable ui"})
   (route/current! "ui" nil)
@@ -1372,7 +1471,7 @@
   (cond
     (str/blank? name) (show-list)
 
-    (= "1" (get (dom/search-params) "design")) (@designer name)
+    design? (@designer name nil)
 
     :else
     (do
@@ -1409,6 +1508,8 @@
   (when-not (get (dom/current) "design")
     (dom/route!)))
 
+;; an address that is the UI set aside under the designer brings it back
+(reset! route/returning return!)
 ;; the router issues its command, for what the address names, through the one command loop
 (reset! route/run-command (fn [command] (run-command! command {} nil)))
 (reset! route/command-args (fn [name] (mapv first (get (command-named name) "args"))))
