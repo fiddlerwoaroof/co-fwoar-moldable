@@ -948,27 +948,44 @@ body.is-ui #margin-notes {
 }
 
 /* ---------------- the toolbar ---------------- */
-/* A bar of the commands in force (the :toolbar component): its items in a row
-   that wraps where its box is narrow — in the flow of whatever places it, never
-   over what is under it. An item whose command does not apply is not there. */
+/* A bar of the commands in force (the :toolbar component), drawn as the designer's
+   own bar is (.ud-bar): one bar along the top edge of what it governs — the card's
+   paper behind it, a rule beneath — its items plain bordered buttons in the text
+   face, in a row that wraps where its box is narrow. It is in the flow of whatever
+   places it, never over what is under it. An item whose command does not apply is
+   not there. */
 .ui-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem 0.5rem;
+  justify-content: flex-end;
+  gap: 0.35rem 0.6rem;
   min-width: 0;
+  padding: 0.35rem 0.8rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-card, #faf6ec);
 }
 .ui-toolbar-item {
   font: inherit;
+  font-size: 0.82rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper-card, #faf6ec);
+  color: inherit;
   white-space: nowrap;
   cursor: pointer;
+}
+.ui-toolbar-item:hover {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
 }
 .ui-toolbar-item[hidden] {
   display: none;
 }
 @media (pointer: coarse) {
   .ui-toolbar-item {
-    min-height: 2.4rem;
+    min-height: 2.5rem;
   }
 }
 
