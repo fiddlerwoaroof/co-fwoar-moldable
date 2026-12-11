@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike :as datahike]
+            [co.fwoar.moldable.db.schema :as schema]
             [co.fwoar.moldable.graph :as graph]
             [datahike.api :as dh]
             [datascript.core :as ds]
@@ -99,6 +100,38 @@
     (testing "with another schema it is refused"
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/up {:db/valueType :db.type/ref}))))
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/tag {})))))
+    (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
+
+;; (what the data must become first is the caller's: here, :thing/key's values written again,
+;; for a unique attribute's values are indexed as they are written)
+(deftest a-store-changes-its-schema
+  (let [dir    (.toFile (java.nio.file.Files/createTempDirectory "store" (make-array java.nio.file.attribute.FileAttribute 0)))
+        config {:store {:backend :file :path (str dir "/db") :id (random-uuid)}}
+        before {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many} :thing/key {}}
+        after  {:thing/name {:db/unique :db.unique/identity} :thing/tag {} :thing/key {:db/unique :db.unique/identity}
+                :thing/up {:db/valueType :db.type/ref}}
+        steps  (fn [conn]
+                 (db/transact! conn [{:thing/name "a" :thing/tag ["x" "y"] :thing/key "k"} {:thing/name "b"}])
+                 (db/transact! conn [[:db/retract [:thing/name "a"] :thing/tag "x"] [:db/retract [:thing/name "a"] :thing/key "k"]])
+                 (schema/transact! conn after [[:db/add [:thing/name "a"] :thing/key "k"] [:db/add [:thing/name "b"] :thing/up [:thing/name "a"]]])
+                 (db/transact! conn [{:thing/name "c" :thing/tag "t"}])
+                 (mapv (juxt :e :a :v :tx) (db/datoms @conn :eavt)))
+        conn   (datahike/connect config before)
+        on-dh  (steps conn)]
+    (testing "the same as datascript, under the same numbers"
+      (is (= (steps (ds/create-conn before)) on-dh))
+      (is (= after (:schema @conn))))
+    (testing "what the new schema says holds: a unique value finds its entity, a reference is one"
+      (is (= "a" (:thing/name (db/entity @conn [:thing/key "k"]))))
+      (is (= "a" (:thing/name (:thing/up (db/entity @conn [:thing/name "b"]))))))
+    (datahike/release conn)
+    (testing "opened again with its own schema"
+      (let [conn (datahike/connect config nil)]
+        (is (schema/same? after (:schema @conn)))
+        (is (= "a" (:thing/name (db/entity @conn [:thing/key "k"]))))
+        (datahike/release conn)))
+    (testing "and with the one it had, refused"
+      (is (thrown-with-msg? Exception #"another schema" (datahike/connect config before))))
     (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
 
 (deftest false-is-a-value
