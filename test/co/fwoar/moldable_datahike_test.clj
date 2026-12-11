@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike :as datahike]
+            [co.fwoar.moldable.db.schema :as schema]
             [co.fwoar.moldable.graph :as graph]
             [datahike.api :as dh]
             [datascript.core :as ds]
@@ -101,6 +102,38 @@
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config (assoc schema :thing/tag {})))))
     (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
 
+;; (what the data must become first is the caller's: here, :thing/key's values written again,
+;; for a unique attribute's values are indexed as they are written)
+(deftest a-store-changes-its-schema
+  (let [dir    (.toFile (java.nio.file.Files/createTempDirectory "store" (make-array java.nio.file.attribute.FileAttribute 0)))
+        config {:store {:backend :file :path (str dir "/db") :id (random-uuid)}}
+        before {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many} :thing/key {}}
+        after  {:thing/name {:db/unique :db.unique/identity} :thing/tag {} :thing/key {:db/unique :db.unique/identity}
+                :thing/up {:db/valueType :db.type/ref}}
+        steps  (fn [conn]
+                 (db/transact! conn [{:thing/name "a" :thing/tag ["x" "y"] :thing/key "k"} {:thing/name "b"}])
+                 (db/transact! conn [[:db/retract [:thing/name "a"] :thing/tag "x"] [:db/retract [:thing/name "a"] :thing/key "k"]])
+                 (schema/transact! conn after [[:db/add [:thing/name "a"] :thing/key "k"] [:db/add [:thing/name "b"] :thing/up [:thing/name "a"]]])
+                 (db/transact! conn [{:thing/name "c" :thing/tag "t"}])
+                 (mapv (juxt :e :a :v :tx) (db/datoms @conn :eavt)))
+        conn   (datahike/connect config before)
+        on-dh  (steps conn)]
+    (testing "the same as datascript, under the same numbers"
+      (is (= (steps (ds/create-conn before)) on-dh))
+      (is (= after (:schema @conn))))
+    (testing "what the new schema says holds: a unique value finds its entity, a reference is one"
+      (is (= "a" (:thing/name (db/entity @conn [:thing/key "k"]))))
+      (is (= "a" (:thing/name (:thing/up (db/entity @conn [:thing/name "b"]))))))
+    (datahike/release conn)
+    (testing "opened again with its own schema"
+      (let [conn (datahike/connect config nil)]
+        (is (schema/same? after (:schema @conn)))
+        (is (= "a" (:thing/name (db/entity @conn [:thing/key "k"]))))
+        (datahike/release conn)))
+    (testing "and with the one it had, refused"
+      (is (thrown-with-msg? Exception #"another schema" (datahike/connect config before))))
+    (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
+
 (deftest false-is-a-value
   (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? false}
                                {:thing/name {:db/unique :db.unique/identity}})]
@@ -122,3 +155,24 @@
       (is (not-any? #(= :db/txInstant (:a %)) (db/datoms @conn :eavt)) "the engine's own, not a datom of the graph")
       (db/transact! conn [{:node/ref "b"} {:db/id "datomic.tx" :db/txInstant then}])
       (is (some? (db/entity @conn [:node/ref "b"])) "a transaction that says only when it happened"))))
+(deftest the-past-is-read-where-it-is-kept
+  (let [schema {:thing/name {:db/unique :db.unique/identity} :thing/tag {:db/cardinality :db.cardinality/many}}
+        conn   (datahike/connect-memory schema true)
+        tx     (fn [data] (:tx (first (:tx-data (db/transact! conn data)))))
+        t1     (tx [{:thing/name "a" :thing/n 1 :thing/tag ["x"]}])
+        _t2    (tx [{:thing/name "a" :thing/n 2} [:db/retract [:thing/name "a"] :thing/tag "x"]])
+        now    @conn
+        n      (fn [d] (db/q '[:find ?n . :where [?e :thing/n ?n]] d))]
+    (is (db/history? now))
+    (is (= 2 (n now)))
+    (is (= 1 (n (db/as-of now t1))) "as it was")
+    (is (= #{"x"} (set (map :v (db/datoms (db/as-of now t1) :aevt :thing/tag)))))
+    (is (= 2 (n (db/since now t1))) "only what came after")
+    (is (= [[1 true] [2 true] [1 false]]
+           (mapv (juxt :v :added) (sort-by (juxt :tx (comp not :added)) (db/datoms (db/history now) :aevt :thing/n))))
+        "each assertion and retraction, none of the engine's own")
+    (is (thrown? Exception (db/db-with (db/as-of now t1) [{:thing/name "b"}])) "the past is read, not written over")
+    (testing "a store without history, and datascript, say so"
+      (doseq [d [@(datahike/connect-memory schema) (ds/empty-db)]]
+        (is (false? (db/history? d)))
+        (is (:no-history (ex-data (try (db/as-of d 1) (catch clojure.lang.ExceptionInfo e e)))))))))

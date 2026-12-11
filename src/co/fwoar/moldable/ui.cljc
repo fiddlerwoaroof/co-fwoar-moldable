@@ -76,6 +76,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.views :as views]))
 
 ;; ------------------------------------------------------------------- registry
@@ -200,7 +201,7 @@
 
 (def ^:private doc-keys
   #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
-    :ui/commands :ui/translators :ui/view})
+    :ui/commands :ui/translators :ui/view :ui/as-of})
 
 (def ^:private source-keys #{:query :inputs :doc :from :relation})
 
@@ -427,7 +428,7 @@
     ;; would run it (its arguments asked for as any command's are). Its own gadgets'
     ;; commands follow.
     :command-palette {:doc "Run a command by name" :args [] :do [[:palette]] :unlisted true
-                      :label "Commands…" :keys "cmd+shift+p"
+                      :label "Commands…" :short-label "Commands" :keys "cmd+shift+p"
                       ;; a port's visible ways to it: its menu bar, and its toolbar
                       :menu "Go" :toolbar "primary" :symbol "command" :order 90}
     :palette-filter  {:unlisted true :doc "Narrow the commands listed" :args [[:text :any]] :do [[:palette-filter :text]]}
@@ -589,6 +590,15 @@
   only for a session that holds them all (co.fwoar.moldable.interact/enabled?)."
   nil)
 
+(defn- table-commands
+  "A document's commands as its table has them: a :when stays here, and the
+  command says only that it has one (:tested)."
+  [doc library]
+  (into {} (for [[n c] (commands-of doc library)]
+             [n (if (and (map? c) (contains? c :when))
+                  (assoc (dissoc c :when) :tested true)
+                  c)])))
+
 (defn table
   "The command table a document's UI runs on, as JSON-ready data: {\"root\"
   \"value-root\" \"types\"
@@ -609,10 +619,7 @@
          {:root  root-type
           :value-root value-root
           :types (types-of-table doc db)
-          :commands (into {} (for [[n c] (commands-of doc library)]
-                               [n (if (and (map? c) (contains? c :when))
-                                    (assoc (dissoc c :when) :tested true)
-                                    c)]))
+          :commands (table-commands doc library)
           :translators (vec (map-indexed
                              (fn [i t]
                                (cond-> (assoc (dissoc t :when :value) :id i)
@@ -711,6 +718,28 @@
   [doc given]
   (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
     (merge slots (select-keys given (keys slots)))))
+
+(defn moment
+  "The moment a document is to be drawn as of: what its :ui/as-of slot holds in `state`
+  (a value's mark dropped), or nil while it holds none."
+  [doc state]
+  (when-let [slot (when (map? doc) (:ui/as-of doc))]
+    (let [v (get state slot)]
+      (when (and (string? v) (seq v))
+        (let [m (if (str/starts-with? v value-mark) (subs v 1) v)]
+          (when (seq (str/trim m)) m))))))
+
+(defn as-of-problems
+  "A document to be drawn as of a moment, over a graph that is not of that moment: the
+  problem it draws as, on every side alike — never the present in its place. A graph
+  of the past says which moment it is (`:as-of` in the snapshot, set by whoever read
+  it): only the server, from a store with history, gives one."
+  [doc state snapshot]
+  (when-let [m (moment doc state)]
+    (when-not (= m (:as-of snapshot))
+      [{:path [:ui/as-of]
+        :message (str "this UI is to be drawn as of " m ", and only the present is held here"
+                      " (the past is read by the server, from a store that keeps its history)")}])))
 
 (defn slot-types
   "What each slot of a document holds, where that is said -> {slot type}: the
@@ -1235,7 +1264,7 @@
   [node]
   (:ui/deps (meta node)))
 
-(def ^:private uncacheable-needs #{:import :schema :facts :model-registry})
+(def ^:private uncacheable-needs #{:import :schema :facts :history :model-registry})
 (def ^:private gated-needs #{:page :text :listing :search :models})
 
 (defn cache-key
@@ -1759,6 +1788,9 @@
                   (not (and (map? (:ui/state doc)) (every? keyword? (keys (:ui/state doc))))))
          [{:path [:ui/state] :message "must be a map of slot -> initial value"}])
        (check-slots doc)
+       (when (and (contains? doc :ui/as-of)
+                  (not (and (keyword? (:ui/as-of doc)) (contains? (:ui/state doc) (:ui/as-of doc)))))
+         [{:path [:ui/as-of] :message "must name a slot of :ui/state: the one that holds the moment the document is drawn as of"}])
        (if-not (or (nil? (:ui/components doc)) (map? (:ui/components doc)))
          [{:path [:ui/components] :message "must be a map of tag -> {:doc :props :sources :layout}"}]
          (apply concat (for [[tag d] (:ui/components doc)] (check-composite [:ui/components tag] tag d))))
@@ -2393,9 +2425,9 @@
   with problems draws as the list of them, not as a partial UI."
   ([snapshot doc] (render snapshot doc nil))
   ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          html     (str "<div class=\"ui-root\">"
                      (cond
@@ -2532,9 +2564,9 @@
   the caller already holds. Returns {:title :problems :state :regions :records}."
   ([snapshot doc] (render-records snapshot doc nil))
   ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          records  (cond
                     (seq problems)  {"uid" "root" "html" (problems-html problems)}
@@ -2738,9 +2770,9 @@
   \"reuse\" true} in its place: the caller puts back the pane it has."
   ([snapshot doc] (panes snapshot doc nil))
   ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
-   (let [problems (check doc library)
+   (let [state    (state doc given)
+         problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
-         state    (state doc given)
          regions  (volatile! {})
          ;; a tree whose panes say their tokens is kept apart from one whose do not
          mode     (if known-tokens :pane-records :pane)
@@ -2841,6 +2873,11 @@
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
   (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
+
+(capability! :commands
+  "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
+  (fn [{:keys [doc library]}]
+    (fn [] (plain (table-commands doc library)))))
 
 (defn- applies?
   "Whether a view that says :when it applies does, to `x` (an entity's id, or a
@@ -3602,6 +3639,52 @@
                        (apply str (map form-html forms))))
                 "</div>"))})
 
+;; The past. What an object was said to be, when, and what said it, is the application's to
+;; give (:history) — only a store that keeps its history can; a graph of the present alone
+;; says so. The component shows a value with where it came from.
+
+(capability! :history
+  "(fn [x]) -> what the graph has said over time of an object (x its ref) or of one fact (x a reference to it, in the application's form): {\"of\" what x names \"rows\" [{\"attr\" \"value\" (as text) \"from\" (what asserted it, and when) \"until\" (what retracted it, or nil while it holds) \"reference\" (the fact's name for good, or nil)} ...]}, {\"empty\" why} where there is nothing to show (no history is kept here), or nil where the application does not say."
+  (fn [env] (fn [x] (when-let [f (:history (:given env))] (f x)))))
+
+(register! :history-of
+  {:kind :control
+   :doc "what the graph has said over time of an object, or of one fact: each value, what asserted it and what retracted it, and the name it is cited by for good"
+   :props {:slot   {:type :slot :doc "the slot that holds the object (its ref) or a reference to a fact"}
+           :object {:type :object :doc "the object itself (in a view of an object): a ref, or [:state slot]"}}
+   :needs #{:history}
+   :prepare (fn [{:keys [history]} {:keys [slot object]} _]
+              (let [held (or (when (string? object) object)
+                             (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+                    found (when (seq held) (history held))]
+                (cond
+                  (not (seq held)) {}
+                  (nil? found) {"empty" "history is not shown here"}
+                  (get found "empty") {"empty" (str (get found "empty"))}
+                  :else {"of" (str (get found "of"))
+                         "columns" ["attribute" "value" "asserted" "retracted" "cited as"]
+                         "rows" (vec (for [{:strs [attr value from until reference]} (get found "rows")]
+                                       {"cells" [(str attr) (str value) (str from) (str (or until "")) (str (or reference ""))]
+                                        "holds" (nil? until)}))})))
+   :html (fn [{:strs [empty of columns rows]} _ _ _]
+           (str "<div class=\"ui-history ui-part\">"
+                (cond
+                  empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
+                  (nil? of) ""
+                  :else
+                  (str "<p class=\"ui-import-what mono\">" (esc of) (when (empty? rows) " · nothing was said of it") "</p>"
+                       (when (seq rows)
+                         (str "<table class=\"ui-edit-table\"><thead><tr>"
+                              (apply str (for [c columns] (str "<th>" (esc c) "</th>")))
+                              "</tr></thead><tbody>"
+                              (apply str
+                                     (for [{:strs [cells holds]} rows]
+                                       (str "<tr" (when-not holds " class=\"ui-history-retracted\"") ">"
+                                            (apply str (map-indexed (fn [i c] (str "<td" (when (#{0 4} i) " class=\"mono\"") ">" (esc c) "</td>")) cells))
+                                            "</tr>")))
+                              "</tbody></table>"))))
+                "</div>"))})
+
 ;; Importing data. The file is the application's to keep and read (the :import
 ;; capability: co.fwoar.moldable.import on the server); the component draws the
 ;; gadget that takes a file and, for the file its slot holds, the mapping to
@@ -3683,6 +3766,42 @@
                         (str "<a href=\"" (esc address) "\""
                              (when follows (str " data-follows=\"" (esc follows) "\""))
                              (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>")))))})
+
+;; The toolbar. What is in a bar is not written in the document that places it:
+;; it is the commands of the table in force that name a toolbar group
+;; (co.fwoar.moldable.toolbar/rows — the declaration a native port makes its
+;; platform's toolbar of). The table in force is the shown document's over the
+;; frame's, and which document is shown changes in the browser: so the rows are
+;; a live relation, which the invisible :commands component asks the command
+;; loop for and the :toolbar follows. Where the UI is drawn they are the drawn
+;; document's own — the frame's, for a frame — so the bar reads right before any
+;; script runs.
+
+(register! :commands
+  {:kind :behaviour
+   :doc "invisible: the commands in force — the shown document's over the frame's — as data. It provides, live, :toolbar: those that name a toolbar group (:toolbar, with :label or :short-label, :symbol, :order), in the order a bar has them, kept current by the command loop as what is shown changes; where the UI is drawn, the document's own. A :toolbar follows it"
+   :props {}
+   :needs #{:commands}
+   :provides {:toolbar {:doc "the commands that take a place in a toolbar (kept current in the browser as the table in force changes)"
+                        :columns toolbar/columns :live true
+                        :rows (fn [{:keys [commands]} _ _] (toolbar/rows {"commands" (commands)}))}}
+   :render (fn [_ {:keys [as]} _]
+             (behaviour-mark "commands" {:live (when as (live-name as :toolbar))}))})
+
+(register! :toolbar
+  {:kind :control
+   :doc "a bar of the commands in force: one button for each command that names a toolbar group (:toolbar), by group then :order, the frame's own group (\"primary\": the palette's) last — nothing in it is written here. Each is there only where its command is enabled. Given the :commands component's :toolbar as its :source, it follows the table in force: a UI document's commands that name a group are in the bar while that document is shown. A native port draws none: its platform's toolbar is made of the same commands"
+   :props {:source  {:type :source :required true :doc "the commands that take a place in a toolbar: a :commands component's :toolbar"}
+           :without {:type :value :doc "groups left out: [\"group\" ...] — those the frame has another control for"}
+           :label   {:type :string :doc "what the bar is called, for a reader who cannot see it (default: Commands)"}}
+   ;; a port's toolbar is its platform's, made of the table's :toolbar commands
+   :pane (fn [_ _ _] {})
+   :render (fn [_ {:keys [source without label]} _]
+             (str "<div class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"" (esc (or label "Commands")) "\""
+                  (when (:live source)
+                    (str " data-follows=\"" (esc (:live source)) "\" data-rows=\"toolbar\""))
+                  (when (seq without) (str " data-without=\"" (esc (str/join " " (map str without))) "\""))
+                  ">" (toolbar/items-html (toolbar/kept (rows-of source) without)) "</div>"))})
 
 ;; ------------------------------------------------------------- a frame's parts
 ;;
@@ -4022,15 +4141,17 @@
 
 (register! :menu
   {:kind :view
-   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent) — whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
+   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent). Given a :command, choosing runs it (with :current, a menu that changes what an object holds: [:menu {:source :statuses :current :status :command [:change [:prop :object] \":task/status\"]}]). Otherwise it is one whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
    :props {:source   {:type :source :required true :doc "what to choose among: value, label"}
            :label    {:type :string :doc "a label before it"}
+           :command  {:type :command :doc "a command run when one is chosen, the choice its last argument — after the :current value, where that is given: [:change [:prop :object] \":task/status\"] becomes [:change object attribute current chosen]"}
+           :current  {:type :source :doc "with :command: a source whose first value is what is held now — the menu begins on it, and the command is given it before the choice (what a change is from)"}
            :initial  {:type :source :doc "what is chosen to begin with: this source's first value, where it is one of the options (else the first row)"}
            :remember {:type :string :doc "a name the port keeps the last choice accepted here under, to begin with it the next time (where it is still one of the options)"}}
    :provides {:value {:doc "the value chosen (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [source initial]} _] (if-let [v (menu-choice source initial)] [[v]] []))}}
    ;; a menu holding its choice, provided under its live name
-   :prepare (fn [_ {:keys [source label as initial remember]} _]
+   :prepare (fn [_ {:keys [source label as initial remember command current]} _]
               (cond-> (view-pane source
                                  (fn [source]
                                    (let [options (vec (for [[value shown] (rows-of source)]
@@ -4039,11 +4160,21 @@
                                                                             (some? shown) shown
                                                                             (map? value)  (or (:title value) (:ref value))
                                                                             :else         value))}))]
-                                     {"gadget" (gadget "option-pane"
-                                                       :options options
-                                                       :value (menu-choice source initial)
-                                                       :remember remember
-                                                       :live (when as (live-name as :value)))})))
+                                     {"gadget" (if command
+                                                 ;; a menu that acts: it shows what is held now, and
+                                                 ;; another choice runs the command with both
+                                                 (let [now  (when current (some-> (rows-of current) ffirst option-value))
+                                                       held (when (some #(= now (get % "value")) options) now)]
+                                                   (gadget "option-pane"
+                                                           :value-changed (plain (cond-> command current (conj now)))
+                                                           :options options
+                                                           :none (when-not held "")
+                                                           :value held))
+                                                 (gadget "option-pane"
+                                                         :options options
+                                                         :value (menu-choice source initial)
+                                                         :remember remember
+                                                         :live (when as (live-name as :value))))})))
                 label (assoc "label" label)))
    :html (fn [{:strs [label] g "gadget"} _ {:keys [as]} _]
            (str "<label class=\"ui-input ui-select\">"
@@ -4384,13 +4515,61 @@
                       (seq ch) (assoc "children" (mapv #(node % (conj above e)) ch))))))]
     (mapv #(node % #{}) (by-title (remove child? (keys kids))))))
 
+(defn- tree-views
+  "A tree's nodes (as `tree-nodes` gives them), each with the view of `names` its
+  object has: `with-view` is given the node and the view found (nil where it has
+  none, or the node is one met again) and answers the node as it is to be."
+  [ctx names nodes with-view]
+  (mapv (fn [node]
+          (let [found (when-not (get node "cycle") (item-view ctx names (get-in node ["item" "object"])))]
+            (cond-> (with-view node found)
+              (get node "children") (assoc "children" (tree-views ctx names (get node "children") with-view)))))
+        nodes))
+
+(defn- tree-html
+  "A tree of nodes that each carry what is drawn for them (\"html\"), as nested lists."
+  [nodes]
+  (apply str (for [{:strs [html cycle children]} nodes]
+               (str "<li>" html
+                    (when cycle " <span class=\"g-nil\">(cycle)</span>")
+                    (when (seq children) (str "<ul>" (tree-html children) "</ul>"))
+                    "</li>"))))
+
 (register! :tree
-  {:kind :view :doc "the result as a nested tree: rows of [child parent]" :props view-props
-   :render (render-as "tree")
-   ;; drawn by a port too: its nodes as data
-   :pane (fn [_ {:keys [source title]} _]
-           (cond-> (view-pane source (fn [source] {"nodes" (tree-nodes (:rows (data-cells source)))}))
-             title (assoc "title" title)))})
+  {:kind :view :doc "the result as a nested tree: rows of [child parent]"
+   :needs #{:inspect}
+   :props (assoc view-props :view item-view-prop)
+   :render (fn [ctx {:keys [source title view] :as props} kids]
+             (if-let [names (view-names view)]
+               ;; each node by a view of its object: the nodes a port is given, drawn
+               (view-figure ctx source {:title title :explorer "tree"}
+                            (fn [source]
+                              (let [links (into {} (for [[drawn data] (map vector (:rows (cells source)) (:rows (data-cells source)))
+                                                         [h d] (map vector (take 2 drawn) (take 2 data))
+                                                         :when (map? d)]
+                                                     [(get d "eid") h]))
+                                    nodes (tree-views ctx names (tree-nodes (:rows (data-cells source)))
+                                                      (fn [node found]
+                                                        (assoc node "html" (if found
+                                                                             ((:draw found))
+                                                                             (links (get-in node ["item" "eid"]))))))]
+                                (if (empty? nodes)
+                                  no-results
+                                  (str "<ul class=\"g-tree ui-tree-views\">" (tree-html nodes) "</ul>")))))
+               ((render-as "tree") ctx props kids)))
+   ;; drawn by a port too: its nodes as data, each with its view's pane where one is named
+   :pane (fn [ctx {:keys [source title view]} _]
+           (let [names (view-names view)]
+             (cond-> (view-pane source
+                                (fn [source]
+                                  (let [nodes (tree-nodes (:rows (data-cells source)))]
+                                    {"nodes" (if names
+                                               (tree-views ctx names nodes
+                                                           (fn [node found]
+                                                             (cond-> node
+                                                               found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                               nodes)})))
+               title (assoc "title" title))))})
 
 (register! :graph
   {:kind :view

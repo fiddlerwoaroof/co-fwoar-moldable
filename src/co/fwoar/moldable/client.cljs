@@ -28,7 +28,8 @@
             [co.fwoar.moldable.live :as live]
             [co.fwoar.moldable.replay :as replay]
             [co.fwoar.moldable.route :as route]
-            [co.fwoar.moldable.sheet :as sheet]))
+            [co.fwoar.moldable.sheet :as sheet]
+            [co.fwoar.moldable.toolbar :as toolbar]))
 
 (defonce ^{:doc "The running UI: its name, command table, state, input context,
   the pending accept ({:type :prompt :resolve :reject}), the server's answers for
@@ -901,6 +902,33 @@
   of (a command that is not enabled is not offered by name)."
   []
   (assoc (env) :table (table-in-force)))
+
+;; The toolbar follows the table in force. The :commands component provides, live,
+;; the commands that take a place in a bar (co.fwoar.moldable.toolbar/rows): its
+;; mark names the source, and whatever follows it — a :toolbar — is drawn again
+;; from the rows, by the function the server drew it with, whenever the table in
+;; force changes (a document shown, or left for the frame alone). So a document's
+;; command that names a toolbar group is in the bar while the document is shown.
+
+(live/drawer! "toolbar"
+              (fn [rows el]
+                (toolbar/items-html
+                 (toolbar/kept rows (remove str/blank? (str/split (or (dom/data el "without") "") #" "))))))
+
+(defn commands!
+  "Say what the commands in force are to whatever follows them (the :commands
+  component's live source), and draw each gadget as its command now stands."
+  []
+  (let [rows (toolbar/rows (table-in-force))]
+    (doseq [mark ($$ js/document "[data-behaviour=\"commands\"]")]
+      (when-let [source (dom/data mark "live")]
+        (live/publish! source rows))))
+  (enablement!))
+
+(add-watch rt ::commands
+           (fn [_ _ old new]
+             (when-not (identical? (:table old) (:table new))
+               (commands!))))
 
 (defn- palette!
   "Every command by name: a sheet that lists the commands of the table in force

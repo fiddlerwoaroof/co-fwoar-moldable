@@ -665,6 +665,10 @@
                                   ;; one a view may change (co.fwoar.moldable.change)
                                   (and (true? (get spec ":graph/writable")) (contains? (:ds vocab) :attr/writable))
                                   (assoc :attr/writable true)
+                                  ;; the values it may hold, where the schema says: what a
+                                  ;; menu that changes it offers
+                                  (and (seq (get spec ":graph/values")) (contains? (:ds vocab) :attr/values))
+                                  (assoc :attr/values (vec (get spec ":graph/values")))
                                   ;; what the application uses it for (an object's title, its text …)
                                   (and (get spec ":graph/role") (contains? (:ds vocab) :attr/role))
                                   (assoc :attr/role (get spec ":graph/role"))

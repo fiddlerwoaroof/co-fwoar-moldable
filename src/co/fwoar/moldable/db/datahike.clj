@@ -15,6 +15,7 @@
   `datoms`."
   (:require [co.fwoar.moldable.db :as db]
             [co.fwoar.moldable.db.datahike-limits]
+            [co.fwoar.moldable.db.schema :as schema]
             [datahike.api :as dh]
             [datahike.db]
             [datahike.db.utils :as dbu]))
@@ -82,11 +83,53 @@
              datoms))))
 
 (defn- worked-out
-  "Transaction data -> what is to be written over `value` for it."
-  [value schema tx-data]
-  (let [own    (to-install value schema)
-        report (dh/with value (into own tx-data))]
-    (into own (changes (:db-before report) schema (:max-tx (:db-after report)) (remove own? (:tx-data report))))))
+  "Transaction data -> what is to be written over `value` for it. (`own`: the schema's
+  entities to write with it, where they are not the ones `schema` would install.)"
+  ([value schema tx-data] (worked-out value schema tx-data (to-install value schema)))
+  ([value schema tx-data own]
+   (let [report (dh/with value (into own tx-data))]
+     (into own (changes (:db-before report) schema (:max-tx (:db-after report)) (remove own? (:tx-data report)))))))
+
+(defn- replaced
+  "The operations on the schema's entities in `value` that make its schema `schema`: an
+  attribute gone or changed has its entity's facts retracted, one new or changed an entity
+  of its own, numbered after the last. (Datahike will not change an attribute's type, nor
+  make one unique that was not: an entity made again has no past to keep to.)"
+  [value schema]
+  (let [has    (into {} (filter #(>= (val %) schema-id)) (:ident-ref-map value))
+        now    (:schema value)
+        redo   (set (for [[a _] has :when (or (not (contains? schema a))
+                                               (not= (schema/kept (get schema a)) (schema/kept (get now a))))]
+                      a))
+        new    (sort-by first (for [[a spec] schema :when (or (redo a) (not (contains? has a)))] [a spec]))
+        next   (inc (reduce max (dec schema-id) (vals has)))]
+    (vec (concat
+          (for [a (sort redo), [k v] (sort-by key (get now a))]
+            [:db/retract (has a) k v])
+          (map-indexed (fn [i [a spec]] (merge {:db/id (+ next i) :db/ident a :db/cardinality :db.cardinality/one} spec))
+                       new)))))
+
+;; A value of the past (as-of, since, the history): read only. Its datoms are the engine's
+;; less what Datahike keeps for itself; a history's carry :added.
+(deftype Past [value schema]
+  clojure.lang.ILookup
+  (valAt [this k] (.valAt this k nil))
+  (valAt [_ k not-found] (if (= :schema k) schema (get value k not-found)))
+  db/Database
+  (-q [_ query inputs] (apply dh/q query (map #(if (instance? Past %) (.-value ^Past %) %) inputs)))
+  (-pull [_ pattern eid] (dh/pull value pattern eid))
+  (-entity [_ eid] (dh/entity value eid))
+  (-entid [_ eid] (dbu/entid value eid))
+  (-with [_ _] (throw (ex-info "a value of the past is read, never written over" {})))
+  (-datoms [_ index components] (remove own? (apply dh/datoms value index components)))
+  db/Temporal
+  (-history? [_] true)
+  ;; (a window: what was asserted after one transaction, as it was after another)
+  (-as-of [_ t] (Past. (dh/as-of value t) schema))
+  (-since [_ t] (Past. (dh/since value t) schema))
+  (-history [_] (throw (ex-info "the history is of the present value" {}))))
+
+(defn- kept? [stored] (true? (:keep-history? (:config stored))))
 
 (defn- dated
   "Transaction data -> [it without the time it gives its own transaction, that time]. A
@@ -111,28 +154,62 @@
   (-entity [_ eid] (dh/entity value eid))
   (-entid [_ eid] (dbu/entid value eid))
   (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema (first (dated tx-data))))] (Value. after after schema)))
-  (-datoms [_ index components] (remove own? (apply dh/datoms value index components))))
+  (-datoms [_ index components] (remove own? (apply dh/datoms value index components)))
+  schema/LaidOver
+  (-with-schema [_ new tx-data]
+    ;; (as the connection's -transact-schema! below, written nowhere)
+    (let [own   (if (seq (to-install stored schema)) (to-install stored new) (replaced stored new))
+          after (dh/db-with stored (worked-out stored new tx-data own))]
+      (Value. after after new)))
+  db/Temporal
+  (-history? [_] (kept? stored))
+  (-as-of [_ t] (Past. (dh/as-of value t) schema))
+  (-since [_ t] (Past. (dh/since value t) schema))
+  (-history [_] (Past. (dh/history value) schema)))
 
-(defn- value-of [stored schema]
+(defn value-of
+  "A stored Datahike database (a connection's, a commit's) as a value of
+  co.fwoar.moldable.db, under `schema` (datascript's form)."
+  [stored schema]
   (let [own (to-install stored schema)]
     (Value. (if (seq own) (dh/db-with stored own) stored) stored schema)))
 
 (deftype Conn [conn schema]
   clojure.lang.IDeref
-  (deref [_] (value-of @conn schema))
+  (deref [_] (value-of @conn @schema))
   db/Connection
   (-transact! [_ tx-data]
     ;; (one writer at a time through this connection: what is written was worked out from
     ;; the value before it)
     (locking conn
       (let [[tx-data at] (dated tx-data)
-            ops          (worked-out @conn schema tx-data)]
+            ops          (worked-out @conn @schema tx-data)]
         (update (dh/transact conn (cond-> {:tx-data ops} at (assoc :tx-meta {:db/txInstant at})))
-                :tx-data #(remove own? %))))))
+                :tx-data #(remove own? %)))))
+  schema/SchemaChange
+  (-transact-schema! [_ new tx-data]
+    (locking conn
+      (let [value @conn
+            [tx-data at] (dated tx-data)
+            ;; (a store still without its schema is given this one)
+            own   (if (seq (to-install value @schema)) (to-install value new) (replaced value new))
+            out   (dh/transact conn (cond-> {:tx-data (worked-out value new tx-data own)}
+                                      at (assoc :tx-meta {:db/txInstant at})))]
+        (reset! schema new)
+        (update out :tx-data #(remove own? %))))))
+
+(defn stored
+  "The schema a store holds (a stored Datahike database's), in datascript's form: empty
+  while none was written to it."
+  [value]
+  (into {} (for [[a e] (:ident-ref-map value) :when (>= e schema-id)]
+             [a (schema/kept (get (:schema value) a))])))
 
 (defn connect
   "A connection to the store of this configuration (datahike.api's), which is made if there
-  is none. A store keeps the schema it was made with: one that is not this schema is refused."
+  is none. A store keeps the schema it was made with: one that is not this schema is refused.
+  With no schema (nil) it is opened with its own, to be changed by
+  co.fwoar.moldable.db.schema/transact!."
   [config schema]
   (let [config (merge {:schema-flexibility :read} config)]
     (when-not (dh/database-exists? config) (dh/create-database config))
@@ -143,9 +220,10 @@
         (when-let [other (seq (for [[a spec] schema :when (not= (kept spec) (kept (get has a)))] a))]
           (dh/release conn)
           (throw (ex-info (str "the store was made with another schema (" (first other)
-                               (when (next other) (str " and " (dec (count other)) " more")) "): make it again")
+                               (when (next other) (str " and " (dec (count other)) " more")) "): make it again, or open it with "
+                               "its own (a schema of nil) and change that (co.fwoar.moldable.db.schema)")
                           {:attributes (vec other)}))))
-      (Conn. conn schema))))
+      (Conn. conn (atom (if (some? schema) schema (stored @conn)))))))
 
 (defn release
   "Let go of a connection; the store stays."
@@ -153,9 +231,10 @@
   (dh/release (.-conn conn)))
 
 (defn connect-memory
-  "A connection to a new store in memory, without history."
-  [schema]
-  (connect {:store {:backend :memory :id (random-uuid)} :keep-history? false} schema))
+  "A connection to a new store in memory, without history (or with it: `history?`)."
+  ([schema] (connect-memory schema false))
+  ([schema history?]
+   (connect {:store {:backend :memory :id (random-uuid)} :keep-history? (boolean history?)} schema)))
 
 (defn from-snapshot
   "A datascript database -> the same in a new store in memory: its transactions again, in

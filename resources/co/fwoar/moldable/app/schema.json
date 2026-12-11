@@ -66,6 +66,11 @@
   ":graph/layer": "base",
   ":graph/doc": "true on an attribute the schema marks :graph/writable: one a view may change, a value at a time"
  },
+ ":attr/values": {
+  ":db/cardinality": ":db.cardinality/many",
+  ":graph/layer": "base",
+  ":graph/doc": "each value an attribute may hold, where the schema lists them (:graph/values)"
+ },
  ":attr/role": {
   ":graph/layer": "base",
   ":graph/doc": "what the application uses the attribute for: id, title, type, text, link"

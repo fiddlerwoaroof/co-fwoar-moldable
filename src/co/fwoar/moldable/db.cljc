@@ -98,6 +98,51 @@
            (if (other? db) (-datoms db index components) (apply d/datoms db index components)))
    :cljs (def datoms d/datoms))
 
+;; ------------------------------------------------------------------------- the past
+;; An engine that keeps its history (Datahike, with :keep-history?) can read a value as it
+;; was. Datascript keeps none: asked, it says so, and nothing pretends to answer. Only the
+;; JVM reads the past; what leaves it (`serializable`) is a present.
+
+#?(:clj
+   (defprotocol Temporal
+     "A database value of an engine that keeps its history."
+     (-history? [db] "Does it keep its history?")
+     (-as-of [db t] "The value as it was after transaction `t` (an id of its own).")
+     (-since [db t] "Only what was asserted after transaction `t`, and still holds.")
+     (-history [db] "Every assertion and retraction: its datoms carry :added.")))
+
+(defn history?
+  "Does this database value keep its history (may it be asked `as-of`, `since`, `history`)?"
+  [db]
+  #?(:clj  (boolean (and (satisfies? Temporal db) (-history? db)))
+     :cljs (and db false)))
+
+(defn- no-history [db & _]
+  (throw (ex-info (str "this graph keeps no history"
+                       (when-not #?(:clj (satisfies? Temporal db) :cljs (and db false))
+                         " (datascript: only the present is held; a store with history is Datahike's)"))
+                  {:no-history true})))
+
+(defn as-of
+  "The value as it was after transaction `t` — an engine's own transaction id, so local to
+  the one store. An error where the engine keeps no history."
+  [db t]
+  #?(:clj  (if (history? db) (-as-of db t) (no-history db))
+     :cljs (no-history db t)))
+
+(defn since
+  "Only what was asserted after transaction `t` and still holds. An error without history."
+  [db t]
+  #?(:clj  (if (history? db) (-since db t) (no-history db))
+     :cljs (no-history db t)))
+
+(defn history
+  "Every assertion and retraction the value has seen, as a value whose datoms carry
+  :added. An error without history."
+  [db]
+  #?(:clj  (if (history? db) (-history db) (no-history db))
+     :cljs (no-history db)))
+
 ;; ------------------------------------------------------------------------- snapshots
 
 (defn serializable

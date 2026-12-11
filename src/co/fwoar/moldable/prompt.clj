@@ -80,9 +80,16 @@
   (let [attrs (sort (d/q '[:find ?a ?kind ?doc
                            :where [?s :attr/ident ?a] [(get-else $ ?s :attr/kind "value") ?kind]
                            [(get-else $ ?s :attr/doc "") ?doc] (not [?s :attr/sensitive true])]
-                         db))]
+                         db))
+        ;; what a view may change, and the values such an attribute may hold
+        writable (set (d/q '[:find [?a ...] :where [?s :attr/ident ?a] [?s :attr/writable true]] db))
+        values   (reduce (fn [m [a v]] (update m a (fnil conj (sorted-set)) (str v))) {}
+                         (d/q '[:find ?a ?v :where [?s :attr/ident ?a] [?s :attr/values ?v]] db))]
     (str (str/join "\n" (for [[a kind doc] attrs]
-                          (str "- " a (when (= "ref" kind) " (→ entity)") (when (seq doc) (str " — " doc)))))
+                          (str "- " a (when (= "ref" kind) " (→ entity)")
+                               (when (writable a) " (writable: a view may change it with the change command)")
+                               (when-let [vs (seq (values a))] (str " (one of: " (str/join ", " vs) ")"))
+                               (when (seq doc) (str " — " doc)))))
          "\n\nKinds of thing ([?e :entity/isa \"kind\"]; a kind includes its subkinds) and how many of each: "
          (str/join ", " (for [[t n] (sort-by (comp - second)
                                              (d/q '[:find ?t (count ?e) :where [?e :entity/isa ?t]] db))]
