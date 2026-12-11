@@ -617,26 +617,11 @@
 (def ^:private command-keys
   #{:args :confirm :do :doc :id :key :keys :label :menu :order :sheet :short-label :symbol :toolbar})
 
-(def ^:private modifier-aliases
-  {"cmd" "cmd" "command" "cmd"
-   "shift" "shift"
-   "opt" "opt" "option" "opt" "alt" "opt"
-   "ctrl" "ctrl" "control" "ctrl"})
-
-(defn normalize-keys
+(def normalize-keys
   "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
-  or nil when it is not one or more modifiers plus a single-character key."
-  [s]
-  (when (string? s)
-    (let [parts (str/split (str/lower-case s) #"\+" -1)
-          mods  (butlast parts)
-          k     (last parts)]
-      (when (and (seq mods)
-                 (= 1 (count k))
-                 (every? #(contains? modifier-aliases %) mods))
-        (let [canon (sort (distinct (map modifier-aliases mods)))]
-          (when (= (count canon) (count mods))
-            (str (str/join "+" canon) "+" k)))))))
+  or nil when it is not one or more modifiers plus a single-character key
+  (`co.fwoar.moldable.interact/normalize-keys`: every port reads a chord by it)."
+  interact/normalize-keys)
 
 (def ^:private renamed-effects
   {:explore :moldable/explore})
@@ -2886,7 +2871,7 @@
 (defn gadget-html
   "Draw a `gadget` map as HTML for its class."
   ([g] (gadget-html g nil))
-  ([{:strs [class label value placeholder lines options none live plain remember]
+  ([{:strs [class label value placeholder lines options none live plain remember strict]
      activate "activate" value-changed "value-changed" :as g}
     {:keys [button-class]}]
    (case class
@@ -2911,14 +2896,28 @@
               " rows=\"" (long (or lines 3)) "\""
               (or cmd-a live-a)
               hint ">" (esc (str value)) "</textarea>")
-         (str "<input type=\"text\""
-              live-a
-              (cond value-changed     (str " value=\"" (esc (str value)) "\"")
-                    (seq (str value)) (str " value=\"" (esc (str value)) "\""))
-              (if cmd-a
-                (str cmd-a hint)
-                (str hint " spellcheck=\"false\" autocomplete=\"off\""))
-              " />")))
+         ;; a field that completes: what it may hold is offered as it is typed (the
+         ;; browser's own completion, a datalist), and where it is strict nothing
+         ;; else is accepted (`co.fwoar.moldable.interact/resolve-option`)
+         (let [list-id (when (and live (seq options)) (str "ui-options-" (str/replace (str live) #"[^A-Za-z0-9_-]" "-")))]
+           (str "<input type=\"text\""
+                live-a
+                (cond value-changed     (str " value=\"" (esc (str value)) "\"")
+                      (seq (str value)) (str " value=\"" (esc (str value)) "\""))
+                (when list-id (str " list=\"" (esc list-id) "\""))
+                (when (and live strict) " data-strict=\"1\"")
+                (if cmd-a
+                  (str cmd-a hint)
+                  (str hint " spellcheck=\"false\" autocomplete=\"off\""))
+                " />"
+                (when list-id
+                  (str "<datalist id=\"" (esc list-id) "\">"
+                       (apply str (for [{opt-val "value" text "text"} options]
+                                    (str "<option value=\"" (esc (str opt-val)) "\""
+                                         (when (and (some? text) (not= (str text) (str opt-val)))
+                                           (str " label=\"" (esc (str text)) "\""))
+                                         "></option>")))
+                       "</datalist>"))))))
 
      "option-pane"
      (str "<select"
@@ -3513,16 +3512,30 @@
            :placeholder {:type :string :doc "what to show while it is empty"}
            :value       {:type :string :doc "what it holds to begin with"}
            :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}
-           :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}}
+           :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}
+           :source      {:type :source :doc "what it completes to as it is typed: a source's rows — the first column the value (an entity gives its ref), the second what it is called (an entity's title if absent)"}
+           :strict      {:type :value  :doc "true when only one of the :source's values is accepted: what is typed must be one of them, or what exactly one of them is called (then that one is what it holds)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
    ;; a field holding its text, provided under its live name
-   :prepare (fn [_ {:keys [label placeholder value as lines code]} _]
-              (let [area? (and (number? lines) (> lines 1))]
+   :prepare (fn [_ {:keys [label placeholder value as lines code source strict]} _]
+              (let [area? (and (number? lines) (> lines 1))
+                    options (when (and source (not area?))
+                              ;; in the order of what they are called: found as they are read
+                              (vec (sort-by (juxt #(str/lower-case (get % "text")) #(get % "value"))
+                                            (for [[v shown] (rows-of source)
+                                                  :let [value (if (map? v) (:ref v) v)]
+                                                  :when (some? value)]
+                                              {"value" (str value)
+                                               "text"  (str (cond (some? shown) (if (map? shown) (or (:title shown) (:ref shown)) shown)
+                                                                  (map? v)      (or (:title v) (:ref v))
+                                                                  :else         v))}))))]
                 (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
                                                   :value (str (or value ""))
                                                   :placeholder placeholder
                                                   :code (when code true)
+                                                  :options (not-empty options)
+                                                  :strict (when (and strict (seq options)) true)
                                                   :live (when as (live-name as :value)))
                                     area? (assoc "lines" (long lines)))}
                   label (assoc "label" label))))
@@ -3638,16 +3651,58 @@
                          :when (and from relation)]
                      [(name arg) (live-name from relation)]))})
 
+(defn signature-view
+  "Where no view :accepts a command, the sheet its signature makes: a field for
+  each argument (`specs`: [[name type] ...], as the command table has them) —
+  for a value (type \"any\", or a type under the value root) a plain field; for
+  an object a field that completes among the objects of that type and accepts
+  nothing else. -> what `accept-view` gives: {:title :doc :args}. `supplied` is
+  {argument value} as the command has them; `title` what the command is called."
+  [db doc specs supplied title]
+  (let [table (types-of-table doc db)
+        value-type? (fn [type] (or (= "any" (str type))
+                                   (boolean (some #{value-root}
+                                                  (interact/chain-from table root-type [(keyword (str type))])))))
+        fields (vec (map-indexed
+                     (fn [i [arg type]]
+                       (let [node (keyword (str "arg-" i))
+                             held (get supplied (str arg))
+                             base (cond-> {:as node :label (str arg)}
+                                    (seq (str held)) (assoc :value (str held)))]
+                         {:arg (str arg) :node node
+                          :source (when-not (value-type? type)
+                                    [(keyword (str "arg-" i "-options"))
+                                     {:query [:find '?e :where ['?e :entity/isa (str type)]]}])
+                          :props base}))
+                     specs))]
+    {:title title
+     :doc   {:ui/title   title
+             :ui/sources (into {} (keep :source fields))
+             :ui/layout  (into [:stack]
+                               (for [{:keys [props source]} fields]
+                                 [:field (cond-> props source (assoc :source (first source) :strict true))]))}
+     :args  (into {} (for [{:keys [arg node]} fields] [arg (live-name node :value)]))}))
+
 (defn accept-panes
   "The view that :accepts `command`, as a pane tree for a sheet (what a native port
   draws where the browser draws `accept-view`'s HTML) -> the tree (`panes`) with
   \"title\" and \"args\" ({argument live-name}: where each argument the view supplies
   is read once the sheet is accepted), or nil when no view accepts it. `supplied`
   is {argument value} as the command has them (tagged `{\"value\" text}`, or a
-  marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state)."
+  marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state),
+  and :specs — the command's arguments ([[name type] ...]) with :doc, what it is
+  called: given them, a command no view accepts is asked for in the sheet its
+  signature makes (`signature-view`) and the answer is never nil."
   [snapshot library command supplied opts]
-  (when-let [[tag d] (accepting library command)]
-    (let [{:keys [title doc args]} (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))]
+  (let [{:keys [specs] cmd-doc :doc} opts
+        opts (dissoc opts :specs :doc)]
+    (when-let [{:keys [title doc args]}
+               (if-let [[tag d] (accepting library command)]
+                 (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
+                 (when (seq specs)
+                   (signature-view (:db snapshot) nil specs
+                                   (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
+                                   (or cmd-doc (str command)))))]
       (assoc (panes snapshot doc (assoc opts :library library))
              "title" title
              "args" args))))

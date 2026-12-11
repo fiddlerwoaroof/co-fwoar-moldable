@@ -284,6 +284,79 @@
                  :when (or (string? v) (and (map? v) (contains? v "value")))]
              [arg v])))
 
+;; Keys. A command is bound to the keyboard in one of two ways, and every port
+;; honours both, by these functions: `:key`, one character typed with no modifier
+;; (\"r\": while nothing is being typed into), and `:keys`, a chord of modifiers
+;; and one character (\"cmd+shift+h\"). \"cmd\" is the platform's own command
+;; modifier: ⌘ on Apple's, Ctrl elsewhere.
+
+(def ^:private modifier-aliases
+  {"cmd" "cmd" "command" "cmd"
+   "shift" "shift"
+   "opt" "opt" "option" "opt" "alt" "opt"
+   "ctrl" "ctrl" "control" "ctrl"})
+
+(defn normalize-keys
+  "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
+  or nil when it is not one or more modifiers plus a single-character key."
+  [s]
+  (when (string? s)
+    (let [parts (str/split (str/lower-case s) #"\+" -1)
+          mods  (butlast parts)
+          k     (last parts)]
+      (when (and (seq mods)
+                 (= 1 (count k))
+                 (every? #(contains? modifier-aliases %) mods))
+        (let [canon (sort (distinct (map modifier-aliases mods)))]
+          (when (= (count canon) (count mods))
+            (str (str/join "+" canon) "+" k)))))))
+
+(defn key-chord
+  "A key pressed, as a chord: `key` the character and `mods` the modifiers held
+  (of \"cmd\" \"shift\" \"opt\" \"ctrl\") -> \"cmd+shift+h\", or nil where no
+  modifier is held or the key is not one character."
+  [key mods]
+  (when (and (string? key) (= 1 (count key)) (seq mods))
+    (normalize-keys (str (str/join "+" mods) "+" key))))
+
+(defn keyed-command
+  "The command of `table` a key press runs, by name, or nil: `key` the character,
+  `mods` the modifiers held, `typing?` whether something is being typed into. A
+  chord that holds more than Shift runs its command (`:keys`) wherever the focus
+  is; a bare character (`:key`) or one with only Shift (`:keys` \"shift+h\") runs
+  its command only while nothing is being typed into. Of two commands on one
+  binding, the first by name."
+  [table key mods typing?]
+  (let [commands (sort-by first (get table "commands"))
+        mods     (set mods)
+        chord    (key-chord key (sort mods))
+        named    (fn [pred] (some (fn [[n c]] (when (and (map? c) (pred c)) n)) commands))]
+    (cond
+      (some mods ["cmd" "opt" "ctrl"])
+      (when chord (named #(= chord (normalize-keys (get % "keys")))))
+
+      typing? nil
+
+      (seq mods) ; Shift alone
+      (when chord (named #(= chord (normalize-keys (get % "keys")))))
+
+      :else
+      (when (and (string? key) (= 1 (count key)))
+        (named #(= key (get % "key")))))))
+
+(defn resolve-option
+  "What a field that completes holds, given what was typed in it (`text`) and
+  what it offers (`options`: [{\"value\" \"text\"} ...]) -> the value of the option
+  typed — by its value exactly, else by what it is called where exactly one is
+  called that (case ignored) — or nil where it is none of them."
+  [options text]
+  (let [text (str/trim (str text))
+        low  (str/lower-case text)]
+    (when (seq text)
+      (or (some #(when (= text (str (get % "value"))) (str (get % "value"))) options)
+          (let [named (filter #(= low (str/lower-case (str (get % "text")))) options)]
+            (when (= 1 (count named)) (str (get (first named) "value"))))))))
+
 (defn accepted-command
   "Turn a command's sheet `values` (`{argument text}`) into `[name arg ...]`: a
   value (type `\"any\"`) is tagged `{\"value\" text}`; an object is the trimmed ref

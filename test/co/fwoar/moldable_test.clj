@@ -454,6 +454,61 @@
           (is (nil? (get p "tabs")))))
       (finally (swap! ui/registry dissoc :test-mark)))))
 
+(deftest a-command-no-view-accepts-is-asked-for-by-its-signature
+  (adapt!)
+  (let [typed (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])
+        snap  {:db typed :schema {}}
+        specs [["who" "person"] ["word" "any"] ["when" "year"]]
+        {:keys [title doc args]} (ui/signature-view typed {:ui/types {:year {:isa :value}}} specs {"word" "hello" "who" "ada"} "Note it")
+        html  (:html (ui/render snap doc {}))
+        tree  (ui/accept-panes snap {} :note {"word" {"value" "hello"}} {:specs specs :doc "Note it"})
+        gadgets (map #(get % "gadget") (get-in tree ["root" "children"]))]
+    (is (= "Note it" title (get tree "title")))
+    (is (empty? (ui/check doc nil)))
+    (is (= {"who" "arg-0/value" "word" "arg-1/value" "when" "arg-2/value"} args (get tree "args")))
+    (testing "an object is a field that completes among the objects of its type, and accepts nothing else"
+      (is (str/includes? html "<input type=\"text\" data-live=\"arg-0/value\" value=\"ada\" list=\"ui-options-arg-0-value\" data-strict=\"1\""))
+      (is (str/includes? html "<datalist id=\"ui-options-arg-0-value\"><option value=\"ada\" label=\"Ada\"></option><option value=\"grace\" label=\"Grace\"></option></datalist>"))
+      (is (= [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"}] (get (first gadgets) "options")))
+      (is (true? (get (first gadgets) "strict"))))
+    (testing "a value — of type any, or of a type under the value root — is a plain field, holding what the command has"
+      (is (str/includes? html "<input type=\"text\" data-live=\"arg-1/value\" value=\"hello\" spellcheck"))
+      (is (not (str/includes? html "ui-options-arg-2")))
+      (is (= "hello" (get (second gadgets) "value")))
+      (is (nil? (get (nth gadgets 2) "options"))))
+    (testing "a view that accepts the command still comes first, and with no signature given there is no sheet"
+      (is (nil? (ui/accept-panes snap {} :note {} {}))))
+    (testing "what was typed in a field that completes is one of its options, by value or by what one is called"
+      (let [options [{"value" "ada" "text" "Ada"} {"value" "grace" "text" "Grace"} {"value" "g2" "text" "grace"}]]
+        (is (= "ada" (interact/resolve-option options "ada") (interact/resolve-option options " ADA ")))
+        (is (= "grace" (interact/resolve-option options "grace")) "its value first")
+        (is (nil? (interact/resolve-option options "Grace ")) "called that by two: not settled")
+        (is (nil? (interact/resolve-option options "nobody")))
+        (is (nil? (interact/resolve-option options "")))))))
+
+(deftest a-key-runs-the-same-command-on-every-port
+  (let [table {"commands" {"refresh" {"key" "r"}
+                           "Reverse" {"key" "R"}
+                           "home"    {"keys" "Shift+Cmd+H"}
+                           "help"    {"keys" "shift+h"}
+                           "find"    {"keys" "ctrl+f"}
+                           "plain"   {"doc" "no key"}}}]
+    (is (= "cmd+shift+h" (interact/normalize-keys "Shift+Cmd+H") (ui/normalize-keys "command+shift+h")))
+    (is (nil? (interact/normalize-keys "h")) "a chord has a modifier")
+    (is (= "cmd+shift+h" (interact/key-chord "h" ["shift" "cmd"])))
+    (testing "a bare character, while nothing is being typed into"
+      (is (= "refresh" (interact/keyed-command table "r" [] false)))
+      (is (= "Reverse" (interact/keyed-command table "R" [] false)))
+      (is (nil? (interact/keyed-command table "r" [] true)))
+      (is (nil? (interact/keyed-command table "x" [] false))))
+    (testing "a chord, wherever the focus is — but one that holds only Shift not while typing"
+      (is (= "home" (interact/keyed-command table "h" ["cmd" "shift"] true)))
+      (is (= "find" (interact/keyed-command table "f" ["ctrl"] true)))
+      (is (= "help" (interact/keyed-command table "h" ["shift"] false)))
+      (is (nil? (interact/keyed-command table "h" ["shift"] true)))
+      (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
+      (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
+
 (deftest a-querys-inputs-go-with-it-to-the-explorer
   (adapt!)
   (let [doc  {:ui/title "Q" :ui/state {:q nil :in nil} :ui/layout [:query {:slot :q :inputs :in}]}
