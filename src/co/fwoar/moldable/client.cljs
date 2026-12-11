@@ -369,7 +369,7 @@
   "Do one effect -> a promise of whether the state changed. `at` is the element
   the command came from (a gadget, or the presentation a translator fired on):
   the effects that act on a view find the view from it."
-  [[effect a b c] at]
+  [[effect a b c d] at]
   (let [done    (fn [changed?] (js/Promise.resolve (boolean changed?)))
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
@@ -484,6 +484,20 @@
                              "fact-retract"  {:retract {"ref" (value-text a) "attr" (value-text b) "json" (value-text c)}}))
             (.then (fn [_] (pointer-doc! "") true))
             (.catch (fn [e] (pointer-doc! (str "not done: " (.-message e))) false))))
+      ;; one attribute of an object changed from the value it holds to another: the
+      ;; request names no entity — the object is its scope (a header), to which the
+      ;; store narrows the request's token (co.fwoar.moldable.change)
+      "change" (let [value (fn [x] (cond (and (map? x) (:value? x)) (:object x)
+                                         (map? x) (:object x)
+                                         (and (string? x) (str/starts-with? x "=")) (subs x 1)
+                                         :else x))]
+                 (-> (dom/fetch-json (dom/api "change")
+                                     {:method "POST"
+                                      :headers {"Content-Type" "application/json"
+                                                "Moldable-Scope" (str (plain a))}
+                                      :body (js/JSON.stringify (clj->js {:attr (str (value b)) :old (value c) :new (value d)}))})
+                     (.then (fn [_] (pointer-doc! "") true))
+                     (.catch (fn [e] (pointer-doc! (str "not changed: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'
       ;; (a field that accepts only what it offers is settled first: what was
       ;; typed becomes the value it names, or the sheet stays and says which is not one)

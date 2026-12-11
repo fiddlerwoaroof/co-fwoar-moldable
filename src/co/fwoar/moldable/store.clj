@@ -239,8 +239,11 @@
   natively (co.fwoar.moldable.ui/panes) -> {\"name\" \"title\" \"root\" \"problems\"
   \"state\" \"table\" \"regions\" \"source\"}, or nil if there is none. Takes what
   `page` takes, and is drawn with the same capabilities (*given*); a pane with no
-  native form carries the HTML `page` would draw for it."
-  [snapshot name given grant]
+  native form carries the HTML `page` would draw for it. With `known-tokens` ({uid
+  token}; {} from a port that keeps panes and holds none yet) its panes say their
+  tokens and those the port holds are left out (co.fwoar.moldable.ui/panes)."
+  ([snapshot name given grant] (panes snapshot name given grant nil))
+  ([snapshot name given grant known-tokens]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
           doc  (read-doc name)
@@ -252,11 +255,12 @@
                                                          :cache output-cache
                                                          :doc-key (hash [name (hash text) (library-stamp)])
                                                          :authority (or (:authority (meta grant)) mg/*granted*)
-                                                         :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                         :state (into {} (for [[k v] given] [(keyword k) v]))}
+                                                 (when known-tokens {:known-tokens known-tokens})))))]
       (cond-> (assoc out "name" name "source" text)
         (seq (get out "problems"))
         (update "problems" into (for [{:keys [path message]} problems]
-                                  {"path" (mapv pr-str path) "message" message}))))))
+                                  {"path" (mapv pr-str path) "message" message})))))))
 
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON

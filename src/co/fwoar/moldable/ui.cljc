@@ -306,6 +306,11 @@
     [:copy text]        put text on the clipboard
     [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
+  and the one that changes the graph from a view:
+    [:change object attribute from to]
+                        change one attribute of an object from the value it holds
+                        (`from`; nil for none) to another (`to`; nil to take it
+                        away) — refused when it no longer holds `from`
   An application adds its own with `extend-table!`."
   {:assign           {:doc "put a value in a slot" :arity 2}
    :unassign         {:doc "empty a slot" :arity 1}
@@ -318,6 +323,7 @@
    :schema-declare   {:doc "declare a kind of object: all its attributes at once" :arity 1}
    :fact-assert      {:doc "assert a fact" :arity 2}
    :fact-retract     {:doc "retract a fact" :arity 3}
+   :change           {:doc "change one attribute of an object, from the value it holds to another" :arity 4}
    :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
    :show-home        {:doc "show the home page" :arity 0}
@@ -385,6 +391,12 @@
                     :do [[:fact-assert :object :fact]]}
     :fact-retract  {:doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
                     :do [[:fact-retract :object :attribute :value]]}
+    ;; one attribute of the object a view presents, from the value the view saw to
+    ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
+    ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"]
+    :change        {:doc "Change an attribute of an object, from one value to another"
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any]]
+                    :do [[:change :object :attribute :from :to]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
@@ -1904,6 +1916,12 @@
                            (let [held (get (:state env) (second v))]
                              (when (some? held) (str (if (value? held) (subs held (count value-mark)) held))))
                            v)
+                 ;; a command: an argument written [:state slot] is what the slot holds
+                 ;; (so a view's button can act on the object the view presents:
+                 ;; [:change [:prop :object] …], the prop given as a slot)
+                 :command (if (vector? v)
+                            (into [(first v)] (map #(if (state-ref? %) (get (:state env) (second %)) %)) (rest v))
+                            v)
                  v)]))))
 
 (defn- context
@@ -2157,7 +2175,7 @@
                                       [] (:ui/layout doc))))]
     (if problems
       {:problems problems}
-      {:env    (-> (dissoc env :next-records :prev-records)
+      {:env    (-> (dissoc env :next-records :prev-records :known-tokens)
                    (assoc :design? false :sources (bind-sources (:db snapshot) (:ui/sources doc) state)
                           :layout (:ui/layout doc) :provided (volatile! {}) :once (volatile! {})))
        :layout (:ui/layout doc)})))
@@ -2440,7 +2458,7 @@
     (sequential? x) (mapv realize-pane x)
     :else           x))
 
-(defn- pane
+(defn- pane*
   "A node's pane: {\"tag\" \"kind\" \"path\" (its place in the document's own layout,
   when it has one) \"of\" (the composite it was expanded from) \"props\"}, then what
   its component's `:pane` adds — a container's \"children\" and a text
@@ -2464,8 +2482,46 @@
                       :text      {"text" (mapv str children)}
                       {})
                     (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
-             (assoc base "html" (draw (dissoc env :next-records :prev-records) node)))
+             (assoc base "html" (draw (dissoc env :next-records :prev-records :known-tokens) node)))
            (scoped-pane (record-scope node)))))))
+
+(defn- record-token
+  "What names one drawing of a node, for whoever holds it to say so: made of the
+  node's cache key, so it is the same exactly while the server would reuse it."
+  [k]
+  (when k (str (hash k) ":" (hash (vec (reverse k))))))
+
+(defn- pane
+  "A node's pane (`pane*`) — and, where the caller keeps panes (`:known-tokens` in
+  `env`), an output record too: it says its \"uid\" and \"token\"."
+  [env node]
+  (let [p (pane* env node)]
+    (if-let [tok (and (:known-tokens env) (map? p) (record-uid node) (record-token (cache-key env node)))]
+      (assoc p "uid" (record-uid node) "token" tok)
+      p)))
+
+(def ^:private never-panes
+  "Keys of a pane under which no pane is: what it was written with, and a text's tree."
+  #{"props" "doc" "table"})
+
+(defn- strip-known-panes
+  "A pane tree with every pane the caller already holds — its (uid, token) in
+  `known-tokens` — left out: {\"uid\" \"token\" \"reuse\" true} in its place,
+  wherever in the tree it is (a child, a tile's view, an inspector's)."
+  [x known-tokens]
+  (cond
+    (map? x)
+    (let [uid (get x "uid")
+          tok (get x "token")]
+      (if (and uid tok (= tok (get known-tokens uid)))
+        {"uid" uid "token" tok "reuse" true}
+        (reduce-kv (fn [m k v]
+                     (if (and (coll? v) (not (never-panes k)))
+                       (assoc m k (strip-known-panes v known-tokens))
+                       m))
+                   x x)))
+    (vector? x) (mapv #(strip-known-panes % known-tokens) x)
+    :else x))
 
 (defn- pane-instance
   "The pane of one more node (see `instance`); a node with problems is a pane
@@ -2490,19 +2546,26 @@
   order: a port puts each in its place)}. Takes what `render` takes; a
   document with problems has no root, and no graph means no root either. The
   HTML island of a pane is exactly what `render` draws for that node, and a port
-  drawing every pane as its island draws what `render` draws."
+  drawing every pane as its island draws what `render` draws.
+
+  With `:known-tokens` ({uid token}, or {}: the caller keeps panes) each pane that
+  can be kept says its \"uid\" and \"token\" — the same exactly while it would be
+  drawn the same — and one the caller says it holds is left out, {\"uid\" \"token\"
+  \"reuse\" true} in its place: the caller puts back the pane it has."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library cache doc-key cap-version authority stats] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
    (let [problems (check doc library)
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
          state    (state doc given)
          regions  (volatile! {})
+         ;; a tree whose panes say their tokens is kept apart from one whose do not
+         mode     (if known-tokens :pane-records :pane)
          root     (when (and (empty? problems) snapshot)
                     (let [{expanded :doc} (expand doc library)
                           dkey (or doc-key [(hash doc) (db-identity library)])
                           auth (if (contains? opts :authority) authority g/*granted*)
                           base {:snapshot snapshot
-                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats)
+                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
                                 :layout   (:ui/layout expanded)
                                 :provided (volatile! {})
                                 :once     (volatile! {})
@@ -2510,6 +2573,7 @@
                                 :pages    (volatile! {})
                                 :state    state
                                 :design?  false
+                                :known-tokens known-tokens
                                 :doc      doc
                                 :doc-key  dkey
                                 :cap-version cap-version
@@ -2517,19 +2581,20 @@
                                 :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
                                 :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
                           env  (if cache
-                                 (merge base (begin-redisplay cache :pane dkey stats))
+                                 (merge base (begin-redisplay cache mode dkey stats))
                                  base)
                           out  (pane env (:ui/layout expanded))]
                       (when cache
-                        (end-redisplay! cache :pane dkey env))
+                        (end-redisplay! cache mode dkey env))
                       out))]
      (cond-> {"title"    title
               "state"    (plain state)
               "table"    (table (if (seq problems) {} doc) (:db snapshot) library)
               "problems" (vec (for [{:keys [path message]} problems]
                                 {"path" (mapv pr-str path) "message" message}))
+              ;; (named from the whole tree: a region the caller holds is still one)
               "regions"  (vec (region-names root))}
-       root (assoc "root" root)))))
+       root (assoc "root" (if (seq known-tokens) (strip-known-panes root known-tokens) root))))))
 
 (defn vocabulary
   "Every component a document may use, as plain data for a designer's palette and
