@@ -216,7 +216,9 @@
             (is (re-find #"(?s)<details class=\"ui-details ui-internal\">.*href=\"/ui/describe\"" html))
             (is (not (re-find #"(?s)href=\"/ui/describe\".*<details class=\"ui-details ui-internal\">" html))))
           (testing "the ways to a new one are commands: what each lacks it asks for"
-            (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;ask-for-ui&quot;]\">Ask for a UI…</button>"))
+            (is (str/includes? html (str "<button class=\"ui-button ui-disabled\" data-command=\"[&quot;ask-for-ui&quot;]\""
+                                         " data-command-disabled=\"\" aria-disabled=\"true\" disabled>Ask for a UI…</button>"))
+                "drawn disabled from the first: there is no model here to ask (ticket:91b3073d)")
             (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;design-ui&quot;]\">Design a new UI…</button>"))
             (is (= [["name" "any"]] (get-in page ["table" "commands" "design-ui" "args"])))
             (is (= ["design"] (get-in page ["table" "commands" "design-ui" "ops"])) "only for a session that may design")

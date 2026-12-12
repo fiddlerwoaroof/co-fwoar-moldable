@@ -2564,6 +2564,61 @@
           (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
           (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))
 
+(deftest a-disabled-gadget-is-drawn-disabled
+  ;; ticket:91b3073d: the first paint shows it, with no script — the marks are the
+  ;; ones the browser's command loop makes, so it takes them away again
+  (adapt!)
+  (let [doc  {:ui/title "People"
+              :ui/state {:who nil}
+              :ui/commands {:rename {:doc "Rename" :args [] :do [[:clear :who]] :ops ["edit"]}
+                            :visit  {:doc "Visit" :args [] :do [[:clear :who]]
+                                     :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                            :inputs [[:state :who]]}}
+                            :pick   {:doc "Choose" :args [] :do [[:clear :who]]}}
+              :ui/layout [:stack
+                          [:button {:command [:rename] :label "Rename"}]
+                          [:button {:command [:visit] :label "Visit"}]
+                          [:button {:command [:pick] :label "Pick"}]]}
+        snap {:db db :schema {}}
+        html (fn [ops state] (binding [ui/*operations* ops] (:html (ui/render snap doc {:state state}))))
+        button (fn [h label] (let [end (str/index-of h (str ">" label "<"))]
+                               (subs h (str/last-index-of h "<button" end) end)))
+        off? (fn [h label] (str/includes? (button h label) " data-command-disabled=\"\" aria-disabled=\"true\" disabled"))]
+    (testing "by the session's operations and by the state"
+      (let [h (html ["read"] {})]
+        (is (off? h "Rename")) (is (off? h "Visit")) (is (not (off? h "Pick")))
+        (is (str/includes? (button h "Rename") "class=\"ui-button ui-disabled\"") "the class follows its own"))
+      (let [h (html ["read" "edit"] {:who "ada"})]
+        (is (not (off? h "Rename"))) (is (not (off? h "Visit")))
+        (is (not (str/includes? h "ui-disabled"))))
+      (is (not (off? (html nil {}) "Rename")) "where the session's operations are not said, nothing is held back")
+      (is (off? (html nil {}) "Visit")))
+    (testing "the marks, on what a component drew"
+      (let [mark #(ui/disabled-html % ["go" "v.w"])]
+        (is (= "<a data-command=\"[&quot;go&quot;,1]\" data-command-disabled=\"\" aria-disabled=\"true\" class=\"ui-disabled\">x</a>"
+               (mark "<a data-command=\"[&quot;go&quot;,1]\">x</a>")) "not a control: no `disabled`")
+        (is (= "<input class=\"ui-disabled\" data-value-command=\"[&quot;v.w&quot;]\" data-command-disabled=\"\" aria-disabled=\"true\" disabled/>"
+               (mark "<input class=\"\" data-value-command=\"[&quot;v.w&quot;]\"/>")))
+        (doseq [same ["<button data-command=\"[&quot;gone&quot;]\">x</button>"
+                      "<button hidden data-when-command=\"go\" data-command=\"[&quot;go&quot;]\">x</button>"
+                      "<button disabled data-command=\"[&quot;go&quot;]\">x</button>"
+                      "<p title=\"data-command=&quot;[&amp;quot;go&amp;quot;]&quot;\">x</p>"]]
+          (is (= same (mark same))))
+        (is (= (mark "<i><b data-command=\"[&quot;go&quot;]\">x</b></i>")
+               (mark (mark "<i><b data-command=\"[&quot;go&quot;]\">x</b></i>"))) "marked once")
+        (is (str/includes? (mark "<button title=\"is disabled now\" data-form-command=\"[&quot;go&quot;]\">x</button>")
+                           " disabled>") "a value is not an attribute")))
+    (testing "a kept drawing is the drawing of what was enabled"
+      (let [cache (ui/make-output-cache)
+            draw  (fn [ops] (binding [ui/*operations* ops] (:html (ui/render snap doc {:state {} :cache cache :doc-key "d"}))))]
+        (is (off? (draw ["read"]) "Rename"))
+        (is (not (off? (draw ["read" "edit"]) "Rename")) "not the record kept for another session")
+        (is (off? (draw ["read"]) "Rename"))))
+    (testing "the records and the panes' islands say it as the page does"
+      (binding [ui/*operations* ["read"]]
+        (is (= (:html (ui/render snap doc {}))
+               (str "<div class=\"ui-root\">" (ui/record->html (:records (ui/render-records snap doc {}))) "</div>")))))))
+
 (deftest a-document-as-of-a-moment-is-never-drawn-over-the-present
   (let [db   (d/db-with (d/empty-db) [{:thing/name "now"}])
         doc  {:ui/title "t" :ui/state {:when nil} :ui/as-of :when
