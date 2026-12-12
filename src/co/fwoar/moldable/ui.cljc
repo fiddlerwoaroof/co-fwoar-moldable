@@ -94,11 +94,17 @@
   :given — whatever else whoever is drawing passed to `render` (:text, :listing,
   :search, :models …) — so what a capability reads, it reads under the authority of the
   one drawing. The framework has :place and :inspect; an application adds its
-  own (a page drawn, a search) before the components that need them."
-  [need doc make]
+  own (a page drawn, a search) before the components that need them.
+
+  `opts`: `:arrives?` true of a capability whose answers come to whoever draws
+  over time (a browser fetches them, and draws again): what a component that
+  needs it drew is kept only by a drawing that says which answers it holds
+  (`render`'s :cap-version), as for the gated needs of `cache-key`."
+  ([need doc make] (capability! need doc make nil))
+  ([need doc make opts]
   {:pre [(keyword? need) (string? doc) (ifn? make)]}
-  (swap! capabilities assoc need {:doc doc :make make})
-  need)
+  (swap! capabilities assoc need (cond-> {:doc doc :make make} (:arrives? opts) (assoc :arrives? true)))
+  need))
 
 (def prop-types
   "What a published prop may hold: :string, :number, :numbers (a vector of positive
@@ -1293,15 +1299,21 @@
   (let [m   (meta node)
         uid (:ui/uid m)]
     (when (and uid (not (:design? env)) (:snapshot env))
-      (let [{:keys [slots needs]} (:ui/deps m)]
+      (let [{:keys [slots needs]} (:ui/deps m)
+            ;; the framework's own, and what an application said of its capabilities
+            gated? (some #(or (gated-needs %) (:arrives? (@capabilities %))) needs)
+            ;; what finds views as it draws (an inspector) draws components this node
+            ;; does not name, with needs of their own: its drawing is of the answers
+            ;; held too, wherever whoever draws says which those are
+            finds? (contains? (set needs) :inspect)]
         (when (and (not (some uncacheable-needs needs))
-                   (or (not (some gated-needs needs))
+                   (or (not gated?)
                        (some? (:cap-version env))))
           [(snapshot-token (:snapshot env))
            (:doc-key env)
            uid
            (:authority env)
-           (when (some gated-needs needs) (:cap-version env))
+           (when (or gated? finds?) (:cap-version env))
            (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
 
 (defn- named-editor
