@@ -419,9 +419,12 @@
                     :do [[:fact-retract :object :attribute :value]]}
     ;; one attribute of the object a view presents, from the value the view saw to
     ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
-    ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"]
+    ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"];
+    ;; one that leaves the new value out has it asked for as a value of that attribute
+    ;; ({:of :attribute}: the view that edits what the attribute holds, else a menu of the
+    ;; values its schema lists, else a field — `signature-view`)
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
-                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any]]
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute}]]
                     :do [[:change :object :attribute :from :to]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:unlisted true :doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
@@ -847,11 +850,19 @@
     :else
     (let [specs     (effect-specs)
           ;; [name type], and for a value the kind it is ([name :any "routes"]: what a
-          ;; view that :edits that kind is found by, as a prop's :is)
+          ;; view that :edits that kind is found by, as a prop's :is) — or whose it is:
+          ;; [name :any {:of other}], a value of the attribute another argument names
+          ;; (`attribute-kinds`: its kind is read from that attribute when it is asked for)
+          named     (when (sequential? (:args c [])) (set (keep #(when (vector? %) (first %)) (:args c []))))
           args-ok?  (and (sequential? (:args c []))
                          (every? #(and (vector? %) (<= 2 (count %) 3) (every? keyword? (take 2 %))
                                        (or (= 2 (count %))
-                                           (and (string? (nth % 2)) (seq (nth % 2)) (= :any (second %)))))
+                                           (and (= :any (second %))
+                                                (let [kind (nth % 2)]
+                                                  (or (and (string? kind) (seq kind))
+                                                      (and (map? kind) (= [:of] (keys kind))
+                                                           (contains? named (:of kind))
+                                                           (not= (first %) (:of kind))))))))
                                  (:args c [])))
           arg-names (when args-ok? (set (map first (:args c []))))]
       (concat
@@ -890,7 +901,7 @@
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?
-         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"])"}])
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}])"}])
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
        (when (and (contains? c :keys) (nil? (normalize-keys (:keys c))))
@@ -4329,15 +4340,49 @@
   "A view that :edits a kind of value, made ready to be shown: it is given the
   value as it stands, as written (its :value prop). -> {:title :doc (a document
   to draw) :value (the live source the edited value is read from)}. Given a
-  name (`as`), the instance is called that and its value is read under it."
+  name (`as`), the instance is called that and its value is read under it.
+  `given` is what else is known where the value is asked for ({prop value}: a
+  command's other arguments, by name — the object, the attribute the value is
+  of): the view is given each it has a prop for, so it can edit by more than the
+  value alone."
   ([tag d value] (edit-view tag d value nil))
-  ([tag d value as]
+  ([tag d value as] (edit-view tag d value as nil))
+  ([tag d value as given]
    (let [{:keys [from relation]} (get (:sources d) (:value d))]
      {:title (or (:title d) (name tag))
       :doc   {:ui/title  (or (:title d) (name tag))
-              :ui/layout [tag (cond-> (if (and (contains? (:props d) :value) (some? value)) {:value value} {})
+              :ui/layout [tag (cond-> (into {} (for [[k v] given
+                                                     :let [k (keyword (name k))]
+                                                     :when (and (some? v) (not (#{:value :as} k))
+                                                                (contains? (:props d) k))]
+                                                 [k v]))
+                                (and (contains? (:props d) :value) (some? value)) (assoc :value value)
                                 as (assoc :as as))]}
       :value (live-name (or as from) relation)})))
+
+(defn attribute-kinds
+  "What a value of an attribute is, read from the attribute as the graph has it
+  (the schema's attributes are entities: :attr/ident …) -> {:ident keyword
+  :kinds [kind ...] :values? (whether the schema lists the values it may hold)},
+  or nil where the graph has no such attribute. The kinds are what a view that
+  :edits a value of it is looked for by, the most particular first: what the
+  attribute is for (its :attr/role — \"text\", \"title\" …), \"choice\" where
+  its values are listed (:attr/values), then what it holds (:attr/kind: \"ref\"
+  or \"value\"). `attribute` is its name as written (\":task/status\") or a
+  keyword. Nothing here knows an attribute by name."
+  [db attribute]
+  (let [text  (str/trim (str (if (keyword? attribute) (subs (str attribute) 1) attribute)))
+        text  (if (str/starts-with? text ":") (subs text 1) text)
+        ident (when (seq text) (keyword text))
+        of    (fn [a] (try (vec (sort (map (comp str first)
+                                           (g/run-query db (pr-str [:find '?v :where ['?s :attr/ident ident] ['?s a '?v]])))))
+                           (catch #?(:clj Exception :cljs :default) _ nil)))]
+    (when (and db ident)
+      (let [kind (of :attr/kind) role (of :attr/role) values (of :attr/values)]
+        (when (or (seq kind) (seq role) (seq values))
+          {:ident   ident
+           :values? (boolean (seq values))
+           :kinds   (vec (distinct (concat role (when (seq values) ["choice"]) kind)))})))))
 
 (defn- drawn-natively?
   "Is a view made only of components a native port draws (none an HTML island)?
@@ -4407,7 +4452,17 @@
   that :edits that kind, found in the same library: the view stands in the sheet
   in the field's place, given the value as it stands, and the argument is read
   from the view's own live source. (`:native?`: only an editing view a native
-  port can draw; an HTML island would leave it nothing to read.)"
+  port can draw; an HTML island would leave it nothing to read.) The view is
+  also given, where it has props of those names, the command's other arguments
+  as it has them.
+
+  A value of the attribute another argument names ([name \"any\" {\"of\"
+  argument}], as the `change` command's new value is) says no kind of its own:
+  what it is is read from that attribute as the graph has it
+  (`attribute-kinds`), and it is asked for through the first view that edits one
+  of those kinds; where there is none and the schema lists the attribute's
+  values, in a menu of them; else in a plain field — as it is while the command
+  does not yet say which attribute."
   ([db doc specs supplied title] (signature-view db doc specs supplied title nil))
   ([db doc specs supplied title {:keys [library native?]}]
    (let [table (types-of-table doc db)
@@ -4418,10 +4473,24 @@
                       (fn [i [arg type kind]]
                         (let [node (keyword (str "arg-" i))
                               held (not-empty (str (get supplied (str arg))))
+                              value? (= "any" (str type))
+                              ;; a value of the attribute another argument names ({:of
+                              ;; argument}): what it is is read from that attribute
+                              of    (when (and value? (map? kind)) (some-> (or (get kind "of") (get kind :of)) name))
+                              attr  (when of (attribute-kinds db (get supplied of)))
+                              kinds (cond (string? kind) [kind] attr (:kinds attr))
+                              ;; what else the command has: an editing view is given
+                              ;; each it has a prop for
+                              others (into {} (for [[k v] supplied
+                                                    :when (and (not= (str k) (str arg)) (seq (str v)))]
+                                                [(keyword (str k)) (str v)]))
                               ;; the view that edits a value of this kind, named for the argument
-                              editor (when-let [[tag d] (and kind (= "any" (str type)) (editing library kind))]
-                                       (when (or (not native?) (drawn-natively? library d))
-                                         (edit-view tag d held node)))
+                              editor (when value?
+                                       (some (fn [k]
+                                               (when-let [[tag d] (editing library k)]
+                                                 (when (or (not native?) (drawn-natively? library d))
+                                                   (edit-view tag d held node others))))
+                                             kinds))
                               [tag d] (when-not (value-type? type)
                                         (accepting-type library table root-type (str type)))
                               {:keys [from relation]} (when d (get (:sources d) (:value d)))]
@@ -4429,6 +4498,20 @@
                             editor
                             {:arg (str arg) :live (:value editor)
                              :node [:stack [:label (str arg)] (:ui/layout (:doc editor))]}
+
+                            ;; no view edits it, and the attribute's schema lists the
+                            ;; values it may hold: a menu of them, beginning on what
+                            ;; the command already has
+                            (:values? attr)
+                            (let [options (keyword (str "arg-" i "-options"))
+                                  had     (keyword (str "arg-" i "-held"))]
+                              {:arg (str arg) :live (live-name node :value)
+                               :sources (cond-> {options {:query [:find '?v :where
+                                                                  ['?s :attr/ident (:ident attr)]
+                                                                  ['?s :attr/values '?v]]}}
+                                          held (assoc had {:query [:find '?v :in '$ '?v] :inputs [held]}))
+                               :node [:menu (cond-> {:as node :label (str arg) :source options}
+                                              held (assoc :initial had))]})
 
                             ;; a view accepts the type: it is the argument's field
                             (and d from relation)
@@ -4446,13 +4529,13 @@
                             :else
                             (let [options (keyword (str "arg-" i "-options"))]
                               {:arg (str arg) :live (live-name node :value)
-                               :source [options {:query [:find '?e :where ['?e :entity/isa (str type)]]}]
+                               :sources {options {:query [:find '?e :where ['?e :entity/isa (str type)]]}}
                                :node [:field (cond-> {:as node :label (str arg) :source options :strict true}
                                                held (assoc :value held))]}))))
                       specs))]
      {:title title
       :doc   {:ui/title   title
-              :ui/sources (into {} (keep :source fields))
+              :ui/sources (into {} (mapcat :sources fields))
               :ui/layout  (into [:stack] (map :node fields))}
       :args  (into {} (for [{:keys [arg live]} fields] [arg live]))})))
 
