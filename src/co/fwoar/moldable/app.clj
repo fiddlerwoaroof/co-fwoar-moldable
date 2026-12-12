@@ -488,7 +488,7 @@
          "<link rel=\"stylesheet\" href=\"/measures.css\"></head>\n"
          "<body class=\"moldable-app\"><div id=\"shell\">" html "</div>\n"
          "<script type=\"application/json\" id=\"shell-ui\">"
-         (str/replace (json/write-str {"table" table}) "</" "<\\/")
+         (store/script-data {"table" table})
          "</script>\n<script src=\"/moldable.js\"></script></body></html>\n")))
 
 ;; ---------------------------------------------------------------- the handler

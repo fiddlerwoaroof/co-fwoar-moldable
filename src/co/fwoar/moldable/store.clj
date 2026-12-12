@@ -16,6 +16,7 @@
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as mg]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.ui :as ui])
@@ -27,6 +28,15 @@
          :builtin {}
          :builtin-components {}
          :declare-hint "declare it among the graph's types"}))
+
+(defn script-data
+  "A value as the text of a page's script data block (`<script type=\"application/json\">`:
+  the command table a frame's routes run on, what a page's document says for its script).
+  Written by the framework's one writer (co.fwoar.moldable.json: a slash and a character
+  beyond ASCII as themselves), and then guarded for where it stands: `</` is written
+  `<\\/`, which JSON reads as the same text, so nothing in the value can end the element."
+  [x]
+  (str/replace (mjson/write x) "</" "<\\/"))
 
 (defn configure!
   "Say where the UIs are kept: `:dir` (fn []) -> the directory (asked each time,
