@@ -416,6 +416,27 @@
           (is (= ["Grace" "Ada"] (names t)))
           (is (not (str/includes? t "g-more"))))
         (is (str/ends-with? ((tables {}) 2) "<p class=\"g-more mono\">showing 1 of 2 rows</p>"))))
+    (testing "a port is told how a table stands where a slot holds it: its rows as drawn, in that order, and gadgets for the headings and for more"
+      (let [title #(get-in % [0 "title"])
+            t     (nth (kids {}) 1)]
+        (is (= ["Ada" "Grace"] (map title (get t "rows"))))
+        (is (= {"column" 1 "desc" false "shown" 2 "total" 2} (select-keys (get t "order") ["column" "desc" "shown" "total"])))
+        (is (= [{"class" "push-button" "activate" ["set-slot" "order" "=0 asc"]}
+                {"class" "push-button" "activate" ["set-slot" "order" "=1 desc"]}]
+               (get-in t ["order" "heads"]))
+            "the commands the HTML's headings carry")
+        (is (nil? (get-in t ["order" "more"])))
+        (let [t (nth (kids {:order "=1 desc"}) 1)]
+          (is (= ["Grace" "Ada"] (map title (get t "rows"))))
+          (is (= ["set-slot" "order" "=1 asc"] (get-in t ["order" "heads" 1 "activate"]))))
+        (with-redefs [ui/view-rows 1]
+          (let [t (nth (kids {}) 1)]
+            (is (= ["Ada"] (map title (get t "rows"))) "no more rows than are drawn")
+            (is (= {"class" "push-button" "label" "more" "activate" ["set-slot" "order" "=1 asc 2"]} (get-in t ["order" "more"])))
+            (is (= [1 2] ((juxt #(get % "shown") #(get % "total")) (get t "order")))))
+          (is (= 2 (count (get (nth (kids {:order "=1 desc 2"}) 1) "rows")))))
+        (is (nil? (get (nth (kids {}) 2) "order")) "with no slot the pane says no order: a port sorts what it has")
+        (is (nil? (get (nth (kids {}) 0) "order")) "nor does a table with no views")))
     (testing "a port is given every row: a cell shown by a view is its presentation, with the view's pane"
       (let [rows (get (nth (kids {}) 1) "rows")]
         (is (= 2 (count rows)))
@@ -654,13 +675,21 @@
         (let [p (pane {} {})]
           (is (= [true true] (map #(contains? % "pane") (get p "views"))))
           (is (nil? (get p "tabs")))))
+      (testing "a view can be molded where it is: its gadget's command opens the designer on it, with the object in hand (ticket:2240f78f)"
+        (let [p (pane {} {})]
+          (is (= [{"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-card" "=ada"]}
+                  {"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-line" "=ada"]}]
+                 (map #(get % "design") (get p "views"))))
+          (is (= {"unlisted" true "doc" "Design this view" "args" [["view" "any"] ["object" "any"]]
+                  "do" [["design" "view" "object"]] "ops" ["design"]}
+                 (get-in (ui/table {}) ["commands" "design-view"]))
+              "only for a session that may design")))
       (finally (swap! ui/registry dissoc :test-mark)))))
 
 (deftest a-value-that-says-its-kind-is-asked-for-through-the-view-that-edits-it
   (adapt!)
   (let [snap  {:db db :schema {}}
-        ;; two views that edit a kind of value: one of gadgets a port draws, one an
-        ;; HTML island
+        ;; two views that edit a kind of value: prose in a box, rows in a grid
         lib   {:prose-editor {:doc "prose, in a box of several lines" :edits "prose" :title "Prose"
                               :props {:value {:type :string}}
                               :value :edited
@@ -695,20 +724,34 @@
     (testing "with no library given, as before: a field for each"
       (is (= (ui/signature-view db nil (mapv #(vec (take 2 %)) specs) held "File it")
              (ui/signature-view db nil specs held "File it"))))
-    (testing "a port's sheet holds the view as panes; one it could not draw (an HTML island) is a plain field there"
+    (testing "a port's sheet holds the view as panes: a box, a grid"
       (let [tree    (ui/accept-panes snap lib :file {"detail" {"value" "as it was"} "rows" {"value" "[]"}} {:specs specs :doc "File it"})
             gadgets (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")))
             by-live (into {} (for [g gadgets] [(get g "live") g]))]
         (is (= args (get tree "args")))
         (is (= ["text-area" "as it was"] ((juxt #(get % "class") #(get % "value")) (by-live "arg-1/value"))))
         (is (= "text-area" (get (by-live "arg-2/value") "class")))
-        (is (= ["text-field" "[]"] ((juxt #(get % "class") #(get % "value")) (by-live "arg-3/value"))))))
+        (is (= ["grid" "[]"] ((juxt #(get % "class") #(get % "value")) (by-live "arg-3/value"))))))
     (testing "the view by itself, for a port: its panes and where its value is read"
       (let [tree (ui/edit-panes snap lib "prose" "said" {})]
         (is (= "Prose" (get tree "title")))
         (is (= "box/value" (get tree "value")))
         (is (= "said" (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")) first (#(get % "value"))))))
-      (is (nil? (ui/edit-panes snap lib "rows" "[]" {})) "an island holds nothing a port could read")
+      (testing "a grid is a gadget of its own class: its columns, each row's cells as text, the rows as written"
+        (let [tree (ui/edit-panes snap lib "rows" "[[\"x\" \"y\"] [\"z\"]]" {})]
+          (is (= "table/value" (get tree "value")))
+          (is (= {"class" "grid" "live" "table/value" "value" "[[\"x\" \"y\"] [\"z\"]]"
+                  "columns" [{"name" "a"} {"name" "b"}] "rows" [["x" "y"] ["z" ""]]}
+                 (get-in tree ["root" "gadget"])))))
+      (testing "a view made of an HTML island holds nothing a port could read"
+        (try
+          (ui/register! :zz-island {:kind :island :doc "html only" :props {} :render (fn [_ _ _] "<div/>")})
+          (is (nil? (ui/edit-panes snap (assoc lib :odd-editor {:doc "odd" :edits "odd" :title "Odd" :value :edited
+                                                                :props {:value {:type :string}}
+                                                                :sources {:edited {:from :box :relation :value}}
+                                                                :layout [:stack [:field {:as :box}] [:zz-island]]})
+                                    "odd" "x" {})))
+          (finally (swap! ui/registry dissoc :zz-island))))
       (is (nil? (ui/edit-panes snap lib "no-such" nil {}))))
     (testing "an instance named in a document is read as any component that provides data"
       (let [doc {:ui/title "t"
@@ -1214,8 +1257,7 @@
       (let [lst (get-in (tree {}) ["root" "children" 1 "children" 1])]
         (is (= ["who"] (get lst "waiting")))
         (is (not (contains? lst "items")))))
-    (testing "a pane with no native drawing is an HTML island (a file to import); a piece of Markdown text is a document, as a page's is"
-      (is (nil? (:pane (@ui/registry :import))))
+    (testing "a piece of Markdown text is a document, as a page's is"
       (is (nil? (get md "html")))
       (is (= ["p" {} "some " ["em" {} "text"]] (nth (get md "doc") 2))))
     (testing "a page's Markdown is its document, as data a port draws: the tree, keyword-free"
@@ -1501,8 +1543,9 @@
 
 (deftest components-require-pane-data-unless-marked-island-and-share-prepare-model
   (is (empty? (ui/check-components)) "every framework component has pane data or is :kind :island")
-  (is (= #{:import :grid}
-         (set (for [[tag {:keys [kind]}] @ui/registry :when (= :island kind)] tag))))
+  (is (= #{}
+         (set (for [[tag {:keys [kind]}] @ui/registry :when (= :island kind)] tag)))
+      "none of the framework's own is HTML only (:import and :grid are gadgets: ticket:2240f78f)")
   (testing "register! derives :render and :pane from one :prepare model, and check-components catches missing pane data"
     (try
       (ui/register! :zz-missing-pane {:kind :control :doc "bad" :props {} :render (fn [_ _ _] "<div/>")})
@@ -2198,3 +2241,61 @@
       (is (str/starts-with? (trees 2) "<ul class=\"g-tree ui-tree-views\"><li><a class=\"wl g-ent\""))
       (is (nil? (get-in (nth kids 2) ["nodes" 0 "pane"]))))))
 
+(deftest a-grid-and-a-file-to-import-are-gadgets
+  (adapt!)
+  (testing "a grid's rows as written, made of what its cells hold"
+    (let [cols [{"name" "pattern"} {"name" "fixed" "edn" true}]]
+      (is (= "[[\"/x\" {:page \"index\"}] [\"/y\"]]"
+             (ui/grid-value cols [["/x" "{:page \"index\"}"] ["/y" "nil"] ["" ""]]))
+          "a cell of data is read; empty cells at a row's end and empty rows are left out")
+      (is (= "[[\"a\" \"{:not\"]]" (ui/grid-value cols [["a" "{:not"]])) "what does not read is its text")
+      (is (= "[[\"\" 3]]" (ui/grid-value cols [["" "3"]])) "an empty cell before a full one stays")
+      (is (= "[]" (ui/grid-value cols [])))))
+  (testing "a column of data shows a cell as it is written; the HTML is drawn from the same gadget"
+    (let [doc  {:ui/title "t" :ui/layout [:grid {:as :g :columns ["a" ["b" :edn]] :rows "[[\"x\" {:k 1}]]"}]}
+          snap {:db db :schema {}}
+          pane (get (ui/panes snap doc {}) "root")
+          html (:html (ui/render snap doc {}))]
+      (is (= "control" (get pane "kind")))
+      (is (= {"class" "grid" "live" "g/value" "value" "[[\"x\" {:k 1}]]"
+              "columns" [{"name" "a"} {"name" "b" "edn" true}] "rows" [["x" "{:k 1}"]]}
+             (get pane "gadget")))
+      (is (str/includes? html "<input type=\"hidden\" class=\"ui-grid-value\" data-live=\"g/value\" value=\"[[&quot;x&quot; {:k 1}]]\" />"))
+      (is (str/includes? html "<td><input type=\"text\" spellcheck=\"false\" autocomplete=\"off\" data-edn value=\"{:k 1}\" /></td>"))
+      (is (str/includes? html "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button>"))))
+  (testing "importing: the gadget that takes a file, and the mapping of the file held as a form"
+    (let [doc    {:ui/title "t" :ui/state {:file nil} :ui/layout [:import {:slot :file}]}
+          snap   {:db db :schema {}}
+          answer {"file" "people.csv" "count" 2 "columns" ["name" "born"] "sample" {"name" "Ada" "born" "1815"}
+                  "suggest" {"type" "person" "id" "name" "title" "name"
+                             "columns" [{"column" "name" "attr" "name" "as" "string" "use" true}
+                                        {"column" "born" "attr" "born" "as" "long" "use" true}]}}
+          given  {:import (fn [file] (when (= file "people.csv") answer))}
+          pane   (fn [state] (get (ui/panes snap doc {:state state :import (:import given)}) "root"))
+          html   (fn [state] (:html (ui/render snap doc {:state state :import (:import given)})))]
+      (is (= {"unsupported" true} (select-keys (get (ui/panes snap doc {}) "root") ["unsupported" "choose"]))
+          "where nothing reads files (the core on a device) it says so")
+      (let [p (pane {})]
+        (is (= {"class" "file-chooser" "label" "Choose a file: CSV, JSON, or a kind a plugin reads…" "file" ["set-slot" "file"]}
+               (get p "choose")))
+        (is (nil? (get p "send"))))
+      (is (= "gone.csv" (get (pane {:file "=gone.csv"}) "missing")))
+      (let [p (pane {:file "=people.csv"})]
+        (is (= "Another file…" (get-in p ["choose" "label"])))
+        (is (= ["people.csv" 2] [(get p "file") (get p "count")]))
+        (is (= [["type" "text-field" "person"] ["id" "option-pane" "name"] ["title" "option-pane" "name"]]
+               (map (juxt #(get % "field") #(get % "class") #(get % "value")) (get p "head"))))
+        (is (= [{"value" "name" "text" "name"} {"value" "born" "text" "born"} {"value" "#" "text" "(its row number)"}]
+               (get-in p ["head" 1 "options"])))
+        (is (= ["born" "1815" ["use:born" "attr:born" "as:born" "of:born" "many:born"]]
+               ((juxt #(get % "column") #(get % "sample") #(map (fn [g] (get g "field")) (get % "fields"))) (get-in p ["columns" 1]))))
+        (is (= "form:import/as:born" (get-in p ["columns" 1 "fields" 2 "live"])))
+        (is (= ["import-data" "people.csv"] (get-in p ["send" "activate"])))
+        (is (= 13 (count (get-in p ["send" "form"]))) "the button sends every field")
+        (is (= {"field" "use:name" "live" "form:import/use:name" "value" true "toggle" true}
+               (first (filter #(= "use:name" (get % "field")) (get-in p ["send" "form"]))))))
+      (let [h (html {:file "=people.csv"})]
+        (is (str/includes? h "<select data-field=\"id\"><option value=\"name\" selected>name</option><option value=\"born\">born</option><option value=\"#\">(its row number)</option></select>"))
+        (is (str/includes? h "<tr><td><input type=\"checkbox\" data-field=\"use:born\" checked></td><td>born</td><td class=\"mono\">1815</td>"))
+        (is (str/includes? h "<option value=\"long\" selected>long</option>"))
+        (is (str/includes? h "<button class=\"ui-button\" data-form-command=\"[&quot;import-data&quot;,&quot;people.csv&quot;]\">Import</button>"))))))

@@ -175,6 +175,18 @@
     (compare (double a) (double b))
     (compare (str/lower-case (str (json-value a))) (str/lower-case (str (json-value b))))))
 
+(defn- ordered
+  "A result's rows in the order a table shows them -> {:col :desc :rows}: by
+  column `sort` where it names one of the `width` there are (else the last),
+  `desc` where that is said (else: a column of numbers begins with the largest)."
+  [ctx kinds width rows sort desc]
+  (let [scol  (if (and (integer? sort) (< -1 sort width)) sort (dec width))
+        desc? (if (some? desc) (boolean desc) (boolean (and (seq rows) (number? (nth (first rows) scol nil)))))]
+    {:col scol :desc desc?
+     :rows (sort-by #(sort-key ctx (nth % scol nil) (nth kinds scol nil))
+                    (fn [a b] (cond-> (compare-keys a b) desc? -))
+                    rows)}))
+
 (defn- table
   "A result as a table: its first `max-rows` rows, sorted. Where there are more,
   a line under it says so and carries how many are shown and how many there are
@@ -204,11 +216,7 @@
                       (cond (str/starts-with? c "?") (subs c 1)
                             (str/starts-with? c "(") (first (str/split (subs c 1) #"[ )]"))
                             :else c))))
-        scol  (if (and (integer? sort) (< -1 sort (count cols))) sort (dec (count cols)))
-        desc? (if (some? desc) (boolean desc) (boolean (and (seq rows) (number? (nth (first rows) scol nil)))))
-        keyed (sort-by #(sort-key ctx (nth % scol nil) (nth kinds scol nil))
-                       (fn [a b] (cond-> (compare-keys a b) desc? -))
-                       rows)
+        {scol :col desc? :desc keyed :rows} (ordered ctx kinds (count cols) rows sort desc)
         offset (when (and (integer? offset) (pos? offset)) offset)
         limit (if (and (integer? limit) (pos? limit)) limit max-rows)
         shown (take limit (drop (or offset 0) keyed))
@@ -616,13 +624,28 @@
   in the order `cells` draws it. A cell is an entity's presentation (see
   `presentation`); a plain value in a column given a presentation type (`types`)
   is {\"object\" (the value as text) \"type\" \"value\" true \"text\" (the value)};
-  any other value is itself, as JSON would carry it. Throws on a bad query."
+  any other value is itself, as JSON would carry it. Throws on a bad query.
+
+  With `order` ({:sort column :desc :limit rows}, each as `render` takes it for a
+  table) the rows are those a table so sorted shows, in its order — the first
+  :limit of them where one is given — and the answer says how it stands:
+  :order {:col :desc :shown :total}."
   ([snapshot src inputs] (data-cells snapshot src inputs nil))
-  ([{:keys [db schema]} src inputs types]
+  ([snapshot src inputs types] (data-cells snapshot src inputs types nil))
+  ([{:keys [db schema]} src inputs types order]
    (let [{:keys [info rows]} (g/execute db src (or inputs []))
          ctx   (context db schema)
-         kinds (node-columns ctx info rows)]
-     {:columns (if info (mapv :name (:columns info)) [])
+         kinds (node-columns ctx info rows)
+         cols  (if info (mapv :name (:columns info)) [])
+         total (count rows)
+         stands (when order
+                  (let [{:keys [limit]} order
+                        {:keys [col desc] sorted :rows} (ordered ctx kinds (count cols) rows (:sort order) (:desc order))
+                        shown (if (and (integer? limit) (pos? limit)) (take limit sorted) sorted)]
+                    {:col col :desc desc :rows (vec shown)}))
+         rows  (if stands (:rows stands) rows)]
+     (cond->
+     {:columns cols
       :rows    (mapv (fn [r]
                        (vec (map-indexed
                              (fn [i v]
@@ -637,7 +660,8 @@
                                     "value" true "text" v'}
                                    :else v')))
                              r)))
-                     rows)})))
+                     rows)}
+       stands (assoc :order {:col (:col stands) :desc (:desc stands) :shown (count rows) :total total})))))
 
 (defn- round2 [x] (/ (Math/round (* 100.0 (double x))) 100.0))
 

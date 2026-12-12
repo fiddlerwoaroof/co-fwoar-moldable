@@ -2,8 +2,8 @@
 (ns co.fwoar.moldable.live
   "What changes in the browser without a redraw. A *live* source's rows are
   made here (`publish!`) and whatever follows it is marked: of the rows a
-  component drew under data-follows=<name>, those whose data-key is in the first
-  column are `active`. The :scroll-observer's source is one (the element being
+  component drew under data-follows=<name>, those whose data-key is the first of
+  the source's keys that any of them has are `active`. The :scroll-observer's source is one (the element being
   read); a folded list is remembered from page to page."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.dom :as dom :refer [$$]]))
@@ -32,18 +32,25 @@
   "A live source's rows, made here. Whatever follows it is brought up to date. A
   follower that is drawn from the rows (data-rows: the kind a `drawer!` was
   given for) is drawn again by its difference from the last drawing; of any
-  other, the rows a component drew under data-follows=<name> whose data-key is
-  in the first column are marked `active`."
+  other, the rows a component drew under data-follows=<name> are marked `active`
+  by their data-key: those called by the first of the source's keys — the first
+  column, in the rows' order, the most particular first — that any of the
+  follower's rows is called by. So a follower with several rows the source
+  names (a row of links, where the address shown is a route of its own and a UI
+  too) marks one of them."
   [source rows]
   (swap! live assoc source rows)
-  (let [keys (set (map (comp str first) rows))]
+  (let [keys (map (comp str first) rows)]
     (doseq [el ($$ js/document (str "[data-follows=\"" source "\"]"))]
       (if-let [draw (some->> (dom/data el "rows") (get @drawers))]
         (do (when-not (dom/drawn? el) (dom/remember! el)) ; it came drawn: the server's
             (dom/draw! el (draw rows el)))
         ;; its rows: what it holds, or itself where it is one row
-        (doseq [row (if (.hasAttribute el "data-key") [el] ($$ el "[data-key]"))]
-          (dom/class! row "active" (contains? keys (dom/data row "key"))))))))
+        (let [its   (if (.hasAttribute el "data-key") [el] ($$ el "[data-key]"))
+              named (set (map #(dom/data % "key") its))
+              key   (some named keys)]
+          (doseq [row its]
+            (dom/class! row "active" (and (some? key) (= key (dom/data row "key"))))))))))
 
 ;; ----------------------------------------------------------- watching the scroll
 

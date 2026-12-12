@@ -66,20 +66,6 @@
 
 (defn- live-name [] (or (some-> (mark) (dom/data "live")) "route/current"))
 
-(defn current!
-  "Say what is being shown: the page (its ref) and the part of the viewer it
-  belongs to (\"index\", \"graph\", \"ui\" …), either of which may be nil. It is
-  the router's live data: a row for each, keyed by the page's ref and by
-  \"route:<part>\" — and, where a UI is shown, by \"ui:<its name>\" (the list of
-  UIs is \"ui:\") — which whatever follows the router marks its own row by."
-  [part ref]
-  (let [cur (dom/current)]
-    (live/publish! (live-name)
-                   (cond-> []
-                     (seq ref)  (conj [ref (get cur "kind") (get cur "path")])
-                     (= "ui" (get cur "kind")) (conj [(str "ui:" (get cur "name")) "ui" nil])
-                     (seq part) (conj [(str "route:" part) (get cur "kind") (get cur "path")])))))
-
 ;; ------------------------------------------------------ address -> command
 
 (defn- path
@@ -88,6 +74,31 @@
   []
   (let [p (dom/path (js/decodeURIComponent (.-pathname js/location)))]
     (if (and (> (count p) 1) (str/ends-with? p "/")) (str/replace p #"/+$" "") p)))
+
+(defonce ^{:private true
+           :doc "What was last said to be shown ([part ref]): said again when the
+  address changes under it (a command's address follows it once it has run)."}
+  said (atom nil))
+
+(defn current!
+  "Say what is being shown: the page (its ref) and the part of the viewer it
+  belongs to (\"index\", \"graph\", \"ui\" …), either of which may be nil. It is
+  the router's live data (co.fwoar.moldable.routes/current-rows): a row for the
+  route itself where the address is one the table fixes (\"/m/ingest\":
+  \"route:ingest\"), a row for each of these, keyed by the page's ref and by
+  \"route:<part>\" — and, where a UI is shown, by \"ui:<its name>\" (the list of
+  UIs is \"ui:\") — which whatever follows the router marks its own row by. Where
+  nothing of the application's is shown (a search's results, an address with
+  nothing at it: no page, no part, no UI), the route says nothing either: what
+  is on the screen is not what the address names."
+  [part ref]
+  (reset! said [part ref])
+  (let [cur    (dom/current)
+        shown? (or (seq ref) (seq part) (= "ui" (get cur "kind")))]
+    (live/publish! (live-name)
+                   (routes/current-rows {"route" (when shown? (routes/own (table) (path)))
+                                         "ref" ref "part" part "kind" (get cur "kind")
+                                         "name" (get cur "name") "path" (get cur "path")}))))
 
 (defn dispatch!
   "Show what the address names: the route it fits says which command, and the
@@ -121,7 +132,10 @@
       (when (not= address (dom/path (.-pathname js/location)))
         (if (= "replace" how)
           (.replaceState js/history nil "" address)
-          (.pushState js/history nil "" address))))))
+          (.pushState js/history nil "" address))
+        ;; what is shown was said while the address was still the one before: the
+        ;; route's own row is of the address, so it is said again
+        (when-let [[part ref] @said] (current! part ref))))))
 
 ;; ------------------------------------------------------------------- links
 

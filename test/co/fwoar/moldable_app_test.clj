@@ -156,8 +156,8 @@
       (testing "the screens are linked, and the graph can be browsed: its types, an object, a query"
         (let [draw (fn [name state] (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))))
               frame (:body (get* "/"))]
-          (is (str/includes? frame "<nav class=\"moldable-nav\">"))
-          (is (str/includes? frame "<a href=\"/ui/browse\" data-follows=\"route/current\" data-key=\"ui:browse\">Browse</a>"))
+          (is (str/includes? frame "<nav class=\"moldable-nav\" data-follows=\"route/current\">"))
+          (is (str/includes? frame "<a href=\"/ui/browse\" data-key=\"ui:browse\">Browse</a>"))
           (doseq [n ["browse" "inspect" "query" "facts" "schema" "import" "moldable"]]
             (is (= [] (get (draw n {}) "problems")) (str n " is a sound document")))
           (let [html (get (draw "browse" {"type" "=scientist"}) "html")]
