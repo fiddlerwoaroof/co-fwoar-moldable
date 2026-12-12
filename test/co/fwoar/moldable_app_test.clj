@@ -119,7 +119,7 @@
                                                             {"isbn" "2" "title" "PAIP" "year" 1992 "tags" ["lisp" "ai"]}]})}))]
           (is (= ["isbn" "title" "year" "tags"] (get pre "columns")))
           (is (= 2 (get pre "count")))
-          (is (= "[\"lisp\",\"ai\"]" (get-in pre ["sample" "tags"])) "a nested value is its JSON")))
+          (is (= "lisp · ai" (get-in pre ["sample" "tags"])) "a list is a cell of several values (044be8f3)")))
       (testing "the graph is edited by writing the files it is built from: an attribute, a fact asserted, a fact retracted"
         (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
               draw (fn [name state] (get (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html"))]

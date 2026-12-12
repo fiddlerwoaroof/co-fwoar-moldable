@@ -1704,11 +1704,13 @@
     (is (empty? (ui/check doc lib)))
     (testing "what a bar holds is found in the table: the commands that name a group, by group then order, the frame's own last"
       (is (= ["ask-it" "sweep" "tidy" "command-palette"] (names rows)))
-      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false]
+      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false "⇧⌘T" "Ctrl+Shift+T"]
              (first (filter #(= "tidy" (first %)) rows)))
-          "its short label, what it does and its chord both ways, its symbol")
-      (is (true? (last (first (filter #(= "sweep" (first %)) rows)))) "operations it needs: gated")
-      (is (true? (last (first (filter #(= "ask-it" (first %)) rows)))) "a :when: gated")
+          "its short label, what it does and its chord both ways, its symbol; its key as each keyboard writes it (ticket:2fd723d8)")
+      (is (= ["" ""] (subvec (first (filter #(= "sweep" (first %)) rows)) 6)) "no key: none said")
+      (is (= (count toolbar/columns) (count (first rows))))
+      (is (true? (nth (first (filter #(= "sweep" (first %)) rows)) 5)) "operations it needs: gated")
+      (is (true? (nth (first (filter #(= "ask-it" (first %)) rows)) 5)) "a :when: gated")
       (is (= ["Commands" "Run a command by name (⇧⌘P, or Ctrl+Shift+P)"]
              (subvec (last rows) 2 4))))
     (testing "a view's own command takes no place in it — the test the palette leaves it out by"
@@ -1741,13 +1743,37 @@
         (is (str/includes? bar (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"sweep\" data-group=\"desk\""
                                     " data-symbol=\"wind\" hidden data-when-command=\"sweep\" title=\"Sweep up\""
                                     " data-command=\"[&quot;sweep&quot;]\">Sweep</button>")))
-        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\"")))
+        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\""
+                                    " data-chord-apple=\"⇧⌘T\" data-chord=\"Ctrl+Shift+T\" title="))
+            "an item is drawn with its command's key, as each keyboard writes it: a stylesheet shows the reader's (ticket:2fd723d8)")
+        (is (not (str/includes? (subs bar (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")) "data-chord"))
+            "one whose command has no key says none")
         (is (not (str/includes? bar "ask-it")))
         (is (< (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")
                (str/index-of bar "data-key=\"command-palette\"")))
         (is (= (toolbar/items-html (toolbar/kept rows ["ask"]))
                (subs bar (inc (str/index-of bar ">")) (str/index-of bar "</div>")))
             "what the server draws is what the browser draws again from the rows")))
+    (testing "drawn for a session that is known, an item is shown or hidden as its command stands (ticket:1951dea3)"
+      (let [bar  (fn [ops] (let [html (binding [ui/*operations* ops] (:html (ui/render {:db db :schema {}} doc {:library lib})))]
+                             (subs html (str/index-of html "<div id=\"bar\""))))
+            item (fn [bar command] (let [at (str/index-of bar (str "data-key=\"" command "\""))]
+                                     (subs bar at (str/index-of bar ">" at))))]
+        (is (str/includes? (item (bar nil) "sweep") " hidden ") "not known: a gated item comes hidden")
+        (is (str/includes? (item (bar ["read"]) "sweep") " hidden ") "the session lacks the operation")
+        (is (not (str/includes? (item (bar ["read" "edit"]) "sweep") " hidden")) "it holds it: the item arrives shown")
+        (is (str/includes? (item (bar ["read" "edit"]) "sweep") " data-when-command=\"sweep\"")
+            "and still says whose sake it is there for: the command loop hides it again where the command stops applying")
+        (is (not (str/includes? (item (bar ["read"]) "tidy") " hidden")) "no condition: there for everyone")))
+    (testing "the marks: hidden or shown as asked, left where nothing is said"
+      (let [el (fn [attrs] (str "<p><button" attrs " data-when-command=\"go\" title=\"a hidden thing\">x</button></p>"))]
+        (is (= (el "") (ui/shown-html (el " hidden") (constantly false))))
+        (is (= (el " hidden") (ui/shown-html (el "") (constantly true))))
+        (is (= (el " hidden") (ui/shown-html (el " hidden") (constantly true))))
+        (is (= (el "") (ui/shown-html (el "") (constantly false))) "a value that says hidden is not the attribute")
+        (is (= (el " hidden") (ui/shown-html (el " hidden") (constantly nil))))
+        (is (= "go" (let [seen (atom nil)] (ui/shown-html (el "") #(do (reset! seen %) nil)) @seen)))
+        (is (= "<b hidden>x</b>" (ui/shown-html "<b hidden>x</b>" (constantly false))) "not there for a command's sake: left")))
     (testing "a port draws no bar: its toolbar is its platform's, made of the table"
       (let [panes (ui/panes {:db db :schema {}} doc {:library lib})
             found (filter #(= "toolbar" (get % "tag")) (tree-seq coll? #(if (map? %) (vals %) %) panes))]

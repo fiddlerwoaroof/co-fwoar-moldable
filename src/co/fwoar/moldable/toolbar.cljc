@@ -20,7 +20,7 @@
 
 (def columns
   "The columns of a toolbar's rows (`rows`), as a component's relation names them."
-  ["command" "group" "label" "title" "symbol" "gated"])
+  ["command" "group" "label" "title" "symbol" "gated" "key" "other-key"])
 
 (defn- title
   "What a command does, with its binding where it has one — both ways a chord is
@@ -35,14 +35,18 @@
 
 (defn rows
   "The commands of `table` that take a place in a toolbar -> [[command group
-  label title symbol gated] ...] (`columns`): those that name a group
+  label title symbol gated key other-key] ...] (`columns`): those that name a group
   (\"toolbar\") and are not a view's own (`interact/of-view?`: a view's command
   is run inside its view, and takes no place in the frame). By group — by name,
   the frame's own (`frame-group`) last — and in each by `:order` (50 where none
   is said), then by label: the order a native port's toolbar has them in.
   `label` is the short label where the command has one, else its label, else
   what it does; `gated` says the command has a condition (operations it needs, a
-  :when), so whether it applies is known only once the session is."
+  :when), so whether it applies is known only once the session is; `key` is the
+  command's binding as Apple's machines write it and `other-key` as the others
+  do (`interact/key-label`), each \"\" where it has none: a bar that draws its
+  items says both, since what draws them may not know the reader's keyboard (a
+  native port reads the binding of the table itself)."
   [table]
   (->> (for [[n cmd] (get table "commands")
              :let [group (when (map? cmd) (get cmd "toolbar"))]
@@ -50,7 +54,8 @@
              :let [label (str (or (get cmd "short-label") (get cmd "label") (get cmd "doc") n))]]
          [[(if (= group frame-group) 1 0) group (double (or (get cmd "order") default-order)) label (str n)]
           [(str n) group label (title (str n) cmd) (str (or (get cmd "symbol") ""))
-           (boolean (or (seq (get cmd "ops")) (get cmd "tested")))]])
+           (boolean (or (seq (get cmd "ops")) (get cmd "tested")))
+           (str (interact/key-label cmd true)) (str (interact/key-label cmd false))]])
        (sort-by first)
        (mapv second)))
 
@@ -80,7 +85,11 @@
   operations and the state's answers say it applies. With `:idle :disabled`
   (a bar whose items keep their places: data-idle=\"disabled\" on what follows
   the rows) an item says no data-when-command and comes shown: the command loop
-  draws it disabled where its command does not apply, as it does any gadget."
+  draws it disabled where its command does not apply, as it does any gadget.
+  An item whose command has a key says it both ways (data-chord-apple,
+  data-chord: the rows' `key` and `other-key`), and a stylesheet draws, after
+  the label, the one the page says its keyboard is (the client's mark on the
+  document's root, data-keys) — nothing until a script is there to hear a key."
   ([rows] (items-html rows nil))
   ([rows {:keys [idle]}]
    (let [stays? (= :disabled idle)]
@@ -89,13 +98,15 @@
                   :let [group (second (first items))]]
               (str "<span class=\"ui-toolbar-group\" role=\"group\" data-group=\"" (esc group) "\">"
                    (apply str
-                          (for [[command group label title symbol gated] items]
+                          (for [[command group label title symbol gated key other-key] items]
                             (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"" (esc command) "\""
                                  " data-group=\"" (esc group) "\""
                                  (when (seq symbol) (str " data-symbol=\"" (esc symbol) "\""))
                                  (when-not stays?
                                    (str (when gated " hidden")
                                         " data-when-command=\"" (esc command) "\""))
+                                 (when (seq key) (str " data-chord-apple=\"" (esc key) "\""))
+                                 (when (seq other-key) (str " data-chord=\"" (esc other-key) "\""))
                                  " title=\"" (esc title) "\""
                                  " data-command=\"[&quot;" (esc command) "&quot;]\">"
                                  (esc label) "</button>")))

@@ -1026,9 +1026,32 @@ body.is-ui #margin-notes {
   padding-left: 0.6rem;
   border-left: 1px solid var(--rule);
 }
+/* An item whose command has a key is drawn with it, after its label, as the
+   reader's keyboard writes it: the item says it both ways (the server does not
+   know the keyboard) and the script that hears keys says which this is, on the
+   document's root. Until it has, no key is drawn — none would be heard. */
+.ui-toolbar-item[data-chord]::after,
+.ui-toolbar-item[data-chord-apple]::after {
+  margin-left: 0.45rem;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+:root[data-keys="other"] .ui-toolbar-item[data-chord]::after {
+  content: attr(data-chord);
+  content: attr(data-chord) / ""; /* (not read out a second time: the title says it) */
+}
+:root[data-keys="apple"] .ui-toolbar-item[data-chord-apple]::after {
+  content: attr(data-chord-apple);
+  content: attr(data-chord-apple) / "";
+}
 @media (pointer: coarse) {
   .ui-toolbar-item {
     min-height: 2.5rem;
+  }
+  /* no keyboard to press it on */
+  :root[data-keys] .ui-toolbar-item[data-chord]::after,
+  :root[data-keys] .ui-toolbar-item[data-chord-apple]::after {
+    content: none;
   }
 }
 

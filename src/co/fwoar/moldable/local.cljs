@@ -33,11 +33,13 @@
   copy, or \"\") :state :object :view :type}. `opts`: `:around`, (fn [draw]) ->
   (draw) with whatever an application's components need bound while they draw."
   ([asked] (view-html asked nil))
-  ([{:keys [name source state object view type]} {:keys [around]}]
+  ([{:keys [name source state object view type signal]} {:keys [around]}]
    (let [around (or around (fn [draw] (draw)))
          as     (when (ui/value? object) (some-> (not-empty type) keyword))]
      (js-await [^js res (js/fetch (dom/api "ui-view")
                                   #js {:method  "POST"
+                                       ;; (asked again before this came, it is aborted)
+                                       :signal  (or signal js/undefined)
                                        :headers #js {"Content-Type" "application/json"}
                                        :body    (js/JSON.stringify
                                                  (clj->js {:name name :source (or source "") :state state
