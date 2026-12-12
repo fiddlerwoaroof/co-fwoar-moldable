@@ -14,6 +14,7 @@
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
+            [co.fwoar.moldable.designing :as designing]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
@@ -1486,6 +1487,55 @@
       (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
       (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
 
+(deftest the-designers-working-copy-is-relations-and-its-panes-are-drawn-from-them
+  ;; ticket:7d1e1dc7: what POST /api/ui-draft answers, said as rows, and the outline and
+  ;; the palette as pure functions of those rows (the designer's followers)
+  (let [doc   {:ui/title "t" :ui/state {:who nil}
+               :ui/sources {:people {:query '[:find ?p :where [?p :person/name]]}}
+               :ui/layout [:stack [:heading {:title "People & <others>"}] [:row [:text "one"] [:list {:source :people}]]]}
+        draft {"outline"  (ui/outline doc {})
+               "problems" [{"path" [":ui/layout" ":nope"] "message" "no such component"}]
+               "sources"  [{"name" "people" "query" "[:find ?p]" "inputs" ""}]
+               "slots"    {"who" "nil"} "slot-types" {"who" "person"}}
+        vocab [{"tag" ":stack" "kind" ":container" "doc" "one under another"}
+               {"tag" ":text" "kind" ":text" "doc" "words"}
+               {"tag" ":clock" "kind" ":island" "doc" "the \"time\""}
+               {"tag" ":person-card" "kind" ":composite" "doc" "a card" "presents" ":person"}]
+        rel   (designing/relations draft vocab [1 0])]
+    (testing "the relations, each with the columns it says"
+      (is (= #{:outline :components :problems :sources :slots} (set (keys rel)) (set (keys designing/columns))))
+      (is (every? (fn [[k rows]] (every? #(= (count (designing/columns k)) (count %)) rows)) rel))
+      (is (= [["" false] ["0" false] ["1" false] ["1,0" true] ["1,1" false]]
+             (mapv (juxt first last) (:outline rel)))
+          "the layout's nodes, each before what it holds; the one selected marked")
+      (is (= ["People & <others>" "one" ":people"] (remove str/blank? (map #(nth % 2) (:outline rel)))))
+      (is (= [["stack" "container" "one under another"] ["text" "text" "words"] ["clock" "island" "the \"time\""]]
+             (:components rel))
+          "a view of a type is no component to place")
+      (is (= [[":ui/layout :nope" "no such component"]] (:problems rel)))
+      (is (= [["people" "[:find ?p]" ""]] (:sources rel)))
+      (is (= [["who" "nil" "person"]] (:slots rel)))
+      (is (= "designer/outline" (designing/source :outline))))
+    (testing "the outline: a tree, each row a gadget that selects its node; all but the root can be dragged"
+      (let [html (designing/outline-html (:outline rel))]
+        (is (str/starts-with? html (str "<ul class=\"ud-tree\"><li><div class=\"ud-row\" data-select=\"\""
+                                        " data-command=\"[&quot;design-select&quot;,&quot;&quot;]\"><code>")))
+        (is (str/includes? html (str "<li><div class=\"ud-row ud-selected\" data-select=\"1,0\""
+                                     " data-command=\"[&quot;design-select&quot;,&quot;1,0&quot;]\" draggable=\"true\">")))
+        (is (str/includes? html "<span>People &amp; &lt;others&gt;</span>"))
+        (is (= 3 (count (re-seq #"<ul" html))) "the root's list, the stack's, the row's")
+        (is (= (count (re-seq #"<ul" html)) (count (re-seq #"</ul>" html))))
+        (is (= 5 (count (re-seq #"<li>" html)) (count (re-seq #"</li>" html))))
+        (is (= "<p class=\"g-empty\">no layout</p>" (designing/outline-html [])))))
+    (testing "the palette: by kind, each kind folding, each component a gadget that places it"
+      (let [html (designing/palette-html (:components rel))]
+        (is (= ["container" "text" "island"] (mapv second (re-seq #"<summary class=\"ud-kind mono\">(\w+) <span>1</span>" html))))
+        (is (str/includes? html "<details class=\"ud-kinds\" open><summary class=\"ud-kind mono\">container"))
+        (is (str/includes? html "<details class=\"ud-kinds\"><summary class=\"ud-kind mono\">island"))
+        (is (str/includes? html (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"clock\""
+                                     " data-command=\"[&quot;design-add&quot;,&quot;clock&quot;]\""
+                                     " title=\"the &quot;time&quot;\">clock</button>")))))))
+
 (deftest a-toolbar-of-the-commands-in-force
   (adapt!)
   (let [doc   (ui/parse (str "{:ui/state {:picked nil}"
@@ -1520,7 +1570,21 @@
         (is (= (names rows) (names (toolbar/rows t))))))
     (testing "a bar leaves out the groups its frame has another control for"
       (is (= ["sweep" "tidy" "command-palette"] (names (toolbar/kept rows ["ask"]))))
-      (is (= rows (toolbar/kept rows nil))))
+      (is (= rows (toolbar/kept rows nil)))
+      (is (= ["sweep" "tidy"] (names (toolbar/kept rows nil ["desk"])))
+          "and a bar in parts holds, in each, only the groups that part names (ticket:d58a77ee)")
+      (is (= ["command-palette"] (names (toolbar/kept rows ["desk"] ["desk" "primary"])))))
+    (testing "the items of a group are in one box, in the rows' order, for a stylesheet to set groups apart (ticket:d58a77ee)"
+      (let [html (toolbar/items-html (toolbar/kept rows ["ask"]))]
+        (is (= ["desk" "primary"] (mapv second (re-seq #"<span class=\"ui-toolbar-group\" role=\"group\" data-group=\"([^\"]*)\">" html))))
+        (is (= 2 (count (re-seq #"</span>" html))))))
+    (testing "a bar whose items keep their places: none says data-when-command or comes hidden — the command loop disables it"
+      (let [html (toolbar/follower-html rows {"only" "desk" "idle" "disabled"})]
+        (is (str/includes? html "data-key=\"sweep\" data-group=\"desk\" data-symbol=\"wind\" title=\"Sweep up\" data-command="))
+        (is (not (str/includes? html "hidden")))
+        (is (not (str/includes? html "data-when-command")))
+        (is (not (str/includes? html "command-palette")))
+        (is (= (toolbar/items-html (toolbar/kept rows ["ask"])) (toolbar/follower-html rows {"without" "ask"})))))
     (testing "drawn: each a gadget keyed by its command, there only where the command is enabled; a gated one comes hidden"
       (let [html (:html (ui/render {:db db :schema {}} doc {:library lib}))
             bar  (subs html (str/index-of html "<div id=\"bar\""))]

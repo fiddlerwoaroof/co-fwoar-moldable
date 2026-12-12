@@ -56,10 +56,13 @@
 
 (defn kept
   "Of a toolbar's `rows`, those a bar holds that leaves out the groups `without`
-  (groups its frame has another control for)."
-  [rows without]
-  (let [out (set (map str without))]
-    (vec (remove (fn [[_ group]] (out group)) rows))))
+  (groups its frame has another control for) and, where `only` names any, holds
+  those groups alone (a bar in several parts: each part its groups)."
+  ([rows without] (kept rows without nil))
+  ([rows without only]
+   (let [out (set (map str without))
+         in  (not-empty (set (map str only)))]
+     (vec (remove (fn [[_ group]] (or (out group) (and in (not (in group))))) rows)))))
 
 (defn- esc [s]
   (-> (str s)
@@ -69,18 +72,40 @@
 (defn items-html
   "A bar's items, drawn: each of `rows` a gadget that runs its command
   (data-command), keyed by the command's name (data-key) and saying its group
-  and symbol for a stylesheet. Every item is there only where its command is
+  and symbol for a stylesheet; the items of one group are in one box
+  (.ui-toolbar-group, role group), in the rows' order, so a stylesheet sets one
+  group apart from the next. Every item is there only where its command is
   enabled (data-when-command: the command loop shows and hides it); one whose
   command has a condition comes hidden, and is shown once the session's
-  operations and the state's answers say it applies."
-  [rows]
-  (apply str
-         (for [[command group label title symbol gated] rows]
-           (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"" (esc command) "\""
-                " data-group=\"" (esc group) "\""
-                (when (seq symbol) (str " data-symbol=\"" (esc symbol) "\""))
-                (when gated " hidden")
-                " data-when-command=\"" (esc command) "\""
-                " title=\"" (esc title) "\""
-                " data-command=\"[&quot;" (esc command) "&quot;]\">"
-                (esc label) "</button>"))))
+  operations and the state's answers say it applies. With `:idle :disabled`
+  (a bar whose items keep their places: data-idle=\"disabled\" on what follows
+  the rows) an item says no data-when-command and comes shown: the command loop
+  draws it disabled where its command does not apply, as it does any gadget."
+  ([rows] (items-html rows nil))
+  ([rows {:keys [idle]}]
+   (let [stays? (= :disabled idle)]
+     (apply str
+            (for [items (partition-by second rows)
+                  :let [group (second (first items))]]
+              (str "<span class=\"ui-toolbar-group\" role=\"group\" data-group=\"" (esc group) "\">"
+                   (apply str
+                          (for [[command group label title symbol gated] items]
+                            (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"" (esc command) "\""
+                                 " data-group=\"" (esc group) "\""
+                                 (when (seq symbol) (str " data-symbol=\"" (esc symbol) "\""))
+                                 (when-not stays?
+                                   (str (when gated " hidden")
+                                        " data-when-command=\"" (esc command) "\""))
+                                 " title=\"" (esc title) "\""
+                                 " data-command=\"[&quot;" (esc command) "&quot;]\">"
+                                 (esc label) "</button>")))
+                   "</span>"))))))
+
+(defn follower-html
+  "What a follower of a toolbar's rows holds, by what its element says
+  (`said`: {\"without\" \"only\" \"idle\"}, each as its data- attribute has
+  it — group names apart by spaces): the items of the groups it keeps."
+  [rows said]
+  (let [names (fn [k] (remove str/blank? (str/split (str (get said k)) #" ")))]
+    (items-html (kept rows (names "without") (names "only"))
+                {:idle (when (= "disabled" (get said "idle")) :disabled)})))

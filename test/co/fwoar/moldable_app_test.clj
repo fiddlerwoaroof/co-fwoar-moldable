@@ -44,7 +44,7 @@
               draft  (body (post "/api/ui-draft" {"source" source "commands" [["set-title" "Home"]] "state" {}}))]
           (is (str/includes? (get draft "html") "Hello"))
           (is (str/includes? (get draft "source") "\"Home\""))
-          (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
+          (is (= {"name" "main" "problems" 0 "warnings" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
           (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true] ["uis" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
