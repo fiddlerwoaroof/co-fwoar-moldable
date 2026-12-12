@@ -4,35 +4,44 @@
   flex-direction: column;
   gap: 1rem;
 }
-/* a row's cells sit side by side while what is in them fits, each taking its
-   share (--ui-grow, from :ratio); when they no longer fit they wrap onto the
-   next line, and in a narrow box they stack. How much room a cell needs depends
-   on what it holds, not on how many cells there are: a table needs a fair
-   width; a figure needs what its text is wide, so a short one ("Red") leaves
-   its room to a long one (a name) and nothing wraps while the row has room. */
+/* a row's cells stand side by side, each as wide as what it holds: no room is
+   kept for a cell and nothing wraps (a cell may be squeezed, never pushed out).
+   What a row says changes that, and only that:
+   - :ratio — the cells share the row's width (--ui-grow each), whatever they
+     hold; such a cell's width does not depend on what is in it, so it is a
+     query container;
+   - :min — each cell asks for that much (--ui-need) and the row wraps: a
+     cell a line has no room for goes onto the next, and the cells of a line
+     share it;
+   - :distribute, :align, :gap — where cells stand, and how far apart. */
 .ui-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 1.2rem;
+  flex-wrap: nowrap;
+  gap: var(--ui-gap, 1.2rem);
   align-items: flex-start;
 }
 .ui-cell {
-  flex: var(--ui-grow, 1) 1 var(--ui-need, 13rem);
+  flex: 0 1 auto;
   min-width: 0;
 }
-.ui-cell:has(> .ui-value, > .ui-node > .ui-value) {
-  --ui-need: 7rem;
+.ui-row.ui-shared > .ui-cell {
+  flex: var(--ui-grow, 1) 1 0px;
+  container-type: inline-size;
 }
-/* a figure's cell is as wide as its text (so it is no query container: one's
-   own width cannot depend on what is in it), never narrower than a few
-   letters; where the row is too narrow for the text, the text wraps */
-.ui-cell:has(> [data-view="stat"], > .ui-node > [data-view="stat"]) {
-  --ui-need: auto;
-  container-type: normal;
-  min-width: 4rem;
+.ui-row.ui-breaks {
+  flex-wrap: wrap;
 }
-.ui-cell:has(> [data-view="timeline"], > [data-view="graph"], > .ui-node > [data-view="timeline"], > .ui-node > [data-view="graph"]) {
-  --ui-need: 20rem;
+.ui-row.ui-breaks > .ui-cell {
+  flex-basis: var(--ui-need);
+}
+.ui-row.ui-distribute-center {
+  justify-content: center;
+}
+.ui-row.ui-distribute-end {
+  justify-content: flex-end;
+}
+.ui-row.ui-distribute-between {
+  justify-content: space-between;
 }
 .ui-root .dl-block {
   margin: 0;
@@ -390,12 +399,6 @@ body.is-ui #margin-notes {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.3rem 0.6rem;
-}
-/* the ways to a new UI: each button as wide as what it says, not a share of the row
-   (so its cell is no query container: one's own width cannot depend on what is in it) */
-.ui-row.ui-new > .ui-cell {
-  flex: 0 0 auto;
-  container-type: normal;
 }
 /* a UI document in brief (the view document-brief, an item of the list of UIs): its
    link and its file on a line, what it is for under them */
@@ -858,7 +861,6 @@ html:has(> body .ud) {
    box's width). A new container component should be added to this list, and a
    new component should size itself with @container, never @media. */
 .ui-root,
-.ui-cell,
 .ui-section,
 .ui-pane,
 .ui-tab-panel,

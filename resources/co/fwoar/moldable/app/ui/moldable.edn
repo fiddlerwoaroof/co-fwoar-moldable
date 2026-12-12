@@ -18,11 +18,11 @@
   :made-of      {:query [:find ?d ?c :where [?d :moldable/uses ?c]]}}
  :ui/layout
  [:stack
-  [:row
+  [:row {:ratio [1 1] :min "13rem"}
    [:table {:source :documents :title "Documents"}]
    [:table {:source :views :title "Views, and the type each presents"}]]
   [:graph {:source :made-of :title "What is made of what" :height 460}]
-  [:row
+  [:row {:ratio [1 1] :min "13rem"}
    [:table {:source :components :title "Components"}]
    [:table {:source :needs :title "What a component needs"}]]
   [:table {:source :commands :title "Commands every UI has"}]]}

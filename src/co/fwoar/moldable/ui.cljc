@@ -3511,25 +3511,82 @@
              {"width" width "amount" amount "unit" unit}
              {}))})
 
+(def row-distributions
+  "Where a row's children stand when they do not share its width (:distribute)."
+  #{"start" "center" "end" "between"})
+
+(defn- length-pane
+  "A length as a port is given it, taken apart: how much, and in what unit."
+  [length]
+  (when-let [[amount unit] (length-parts length)]
+    {"length" length "amount" amount "unit" unit}))
+
+(defn row-layout
+  "How a row lays its `n` children out, from its props: what every port reads.
+  A row's children stand side by side, each as wide as what it holds, with no
+  room kept for any of them. A row is told otherwise in terms a stack of views
+  has in every toolkit, none of them a stylesheet's:
+
+    :ratio      the children share the row's width in these proportions (one
+                per child; those it does not name have 1)
+    :distribute where children that do not share the width stand in it:
+                \"start\" (the default), \"center\", \"end\", or \"between\"
+                (the first and last at the ends, the room between them equal)
+    :align      how children of unequal height sit: \"top\", \"center\",
+                \"bottom\", \"stretch\"
+    :gap        the room between two children (a length)
+    :min        the least width a child may have: children a line has no
+                room for at that width go onto the next line, and those on a
+                line share it (equally where no :ratio says how)
+
+  -> {:shares [n ...] or nil, :distribute, :align, :gap, :min}."
+  [{:keys [ratio align distribute gap min]} n]
+  (let [min (when (length-parts min) min)]
+    {:shares     (when (or (seq ratio) min) (vec (take n (concat ratio (repeat 1)))))
+     :distribute (if (row-distributions distribute) distribute "start")
+     :align      (if (#{"stretch" "center" "bottom"} align) align "top")
+     :gap        (when (length-parts gap) gap)
+     :min        min}))
+
 (register! :row
-  {:kind :container :doc "children side by side where there is room (they wrap, then stack, as the box narrows)"
-   :props {:ratio {:type :numbers :doc "relative widths, one per child, e.g. [1 2]; equal if absent"}
+  {:kind :container :doc "children side by side, each as wide as what it holds; :ratio shares the width out, :min says how narrow one may be before the row wraps"
+   :props {:ratio {:type :numbers :doc "the children share the row's width in these proportions, one per child, e.g. [1 2]; absent, each child is as wide as what it holds"}
+           :distribute {:type :string
+                        :doc "where children that do not share the width stand in the row: \"start\" (the default), \"center\", \"end\" or \"between\" (first and last at the ends)"}
            :align {:type :string
                    :doc "how children of unequal height sit: \"top\" (the default), \"stretch\" (all as tall as the tallest), \"center\" or \"bottom\""}
+           :gap   {:type :length :doc "the room between two children: a length, \"0.5rem\" (the default is 1.2rem)"}
+           :min   {:type :length :doc "the least width a child may have, e.g. \"13rem\": children a line has no room for at that width wrap onto the next, and those on a line share it (equally, or by :ratio)"}
            :grow  {:type :number :doc "in a stack that fills the window: this row's share of the height beside the other rows' (1 if absent)"}}
-   :render (fn [{:keys [draw]} {:keys [ratio align grow]} children]
-             (let [widths (take (count children) (concat ratio (repeat 1)))]
-               ;; each cell carries its share of the row; the stylesheet lets cells
-               ;; wrap when what is in them no longer fits side by side
-               (str "<div class=\"ui-row" (when (#{"stretch" "center" "bottom"} align) (str " ui-align-" align)) "\""
-                    (when (number? grow) (str " style=\"--ui-share: " grow "\"")) ">"
-                    (apply str (map (fn [w child] (str "<div class=\"ui-cell\" style=\"--ui-grow: " w "\">" (draw child) "</div>"))
-                                    widths children))
+   :render (fn [{:keys [draw]} {:keys [grow] :as props} children]
+             (let [n (count children)
+                   {:keys [shares distribute align gap min]} (row-layout props n)
+                   ;; (lengths checked: nothing else is written into a style)
+                   style (seq (remove nil?
+                                      [(when (number? grow) (str "--ui-share: " grow))
+                                       (when gap (str "--ui-gap: " gap))
+                                       ;; what each child asks for at the least
+                                       (when min (str "--ui-need: " min))]))]
+               (str "<div class=\"ui-row"
+                    (when shares " ui-shared")
+                    (when min " ui-breaks")
+                    (when (not= "top" align) (str " ui-align-" align))
+                    (when (not= "start" distribute) (str " ui-distribute-" distribute))
+                    "\""
+                    (when style (str " style=\"" (str/join "; " style) "\"")) ">"
+                    (apply str (map-indexed (fn [i child]
+                                              (str "<div class=\"ui-cell\""
+                                                   (when shares (str " style=\"--ui-grow: " (nth shares i) "\""))
+                                                   ">" (draw child) "</div>"))
+                                            children))
                     "</div>")))
-   :pane (fn [_ {:keys [ratio align grow]} children]
-           (cond-> {"ratio" (vec (take (count children) (concat ratio (repeat 1))))
-                    "align" (if (#{"stretch" "center" "bottom"} align) align "top")}
-             (number? grow) (assoc "grow" grow)))})
+   :pane (fn [_ {:keys [grow] :as props} children]
+           (let [{:keys [shares distribute align gap min]} (row-layout props (count children))]
+             (cond-> {"align" align "distribute" distribute}
+               shares         (assoc "ratio" shares)
+               gap            (assoc "gap" (length-pane gap))
+               min            (assoc "min" (length-pane min))
+               (number? grow) (assoc "grow" grow))))})
 
 (register! :section
   {:kind :container :doc "a titled group of children"

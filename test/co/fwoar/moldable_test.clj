@@ -3499,3 +3499,33 @@
     (testing "the view's button names the command with the object the view presents"
       (is (str/includes? (:html (ui/render snap doc {:state {:who "ada"} :library library}))
                          "data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\"")))))
+(deftest a-row-keeps-no-room-for-its-children
+  (let [db   (d/db-with (d/empty-db {}) [])
+        draw (fn [props] (:html (ui/render {:db db :schema {}}
+                                           {:ui/title "t" :ui/layout [:row props [:text "a"] [:text "b"] [:text "c"]]})))
+        pane (fn [props] (dissoc (get (ui/panes {:db db :schema {}} {:ui/title "t" :ui/layout [:row props [:text "a"] [:text "b"]]} {}) "root")
+                                 "children" "tag" "kind" "path" "props"))]
+    (testing "by default: children at their own widths, nothing said of any of them"
+      (is (str/includes? (draw {}) "<div class=\"ui-row\"><div class=\"ui-cell\">"))
+      (is (not (str/includes? (draw {}) "--ui-")))
+      (is (= {:shares nil :distribute "start" :align "top" :gap nil :min nil} (ui/row-layout {} 3))))
+    (testing "a row says how its children share its width, stand in it, and how narrow one may be before it wraps"
+      (is (str/includes? (draw {:ratio [1 2]}) "<div class=\"ui-row ui-shared\"><div class=\"ui-cell\" style=\"--ui-grow: 1\">"))
+      (is (= [1 2 1] (:shares (ui/row-layout {:ratio [1 2]} 3))) "a child the ratio does not name has one share")
+      (is (str/includes? (draw {:distribute "between" :align "center" :gap "0.5rem"})
+                         "<div class=\"ui-row ui-align-center ui-distribute-between\" style=\"--ui-gap: 0.5rem\"><div class=\"ui-cell\">"))
+      (is (str/includes? (draw {:min "13rem"})
+                         "<div class=\"ui-row ui-shared ui-breaks\" style=\"--ui-need: 13rem\"><div class=\"ui-cell\" style=\"--ui-grow: 1\">")
+          "a least width shares the row, equally where no ratio says how")
+      (is (str/includes? (draw {:min "10rem" :gap "1rem" :ratio [2 1 1]}) "--ui-gap: 1rem; --ui-need: 10rem")))
+    (testing "what is not a length or a way to stand is not written"
+      (is (= {:shares nil :distribute "start" :align "top" :gap nil :min nil}
+             (ui/row-layout {:gap "1rem; color: red" :min "wide" :distribute "around"} 3)))
+      (is (= (draw {}) (draw {:distribute "around"})))
+      (is (= [[:ui/layout :row :gap] [:ui/layout :row :min]]
+             (map :path (ui/check {:ui/title "t" :ui/layout [:row {:gap "1rem; color: red" :min "wide"} [:text "a"]]} nil)))))
+    (testing "a port is given the same, in its own terms"
+      (is (= {"align" "top" "distribute" "start"} (pane {})))
+      (is (= {"align" "stretch" "distribute" "end" "ratio" [2 3]
+              "gap" {"length" "8px" "amount" "8" "unit" "px"} "min" {"length" "13rem" "amount" "13" "unit" "rem"}}
+             (pane {:ratio [2 3] :align "stretch" :distribute "end" :gap "8px" :min "13rem"}))))))
