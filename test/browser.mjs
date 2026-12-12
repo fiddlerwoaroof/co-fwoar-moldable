@@ -558,6 +558,19 @@ try {
       const last = offered(f);
       return [came, found, ten, last]`),
     [[true, true, 50, false, "Star 01"], [["star:57"], "Vega", true, "veg"], ["star:10", "star:11"], ["star:60"]]);
+  check("what a field asked the store for is aborted when it is typed in again before the answer (ticket:078c3b07): the request for the text before ends, and what is offered is for the text that stands",
+    await page(`${STARS}
+      const f = sheet().querySelector('input[data-live="arg-0/value"]');
+      const n0 = __e2eNet().aborted.length; const real = window.fetch; let held = 0;
+      window.fetch = (u, o) => (String(u).includes("fn=options") && held++ === 0 ? new Promise((r) => setTimeout(r, 400)).then(() => real(u, o)) : real(u, o));
+      type(f, "star 1");
+      await until(() => held === 1);
+      type(f, "veg");
+      await drawn();
+      window.fetch = real;
+      const gone = __e2eNet().aborted.slice(n0);
+      return [gone.length, gone.every((u) => u.includes("fn=options")), offered(f), f.value]`),
+    [1, true, ["star:57"], "veg"]);
   check("what is typed is settled by the store among all of them: a name only one has — though it was never sent — becomes its object; what is not one of them is refused, the sheet staying; a ref never sent is accepted",
     await page(`${STARS}
       const f = sheet().querySelector('input[data-live="arg-0/value"]');
@@ -626,6 +639,16 @@ try {
       const out = await drawn();
       return [out && out.superseded, slot("picked"), shown()]`),
     [1, null, null]);
+
+  // ------------------- a request superseded is aborted (ticket:078c3b07)
+  check("a drawing asked for while another is on its way ends that one's request: it is aborted — not answered and dropped — and the last one's state is what is drawn",
+    await page(`${DRAWN}
+      const n0 = __e2eNet().aborted.length;
+      window.uiRunCommand(["pick", "person:1"]); window.uiRunCommand(["pick", "person:2"]);
+      const out = await drawn();
+      const gone = __e2eNet().aborted.slice(n0);
+      return [gone.length, gone.every((u) => u.includes("/api/ui-records")), slot("picked"), shown(), out.superseded]`),
+    [1, true, "person:2", "person:2", 1]);
 
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
@@ -815,10 +838,6 @@ try {
       return [came, followed, chooser, stayed, await holds(":person/nick")]`),
     [["person:1", "", "", "INPUT", true, false], ["Ada King", true, ":person/nick", true], [true, true, true],
      [true, "Ada King", "asked again by what was typed: accept it once more"], "Ada Lovelace"]);
-} catch (e) {
-  failed++;
-  stopped = e.unanswered ? 3 : 1;
-  console.log(`FAIL - the run stopped: ${e.message}${waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("")}`);
 
   // ticket:c9519085 — an inspector works out only the view it shows; the page draws another
   // from its data when its tab is chosen (co.fwoar.moldable.local)
@@ -841,7 +860,24 @@ try {
       const drawn = document.createElement("div"); drawn.innerHTML = server.html;
       return [before, panels(), location.href === href, history.length === entries, answers.length, answers[0].includes("answers") && !answers[0].includes("html"),
               JSON.stringify(rows(panel)) === JSON.stringify(rows(drawn)), rows(panel).includes(":object/text"), !!panel.querySelector("a.ui-design-link")]`),
-    [["object-text*", "person-hail?", "object-facts?"], ["object-text", "person-hail?", "object-facts*"], true, true, 1, true, true, true, true]);
+    [["object-text*", "person-elder?", "person-hail?", "object-facts?"], ["object-text", "person-elder?", "person-hail?", "object-facts*"], true, true, 1, true, true, true, true]);
+  check("a panel asked for again before its view came ends the first request (ticket:078c3b07): the UI drawn again while a tab's view is on its way, that request is aborted and the view is drawn once, of what shows now",
+    await page(`const pane = () => document.querySelector(".ui-columns .ui-pane");
+      const panel = () => $$(".ui-tab-panel", pane()).find((p) => p.dataset.tab === "person-hail");
+      const n0 = __e2eNet().aborted.length; const real = window.fetch; let held = 0;
+      window.fetch = (u, o) => (String(u).includes("/api/ui-view") && held++ === 0 ? new Promise((r) => setTimeout(r, 400)).then(() => real(u, o)) : real(u, o));
+      click($$(".ui-tabs [data-tab]", pane()).find((b) => b.dataset.tab === "person-hail"));
+      await until(() => held === 1);
+      window.uiRunCommand(["set-slot", "path", "person:1"]);
+      await drawn();
+      window.fetch = real;
+      const gone = __e2eNet().aborted.slice(n0).filter((u) => u.includes("/api/ui-view"));
+      return [gone.length, held, !panel().hidden, !panel().dataset.pending, !panel().querySelector(".ui-waiting")]`),
+    [1, 2, true, true, true]);
+} catch (e) {
+  failed++;
+  stopped = e.unanswered ? 3 : 1;
+  console.log(`FAIL - the run stopped: ${e.message}${waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("")}`);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   await close();

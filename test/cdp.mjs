@@ -45,6 +45,9 @@ const COUNTING = `(() => {
   const orig = window.fetch;
   let out = 0, last = performance.now();
   const urls = new Map(); let id = 0;
+  // (the requests the page aborted — its own signal's — so that a check can see that
+  // a request superseded was ended, not only that its answer was not drawn)
+  const aborted = []; const gaveUp = (k, e) => { if (e && e.name === "AbortError") aborted.push(urls.get(k)); };
   const ended = (k) => setTimeout(() => { out--; urls.delete(k); last = performance.now(); }, 0);
   window.fetch = function (...a) {
     const k = ++id;
@@ -54,14 +57,14 @@ const COUNTING = `(() => {
       const end = () => { if (!over) { over = true; ended(k); } };
       for (const m of ["json", "text", "blob", "arrayBuffer", "formData"]) {
         const f = r[m].bind(r);
-        r[m] = (...x) => { read = true; const p = f(...x); p.then(end, end); return p; };
+        r[m] = (...x) => { read = true; const p = f(...x); p.then(end, (e) => { gaveUp(k, e); end(); }); return p; };
       }
       // (a body nobody reads, or one read as a stream: the answer itself ends it)
       setTimeout(() => setTimeout(() => { if (!read) end(); }, 0), 0);
       return r;
-    }, (e) => { ended(k); throw e; });
+    }, (e) => { gaveUp(k, e); ended(k); throw e; });
   };
-  window.__e2eNet = () => ({ out, quiet: performance.now() - last, urls: [...urls.values()] });
+  window.__e2eNet = () => ({ out, quiet: performance.now() - last, urls: [...urls.values()], aborted: [...aborted] });
 })();`;
 
 // helpers every page expression has

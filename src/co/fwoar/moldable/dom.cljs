@@ -471,25 +471,63 @@
 
 (defn on! [el type f] (when el (.addEventListener el type f)))
 
+(defn aborted?
+  "Is `e` what a request is rejected with when it was aborted (its `:signal`)?"
+  [e]
+  (= "AbortError" (some-> e (unchecked-get "name"))))
+
+(defn supersede!
+  "A request is about to be made whose answer makes the last one's unwanted: the
+  last one made through `held` is aborted — it ends, where it would have run on
+  and had its answer dropped — -> the signal to make the new one with
+  (`fetch-json`'s `:signal`). `held` is an atom, for one line of requests (a
+  UI's drawings); or a WeakMap and the element the requests are for (a panel, a
+  field), for a line of them each."
+  ([held]
+   (some-> @held .abort)
+   (let [c (js/AbortController.)]
+     (reset! held c)
+     (.-signal c)))
+  ([held el]
+   (some-> (.get held el) .abort)
+   (let [c (js/AbortController.)]
+     (.set held el c)
+     (.-signal c))))
+
+(defn abandon!
+  "The request last made through `held` (an atom: `supersede!`) is not wanted,
+  and none takes its place: it is aborted."
+  [held]
+  (some-> @held .abort)
+  (reset! held nil))
+
 (defn fetch-json
   "GET (or, with opts, any request) -> a promise of the JSON answer as Clojure
-  data (string keys), rejected with the server's \"error\" when it is not ok."
+  data (string keys), rejected with the server's \"error\" when it is not ok.
+  `opts` are fetch's own; its `:signal` (an AbortSignal: `supersede!`) aborts the
+  request, whose promise is then rejected with the abort (`aborted?`) — while it
+  is on its way or while its answer is being read."
   ([url] (fetch-json url nil))
   ([url opts]
    (-> (js/fetch url (clj->js (or opts {})))
        (.then (fn [res]
                 (-> (.json res)
-                    (.catch (fn [_] #js {}))
+                    ;; (an answer that is not JSON is an empty one; a request aborted is aborted)
+                    (.catch (fn [e] (if (aborted? e) (throw e) #js {})))
                     (.then (fn [out]
                              (let [m (js->clj out)]
                                (if (.-ok res)
                                  m
                                  (throw (js/Error. (or (get m "error") (str (.-status res) " " url))))))))))))))
 
-(defn post-json [url body]
-  (fetch-json url {:method "POST"
-                   :headers {"Content-Type" "application/json"}
-                   :body (js/JSON.stringify (clj->js body))}))
+(defn post-json
+  "POST `body` as JSON -> as `fetch-json`; `opts` (its `:signal`) as there."
+  ([url body] (post-json url body nil))
+  ([url body opts]
+   (fetch-json url (merge {:method "POST"
+                           :headers {"Content-Type" "application/json"}
+                           :body (js/JSON.stringify (clj->js body))}
+                          opts))))
 
 (defn search-params "The address's query as a map." []
   (into {} (for [[k v] (array-seq (js/Array.from (.entries (js/URLSearchParams. (.-search js/location)))))]
@@ -543,7 +581,7 @@
     :hydrate-view! (fn [box {:src :inputs :view :opts} on-node-click]) makes a drawn graph draggable
     :render-into! (fn [box {:src :inputs :view :opts}]) -> a promise: draws a query's result in a box
     :ui-page (fn [name given]) -> a promise of a UI page map {\"html\" \"title\" ...}
-    :view-html (fn [{:name :source :state :object :view :type}]) -> a promise of what an
+    :view-html (fn [{:name :source :state :object :view :type :signal}]) -> a promise of what an
              inspector's panel holds for one view of an object, drawn here from the view's
              data by a page that has the framework's renderer (without one the store is
              asked for the drawing: POST <api>/ui-view with draw)"
