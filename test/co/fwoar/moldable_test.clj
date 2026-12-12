@@ -1584,6 +1584,41 @@
           (draw [:choose {:source :names :slot :s}])
           (is (= 1 @runs)))))))
 
+(deftest a-link-is-written-or-read-and-a-fold-says-how-many
+  (adapt!)
+  (let [doc  (fn [layout] {:ui/title "t"
+                           :ui/sources {:where {:query '[:find ?to ?n :where [?p :person/id ?id] [?p :person/name ?n] [(str "/people/" ?id) ?to]]}
+                                        :one   {:query '[:find ?to ?n :where [?p :person/id "ada"] [?p :person/id ?id] [?p :person/name ?n] [(str "/people/" ?id) ?to]]}
+                                        :bare  {:query '[:find ?to :where [?p :person/id "ada"] [?p :person/id ?id] [(str "/people/" ?id) ?to]]}
+                                        :none  {:query '[:find ?to ?n :where [?p :person/nothing ?to] [?p :person/name ?n]]}
+                                        :count {:query '[:find (count ?p) . :where [?p :person/name]]}
+                                        :zero  {:query '[:find (count ?p) . :where [?p :person/nothing]]}}
+                           :ui/layout layout})
+        snap {:db db :schema {}}
+        draw (fn [layout] (:html (ui/render snap (doc layout) {})))
+        pane (fn [layout] (get (ui/panes snap (doc layout) {}) "root"))]
+    (testing "a link read from a source: its address, then what it says"
+      (is (empty? (ui/check (doc [:link {:source :one}]) {})) "it need not be given an address")
+      (is (str/includes? (draw [:link {:source :one}]) "<a class=\"ui-link\" href=\"/people/ada\">Ada</a>"))
+      (is (str/includes? (draw [:link {:source :bare}]) "<a class=\"ui-link\" href=\"/people/ada\">/people/ada</a>") "the address, where the row says no more")
+      (is (str/includes? (draw [:link {:source :one :label "her"}]) "<a class=\"ui-link\" href=\"/people/ada\">her</a>"))
+      (is (= {"tag" "link" "address" "/people/ada" "label" "Ada"}
+             (select-keys (pane [:link {:source :one}]) ["tag" "address" "label" "links"]))
+          "a port is given one link as it is given one written"))
+    (testing "a link for each row, and none where there is no row"
+      (is (str/includes? (draw [:link {:source :where}])
+                         "<a class=\"ui-link\" href=\"/people/ada\">Ada</a>, <a class=\"ui-link\" href=\"/people/grace\">Grace</a>"))
+      (is (= [{"address" "/people/ada" "label" "Ada"} {"address" "/people/grace" "label" "Grace"}]
+             (get (pane [:link {:source :where}]) "links")))
+      (is (not (str/includes? (draw [:link {:source :none}]) "ui-link")))
+      (is (= "" (get (pane [:link {:source :none}]) "address"))))
+    (testing "what folds says how many it folds away, from a source"
+      (is (str/includes? (draw [:details {:summary "People" :source :count} [:text "in"]])
+                         "<details class=\"ui-details\"><summary>People (2)</summary>"))
+      (is (= "People (2)" (get (pane [:details {:summary "People" :source :count} [:text "in"]]) "summary")))
+      (is (str/includes? (draw [:details {:summary "People" :source :zero} [:text "in"]]) "<summary>People</summary>")
+          "nothing counted: the line as written"))))
+
 (deftest a-label-is-a-short-text-written-or-read
   (adapt!)
   (let [doc  (fn [layout] {:ui/title "t"

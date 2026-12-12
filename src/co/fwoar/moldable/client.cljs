@@ -207,6 +207,20 @@
 (defn- address "The address being shown: its path and query." []
   (str (.-pathname js/location) (.-search js/location)))
 
+(def list-document
+  "The document that lists the UIs there are: what the address of no UI in
+  particular shows (`show-ui` with no name — /ui). One of the screens the
+  framework comes with, and the application's to change like any other."
+  "uis")
+
+(defn- listed?
+  "Is what is showing the list of UIs (the address of no UI in particular)?"
+  []
+  (let [cur (dom/current)]
+    (and (= "ui" (get cur "kind")) (str/blank? (get cur "name")))))
+
+(defn- address-path "The path of the address being shown." [] (.-pathname js/location))
+
 (defn ui-path [name given]
   (str (dom/api "ui/" (enc name))
        (when (seq given) (str "?state=" (enc (js/JSON.stringify (clj->js given)))))))
@@ -423,7 +437,9 @@
   page's view (show-page)."
   [name]
   (let [cur (dom/current)]
-    (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))))
+    ;; (the address of no UI in particular shows the document that lists them)
+    (or (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))
+        (and (listed?) (= name list-document)))))
 
 (def ^:private opaque-selector
   ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
@@ -466,7 +482,8 @@
         ;; the state travels in the address — unless the UI is a page's view, whose
         ;; address is the page's own
         (when (and push? (not (:route @rt)))
-          (let [href (str (dom/ui-href name) (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
+          (let [href (str (if (listed?) (address-path) (dom/ui-href name))
+                          (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
             (.pushState js/history nil "" href)
             (swap! rt assoc :href href)))
         (let [root  (dom/mount ".ui-root")
@@ -522,6 +539,29 @@
       ;; what an address shows: a UI by its name (the rest of the route table's
       ;; commands are the application's)
       "show-ui"   (do (show (str (plain a))) (done false))
+      ;; the designer, on a UI by its name: one there is, or a new one. A name is
+      ;; what a file can be called (a view's: view:<tag>)
+      "design-ui" (let [name (str/trim (value-text a))]
+                    (if (re-matches #"(view:)?[A-Za-z0-9_-]+" name)
+                      (dom/navigate! (str (dom/ui-href name) "?design=1"))
+                      (pointer-doc! "a UI's name is letters, digits, - and _"))
+                    (done false))
+      ;; … and on a new one a model is to draft from what was asked for: named from
+      ;; the request's first words, a name no UI has yet. (The designer shows the
+      ;; models and asks nothing until one is chosen.)
+      "ask-for-ui" (let [ask (str/trim (value-text a))]
+                     (if (str/blank? ask)
+                       (done false)
+                       (-> (dom/fetch-json (dom/api "ui"))
+                           (.then (fn [{:strs [uis]}]
+                                    (let [words (take 4 (remove #{"the" "a" "an" "of" "my" "me" "i" "show" "find" "for" "to" "and" "all"}
+                                                                (re-seq #"[a-z0-9]+" (str/lower-case ask))))
+                                          base  (if (seq words) (str/join "-" words) "asked")
+                                          taken (set (map #(get % "name") uis))
+                                          name  (first (remove taken (cons base (map #(str base "-" %) (iterate inc 2)))))]
+                                      (dom/navigate! (str (dom/ui-href name) "?design=1&first=prompt&ask=" (enc ask)))
+                                      false)))
+                           (.catch (fn [e] (pointer-doc! (.-message e)) false)))))
 
       ;; a link that presents the object goes where it links (a section of the page)
       "navigate" (do (when-let [o (object a)]
@@ -1353,8 +1393,13 @@
   whatever is inside the element, a sheet included. (A UI's root has it; so has
   the shell, or a sheet shown where no UI is listening.)"
   [root]
-  (when (and root (not (dom/data root "ui-listening")))
-    (dom/data! root "ui-listening" "1")
+  ;; (the mark is what a stylesheet and a script find a listening root by; that it
+  ;; is listened to is remembered on the element itself, since a root drawn again
+  ;; by its difference from the last drawing is the same element with the mark
+  ;; gone — and one listened to twice runs every command twice)
+  (when root (dom/data! root "ui-listening" "1"))
+  (when (and root (not (unchecked-get root "moldableListening")))
+    (unchecked-set root "moldableListening" true)
     (let [lit     (atom nil)
           resting (atom nil)
           unlight (fn []
@@ -1680,77 +1725,6 @@
   (interact! root)
   (load-applicable! root))
 
-(defn- show-list []
-  (dom/title! "UIs")
-  (-> (dom/fetch-json (dom/api "ui"))
-      (.then
-       (fn [{:strs [uis components]}]
-         (let [cur (dom/current)]
-           (when (and (= "ui" (get cur "kind")) (str/blank? (get cur "name")))
-             (let [item (fn [{:strs [name title doc]}]
-                          (str "<li><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "\">" (esc title) "</a> "
-                               "<span class=\"ui-note mono\">ui/" (esc name) ".edn</span>"
-                               (when (seq doc) (str "<div class=\"ui-note\">" (esc doc) "</div>"))
-                               "</li>"))
-                   bare #(str/replace % #"^:" "")
-                   ;; an example names the components it exemplifies: list them under each
-                   examples (fn [tag]
-                              (str/join ", "
-                                        (for [{:strs [name exemplifies]} uis
-                                              :when (some #{(bare tag)} exemplifies)]
-                                          (str "<a class=\"wl\" href=\"" (esc (dom/ui-href name)) "\">" (esc name) "</a>"))))
-                   row (fn [{:strs [tag kind doc props presents]}]
-                         (str "<tr><td><code>" (esc tag) "</code></td>"
-                              "<td>" (esc (bare kind))
-                              (when presents (str "<div class=\"ui-note\">presents " (esc (bare presents)) "</div>"))
-                              "</td><td>" (esc (or doc "")) "</td>"
-                              "<td class=\"mono\">"
-                              (str/join " " (for [{:strs [name required]} props] (esc (str name (when required "*")))))
-                              "</td><td>" (examples tag) "</td></tr>"))
-                    primary   (remove #(get % "internal") uis)
-                    templates (filter #(get % "internal") uis)]
-                (dom/set-content!
-                 (str "<h1>UIs</h1>"
-                      "<p class=\"g-intro\">Moldable UIs: each is one EDN document in <code>ui/</code> — named "
-                      "Datalog queries, a tree of components over them, and the commands that act on what "
-                      "they show (see <a class=\"wl\" href=\"/moldable-ui\">moldable UI</a>).</p>"
-                      (if (empty? uis)
-                        "<p class=\"g-empty\">no UI documents yet (ui/&lt;name&gt;.edn)</p>"
-                        (str (when (seq primary)
-                               (str "<ul class=\"ui-list ui-index\">" (str/join (map item primary)) "</ul>"))
-                             (when (seq templates)
-                               (str "<details class=\"ui-internal\"><summary>Templates &amp; views (" (count templates) ")</summary>"
-                                    "<ul class=\"ui-list ui-index\">" (str/join (map item templates)) "</ul></details>"))))
-                     ;; prompt first: say what to find and show, and a model designs it
-                     "<form id=\"ui-ask\" class=\"ui-new ui-ask\"><input name=\"ask\" autocomplete=\"off\" required "
-                     "placeholder=\"Ask for a UI — “the wines I should drink this year, by country”\" /> "
-                     "<button>Ask</button></form>"
-                     "<form id=\"ui-new\" class=\"ui-new\"><input name=\"name\" placeholder=\"new-ui-name\" "
-                     "pattern=\"[A-Za-z0-9_-]+\" required /> <button>Design a new UI</button></form>"
-                     "<h2>Components</h2>"
-                     "<table class=\"g-table\"><thead><tr><th>tag</th><th>kind</th><th>what it is</th>"
-                     "<th>props (* required)</th><th>examples</th></tr></thead><tbody>"
-                     (str/join (map row components))
-                     "</tbody></table>"))
-               (dom/on! ($ "#ui-ask") "submit"
-                        (fn [ev]
-                          (.preventDefault ev)
-                          (let [ask   (str/trim (.get (js/FormData. (.-target ev)) "ask"))
-                                ;; a name from the request's first words, one no UI has yet
-                                words (take 4 (remove #{"the" "a" "an" "of" "my" "me" "i" "show" "find" "for" "to" "and" "all"}
-                                                      (re-seq #"[a-z0-9]+" (str/lower-case ask))))
-                                base  (if (seq words) (str/join "-" words) "asked")
-                                taken (set (map #(get % "name") uis))
-                                name  (first (remove taken (cons base (map #(str base "-" %) (iterate inc 2)))))]
-                            (dom/navigate! (str (dom/ui-href name) "?design=1&first=prompt&ask=" (enc ask))))))
-               (dom/on! ($ "#ui-new") "submit"
-                        (fn [ev]
-                          (.preventDefault ev)
-                          (let [name (str/trim (.get (js/FormData. (.-target ev)) "name"))]
-                            (dom/navigate! (str (dom/ui-href name) "?design=1"))))))))))
-      (.catch (fn [e]
-                (dom/set-content! (str "<h1>UIs</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"))))))
-
 (defonce ^{:doc "Set by co.fwoar.moldable.designer: (fn [name over]) shows the designer
   — `over` nil in the place of what was there, else over the UI set aside (`set-aside!`)."}
   designer (atom nil))
@@ -1835,41 +1809,41 @@
       (show-whole name design?))))
 
 (defn- show-whole
-  "Show the list of UIs, a UI, or the designer in the place of whatever was there."
+  "Show a UI — the list of them, where none is named — or the designer, in the
+  place of whatever was there."
   [name design?]
   (dom/current! {:kind "ui" :name name})
   (dom/showing! {:kind "ui" :name name :label "moldable ui"})
   (route/current! "ui" nil)
   (swap! rt assoc :draw nil :source nil)
   (leave!) ; whatever was showing is not, from now
-  (cond
-    (str/blank? name) (show-list)
-
-    design? (@designer name nil)
-
-    :else
-    (do
-      (dom/title! name)
+  (if (and design? (not (str/blank? name)))
+    (@designer name nil)
+    ;; (the list is a document as any other is, shown at the address of none)
+    (let [list? (str/blank? name)
+          doc   (if list? list-document name)]
+      (dom/title! (if list? "UIs" name))
       ;; the state travels in the address (?slot=value), so a view of a UI can be
       ;; linked to and the back button undoes a choice
-      (-> (dom/fetch-json (ui-path name (dom/search-params)))
+      (-> (dom/fetch-json (ui-path doc (dom/search-params)))
           (.then
            (fn [{:strs [title html source] :as ui}]
-             (when (showing? name) ; still here
+             (when (showing? doc) ; still here
                  (dom/title! title)
                  (dom/set-content!
                   (str "<h1>" (esc title)
-                       " <a class=\"ui-design-link mono\" href=\"" (esc (dom/ui-href name)) "?design=1\">✎ design</a></h1>"
+                       " <a class=\"ui-design-link mono\" href=\"" (esc (dom/ui-href doc)) "?design=1\">✎ design</a></h1>"
                        html
-                       "<details class=\"ui-source mono\"><summary>ui/" (esc name) ".edn</summary>"
+                       "<details class=\"ui-source mono\"><summary>ui/" (esc doc) ".edn</summary>"
                        "<pre><code>" (esc source) "</code></pre></details>"))
-                 (start! (dom/mount ".ui-root") ui name nil))))
+                 (start! (dom/mount ".ui-root") ui doc nil))))
           (.catch
            (fn [e]
              (dom/set-content!
-              (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"
-                   "<p><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
-                   (esc name) " →</a></p>"))))))))
+              (str "<h1>" (esc (if list? "UIs" name)) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"
+                   (when-not list?
+                     (str "<p><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
+                          (esc name) " →</a></p>"))))))))))
 
 ;; ---------------------------------------------------------------- reloading
 ;;

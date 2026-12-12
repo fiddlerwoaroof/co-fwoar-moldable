@@ -34,7 +34,7 @@
           (is (str/includes? body "id=\"shell-ui\""))
           (is (str/includes? body "src=\"/moldable.js\""))))
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
-        (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
+        (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true] ["uis" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"auth" false "signed_in" false "ops" ["read" "edit" "design"]} (body (get* "/api/session"))))
@@ -46,7 +46,7 @@
           (is (str/includes? (get draft "source") "\"Home\""))
           (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
-          (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
+          (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true] ["uis" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
             (is (= "Home" (get page "title")))
             (is (str/includes? (get page "html") "Hello")))
@@ -192,6 +192,51 @@
           (is (= [["view:object-facts" "entity"]] (q "[:find ?i ?t :where [?v :moldable/title \"Facts\"] [?v :moldable/ident ?i] [?v :moldable/presents ?t]]")))
           (is (some #{["document"]} (q "[:find ?t :where [?e :object/id \"document:browse\"] [?e :entity/isa ?t]]"))
               "and so browsable with everything else")))
+      (testing "the list of UIs is a document over those objects: what the address of no UI in particular shows"
+        (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
+              page (body (get* "/api/ui/uis"))
+              html (get page "html")]
+          (testing "what it reads is in the graph: what a document is an example of, where it is shown, the props a component must be given"
+            (is (some #{["document:moldable" "component:graph"]}
+                      (q "[:find ?d ?c :where [?x :moldable/exemplifies ?y] [?x :moldable/ident ?d] [?y :moldable/ident ?c]]")))
+            (is (some #{["document:uis" "view:document-brief"]}
+                      (q "[:find ?d ?c :where [?x :moldable/exemplifies ?y] [?x :moldable/ident ?d] [?y :moldable/ident ?c]]"))
+                "a view is exemplified as a component is")
+            (is (= [["/ui/browse"]] (q "[:find ?a :where [?d :moldable/ident \"document:browse\"] [?d :moldable/address ?a]]"))
+                "an address by the frame's route table")
+            (is (= [["source"]] (q "[:find ?p :where [?c :moldable/ident \"component:table\"] [?c :moldable/required ?p]]"))))
+          (is (= [] (get page "problems")))
+          (is (= "UIs" (get page "title")))
+          (testing "each document in brief: a link to where it is shown, its file, what it is for"
+            (is (str/includes? html "<li><div class=\"ui-stack ui-brief\"><a class=\"ui-link\" href=\"/ui/browse\">Browse</a><span class=\"ui-label\">ui/browse.edn</span><p>What is in the graph"))
+            (is (str/includes? html "<a class=\"ui-link\" href=\"/ui/main\">Home</a><span class=\"ui-label\">ui/main.edn</span>")
+                "the project's own among them"))
+          (testing "the internal ones folded away, and how many they are said"
+            (is (re-find #"<details class=\"ui-details ui-internal\"><summary>Templates &amp; views \(\d+\)</summary>" html))
+            (is (re-find #"(?s)<details class=\"ui-details ui-internal\">.*href=\"/ui/describe\"" html))
+            (is (not (re-find #"(?s)href=\"/ui/describe\".*<details class=\"ui-details ui-internal\">" html))))
+          (testing "the ways to a new one are commands: what each lacks it asks for"
+            (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;ask-for-ui&quot;]\">Ask for a UI…</button>"))
+            (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;design-ui&quot;]\">Design a new UI…</button>"))
+            (is (= [["name" "any"]] (get-in page ["table" "commands" "design-ui" "args"])))
+            (is (= ["design"] (get-in page ["table" "commands" "design-ui" "ops"])) "only for a session that may design")
+            (is (= ["design" "ask"] (get-in page ["table" "commands" "ask-for-ui" "ops"]))))
+          (testing "the components and the views, each with its props (* required) and the documents that are examples of it"
+            (is (re-find #"data-pobj=\"component:table\"[^<]*(<span[^>]*>[^<]*</span>)?table</a></td><td>view</td><td>the result as a sortable table</td><td><span class=\"ui-label\">[^<]*source\*[^<]*</span></td><td>(<a class=\"ui-link\" href=\"/ui/[a-z]+\">[a-z]+</a>(, )?)*<a class=\"ui-link\" href=\"/ui/moldable\">moldable</a>" html))
+            (is (re-find #"data-pobj=\"view:document-brief\"[^<]*(<span[^>]*>[^<]*</span>)?In brief</a></td><td>document-brief</td><td>moldable</td>" html))
+            (is (str/includes? html "<a class=\"ui-link\" href=\"/ui/uis\">uis</a>") "this document an example of what it is made of"))
+          (testing "a part of the UI is clicked for the inspector, where its views are"
+            (is (some #(= {"from" "moldable" "gesture" "select" "command" ["inspect" "object"]}
+                          (select-keys % ["from" "gesture" "command"]))
+                      (get-in page ["table" "translators"]))))
+          (testing "and as a pane tree, for a port that draws natively"
+            (let [tree (body (get* "/api/ui/uis" "format=panes"))
+                  item (get-in tree ["root" "children" 1 "items" 0])]
+              (is (= "UIs" (get tree "title")))
+              (is (= "document-brief" (get item "view")))
+              (is (= {"tag" "link" "address" "/ui/browse" "label" "Browse"}
+                     (select-keys (get-in item ["pane" "children" 0]) ["tag" "address" "label"])))
+              (is (re-matches #"Templates & views \(\d+\)" (get-in tree ["root" "children" 2 "summary"])))))))
       (testing "the views ask the graph what an attribute is for: an object's text is what it holds for the attribute whose role is text"
         (let [q (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))]
           (is (= [[":object/text"]] (q "[:find ?a :where [?s :attr/role \"text\"] [?s :attr/ident ?a]]")))

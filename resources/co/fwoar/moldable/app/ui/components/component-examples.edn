@@ -1,0 +1,18 @@
+;; The UI documents that say they are examples of a component or a view (:ui/exemplifies),
+;; each a link to where it is shown. Useful on its own (a tab of the inspector) and as a
+;; cell of the tables of components (the document `uis`).
+{:doc      "the UI documents that are examples of a component or a view, each a link to it"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e
+            :where (or [?e :moldable/kind "component"] [?e :moldable/kind "view"])]
+ :title    "Examples"
+ :order    40
+ :example  {:object "component:table"}
+ :props    {:object {:type :object :required true :doc "the component or view"}}
+ :sources  {:examples {:query  [:find ?to ?name
+                                :in $ ?c
+                                :where [?d :moldable/exemplifies ?c]
+                                [?d :moldable/address ?to]
+                                [?d :moldable/name ?name]]
+                       :inputs [[:prop :object]]}}
+ :layout   [:link {:source :examples}]}

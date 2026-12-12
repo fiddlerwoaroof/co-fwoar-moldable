@@ -10,9 +10,13 @@
     schema   the graph's attributes
     import   data brought in from a file
     moldable the UIs themselves, as the graph has them: documents, views, components
+    uis      the list of UIs (what /ui shows): each document in brief, the ways to a
+             new one, the components and views with the examples of each
     layout   the ways a document is laid out, each used once
 
-  and, as views of any object, object-facts and object-text. An application
+  and, as views of any object, object-facts and object-text; of a part of the UI,
+  its card (document-card …) and the small views the list is made of
+  (document-brief, component-props, component-examples). An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
   :builtin-components); one of its own by the same name takes a document's
   place, and a view of its own that presents the same type under the same title
@@ -22,7 +26,7 @@
 (defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
 
 (defn documents "The documents the framework comes with -> {name EDN-text}." []
-  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "layout"]
+  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "uis" "layout"]
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 
@@ -36,6 +40,7 @@
 
 (defn components "The views the framework comes with -> {tag-name EDN-text}." []
   (into (sorted-map) (for [n ["object-facts" "object-text"
+                              "document-brief" "component-props" "component-examples"
                               "document-card" "view-card" "component-card"
                               "command-card" "tx-card"]
                            :let [t (text (str "components/" n ".edn"))] :when t]

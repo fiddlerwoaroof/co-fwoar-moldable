@@ -115,6 +115,25 @@ try {
       return [before.includes(":person/born"), added, !!gone, bornRow === bornAfterAdd && bornRow === bornAfterRetract, noDivInTbody]`),
     [true, "Countess", true, true, true]);
 
+  await goto("/ui");
+  check("the list of UIs is a document over the UI as the graph has it: each UI in brief, the ways to a new one, the components with the examples of each; sorted by a heading, the order in the address",
+    await page(`const mine = await until(() => [...document.querySelectorAll(".ui-list-views > li")].find((li) => li.textContent.includes("ui/browse.edn")));
+      if (!mine) return ["the documents are not listed", document.querySelector("#article").textContent.slice(0, 200)];
+      const nav = [...document.querySelectorAll(".moldable-nav a")].filter((a) => a.classList.contains("active")).map((a) => a.textContent);
+      const said = [document.querySelector("#article h1").firstChild.textContent.trim(), mine.querySelector("a.ui-link").getAttribute("href"),
+        [...document.querySelectorAll(".ui-new button")].map((b) => b.textContent), /^Templates & views \\(\\d+\\)$/.test(document.querySelector("details.ui-internal > summary").textContent)];
+      const row = document.querySelector('.g-table a[data-pobj="component:graph"]').closest("tr");
+      const cells = [row.children[1].textContent, /source\\*/.test(row.children[3].textContent), [...row.children[4].querySelectorAll("a.ui-link")].map((a) => a.getAttribute("href")).includes("/ui/moldable")];
+      const first = () => document.querySelector('.ui-view[data-source="components"] tbody tr a[data-pobj]').dataset.pobj;
+      const before = first();
+      click(document.querySelector('.ui-view[data-source="components"] thead th'));
+      await until(() => first() !== before);
+      const sorted = [before < first(), location.pathname, new URLSearchParams(location.search).get("components")];
+      click([...document.querySelectorAll(".ui-list-views > li a.ui-link")].find((a) => a.getAttribute("href") === "/ui/browse"));
+      await until(() => location.pathname === "/ui/browse" && document.querySelector('.ui-root [data-pt="kind"]'));
+      return [nav, said, cells, sorted, location.pathname]`),
+    [["UIs"], ["UIs", "/ui/browse", ["Ask for a UI…", "Design a new UI…"], true], ["view", true, true], [true, "/ui", "=0 desc"], "/ui/browse"]);
+
   await goto("/ui/browse");
   check("the screens are linked — the one being shown is marked — and the graph is browsed: a type clicked shows its objects, an object clicked is shown there, beside the list",
     await page(`const nav = [...document.querySelectorAll(".moldable-nav a")].map((a) => [a.textContent, a.classList.contains("active")]);

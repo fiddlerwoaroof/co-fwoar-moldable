@@ -16,6 +16,9 @@
     :moldable/builtin    true of a document or view the application comes with
     :moldable/internal   true of a UI document that is an internal template rather than a destination
     :moldable/uses       of a document or view: the components its layout is made of
+    :moldable/exemplifies  of a document: the components and views it is an example of
+    :moldable/address    of a document: the address it is shown at, by the route table
+    :moldable/required   of a view or component: the props it must be given
     :moldable/needs      of a component: the capabilities it is granted
 
   `schema` is those attributes, for an application to add to its own; and
@@ -24,6 +27,7 @@
   one of the application's objects, with a type and a title — is the
   application's (`extra`)."
   (:require [clojure.java.io :as io]
+            [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.ui :as ui]))
 
@@ -46,6 +50,11 @@
                           ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
      ":moldable/needs" (a "Of a component: the capabilities it is granted."
                           ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
+     ":moldable/exemplifies" (a "Of a document: the components and views it is an example of (its :ui/exemplifies)."
+                                ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
+     ":moldable/address" (a "Of a document: the address it is shown at, by the frame's route table.")
+     ":moldable/required" (a "Of a view or component: a prop it must be given."
+                             ":db/cardinality" ":db.cardinality/many")
      ":moldable/when"  (a "Of a view: the Datalog predicate query saying when it applies.")
      ":moldable/prop"  (a "Of a view or component: a prop it accepts."
                           ":db/cardinality" ":db.cardinality/many")
@@ -103,6 +112,10 @@
          known   (into (set (map key code)) (map key views))
          of-tag  (fn [tag] (ident (if (contains? components tag) "view" "component") (name tag)))
          uses    (fn [layout] (vec (for [t (tags-in layout) :when (known t)] [":moldable/ident" (of-tag t)])))
+         required (fn [props] (vec (sort (for [[k p] props :when (:required p)] (name k)))))
+         ;; where a document is shown: what the frame's route table says of show-ui
+         table   (store/routes)
+         address (fn [n] (when table (:path (routes/path-for table "show-ui" {"name" n}))))
          docs    (for [n (store/names)
                        :let [d (try (ui/parse (store/source n)) (catch Exception _ nil))]
                        :when (map? d)]
@@ -133,6 +146,7 @@
                  ":moldable/component-kind" (name kind)
                  ":moldable/doc" doc
                  ":moldable/prop" (vec (map name (sort (keys props))))
+                 ":moldable/required" (required props)
                  ":moldable/provides" (vec (map name (sort (keys provides))))))
        (for [[tag {when-q :when :keys [doc title presents props sources]}] views]
          (entity "view" (name tag) title
@@ -141,6 +155,7 @@
                  ":moldable/presents" (when presents (name presents))
                  ":moldable/when" (when when-q (pr-str when-q))
                  ":moldable/prop" (vec (map name (sort (keys props))))
+                 ":moldable/required" (required props)
                  ":moldable/source" (vec (map name (sort (keys sources))))
                  ;; what can be done inside it: its own translators
                  ":moldable/translator" (vec (for [t trs :when (= (name tag) (get t "view"))]
@@ -150,6 +165,7 @@
          (entity "document" n (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/title" (when (string? (:ui/title d)) (:ui/title d))
                  ":moldable/doc" (when (string? (:ui/doc d)) (:ui/doc d))
+                 ":moldable/address" (address n)
                  ":moldable/slot" (vec (map name (sort (keys (:ui/state d)))))
                  ":moldable/source" (vec (map name (sort (keys (:ui/sources d)))))
                  ":moldable/translator" (vec (map format-translator (:ui/translators d)))
@@ -162,4 +178,10 @@
        (for [[tag {:keys [layout]}] views :let [u (uses layout)] :when (seq u)]
          (array-map ":moldable/ident" (ident "view" (name tag)) ":moldable/uses" u))
        (for [[n d] docs :let [u (uses (:ui/layout d))] :when (seq u)]
-         (array-map ":moldable/ident" (ident "document" n) ":moldable/uses" u)))))))
+         (array-map ":moldable/ident" (ident "document" n) ":moldable/uses" u))
+       ;; what a document says it is an example of (:ui/exemplifies)
+       (for [[n d] docs
+             :let [x (vec (for [t (:ui/exemplifies d) :when (and (keyword? t) (known t))]
+                            [":moldable/ident" (of-tag t)]))]
+             :when (seq x)]
+         (array-map ":moldable/ident" (ident "document" n) ":moldable/exemplifies" x)))))))

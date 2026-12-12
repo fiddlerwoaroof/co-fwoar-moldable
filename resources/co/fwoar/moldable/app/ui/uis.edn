@@ -1,0 +1,56 @@
+;; The UIs there are, as the graph has them (co.fwoar.moldable.meta): what the address of
+;; no UI in particular shows (/ui). Each document by its brief view; the ways to a new one,
+;; which are commands (what each lacks — a name, a request — it asks for in a sheet); and
+;; what documents are made of, with the documents that are examples of each. One of the
+;; screens the framework comes with.
+{:ui/title "UIs"
+ :ui/doc   "The UIs there are: each document and what it is for, the ways to a new one, and the components and views to build with, each with the documents that are examples of it."
+ :ui/exemplifies [:list :details :link :button :table :document-brief :component-props :component-examples]
+ ;; how each table stands: by its first column (a table whose cells are views is drawn
+ ;; through the document, so its order is the document's state)
+ :ui/state {:components "=0 asc" :views "=0 asc"}
+ :ui/sources
+ {:documents  {:query [:find ?d
+                       :where [?d :moldable/kind "document"] (not [?d :moldable/internal true])]}
+  :internal   {:query [:find ?d
+                       :where [?d :moldable/kind "document"] [?d :moldable/internal true]]}
+  :internals  {:query [:find (count ?d) .
+                       :where [?d :moldable/kind "document"] [?d :moldable/internal true]]}
+  ;; (a component twice more in its row: the columns its props and its examples are shown in)
+  :components {:query [:find ?c ?kind ?doc ?props ?examples
+                       :where [?c :moldable/kind "component"]
+                       [?c :moldable/component-kind ?kind]
+                       [(get-else $ ?c :moldable/doc "") ?doc]
+                       [?c :moldable/ident ?ident]
+                       [?props :moldable/ident ?ident]
+                       [?examples :moldable/ident ?ident]]}
+  :views      {:query [:find ?v ?tag ?type ?doc ?props ?examples
+                       :where [?v :moldable/kind "view"]
+                       [?v :moldable/name ?tag]
+                       [(get-else $ ?v :moldable/presents "") ?type]
+                       [(get-else $ ?v :moldable/doc "") ?doc]
+                       [?v :moldable/ident ?ident]
+                       [?props :moldable/ident ?ident]
+                       [?examples :moldable/ident ?ident]]}}
+ ;; a part of the UI has no page: a click on one opens it in the inspector, by its views
+ :ui/translators
+ [{:from :moldable :gesture :select :command [:inspect :object]}]
+ :ui/layout
+ [:stack
+  [:text "Moldable UIs: each is one EDN document in ui/ — named Datalog queries, a tree of components over them, and the commands that act on what they show."]
+  [:list {:source :documents :view "document-brief" :class "ui-index"}]
+  [:details {:summary "Templates & views" :source :internals :class "ui-internal"}
+   [:list {:source :internal :view "document-brief" :class "ui-index"}]]
+  [:row {:class "ui-new"}
+   [:button {:command [:ask-for-ui] :label "Ask for a UI…"}]
+   [:button {:command [:design-ui] :label "Design a new UI…"}]]
+  [:heading "Components"]
+  [:table {:source :components
+           :columns ["component" "kind" "what it is" "props (* required)" "examples"]
+           :views [nil nil nil "component-props" "component-examples"]
+           :sort :components}]
+  [:heading "Views"]
+  [:table {:source :views
+           :columns ["view" "tag" "presents" "what it is" "props (* required)" "examples"]
+           :views [nil nil nil nil "component-props" "component-examples"]
+           :sort :views}]]}

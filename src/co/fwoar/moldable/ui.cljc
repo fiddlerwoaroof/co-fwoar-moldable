@@ -341,6 +341,8 @@
    :show-page        {:doc "show a page" :arity 1}
    :show-ui          {:doc "show a UI" :arity 1}
    :show-graph       {:doc "show the graph explorer" :arity 0}
+   :design-ui        {:doc "open a UI in the designer: one there is, or a new one of that name" :arity 1}
+   :ask-for-ui       {:doc "open the designer on a new UI, for a model to draft from what was asked for" :arity 1}
    :navigate         {:doc "open the page" :arity 1}
    :open-window      {:doc "open its page in a new window" :arity 1}
    :describe         {:doc "show every fact about it" :arity 1}
@@ -444,6 +446,14 @@
     :show-ui         {:doc "Show a UI" :args [[:name :any]] :do [[:show-ui :name]]}
     :show-graph      {:doc "Show the graph explorer" :args [] :do [[:show-graph]]
                       :menu "Go" :label "Graph Explorer" :keys "cmd+shift+g"}
+    ;; the designer, opened by name: on a UI there is, or on a new one of that name;
+    ;; and on a new one a model is to draft from a request — what to find and show
+    ;; (the designer shows the models first: nothing is asked until one is chosen
+    ;; there). Their docs are short: a sheet that asks is headed by one
+    :design-ui       {:doc "Design a UI" :args [[:name :any]] :do [[:design-ui :name]]
+                      :ops ["design"]}
+    :ask-for-ui      {:doc "Ask for a UI" :args [[:request :any]]
+                      :do [[:ask-for-ui :request]] :ops ["design" "ask"]}
     ;; what can be done to any object, from the menu bar too (a port that has one: it
     ;; asks to be pointed at the object): :menu, its :label there and its :keys
     :describe {:doc "Describe: every fact about it" :args [[:object :entity]] :do [[:describe :object]]
@@ -3991,15 +4001,23 @@
                              (gadget "push-button" :label title
                                      :activate ["set-slot" (name (:name slot)) (str value-mark title)])))}))})
 
+(defn- summary-line
+  "A :details's summary: what is written, and where it has a :source the first
+  value of that — how many there are — after it, in brackets."
+  [summary source]
+  (let [n (first (source-strings source))]
+    (str summary (when (seq (str n)) (str " (" n ")")))))
+
 (register! :details
   {:kind :container
    :doc "its children folded away under a line that says what they are, opened by whoever wants them: what is secondary, or long"
    :props {:summary {:type :string :required true :doc "the line that is always shown"}
+           :source  {:type :source :doc "a source whose first value follows the summary, in brackets: how many are folded away (a count)"}
            :open    {:type :value :doc "true: open to begin with"}}
-   :render (fn [{:keys [draw]} {:keys [summary open]} children]
-             (str "<details class=\"ui-details\"" (when open " open") "><summary>" (esc summary) "</summary>"
+   :render (fn [{:keys [draw]} {:keys [summary source open]} children]
+             (str "<details class=\"ui-details\"" (when open " open") "><summary>" (esc (summary-line summary source)) "</summary>"
                   "<div class=\"ui-details-body\">" (apply str (map draw children)) "</div></details>"))
-   :pane (fn [_ {:keys [summary open]} _] {"summary" (str summary) "open" (boolean open)})})
+   :pane (fn [_ {:keys [summary source open]} _] {"summary" (summary-line summary source) "open" (boolean open)})})
 
 (register! :divider
   {:kind :control
@@ -4010,12 +4028,25 @@
 
 (register! :link
   {:kind :control
-   :doc "one link: to an address of the application (a screen, a page), followed through its routes"
-   :props {:to    {:type :string :required true :doc "the address: \"/ui/browse\""}
-           :label {:type :string :doc "what it says (the address, if absent)"}}
-   :prepare (fn [_ {:keys [to label]} _] {"address" (str to) "label" (str (or label to))})
-   :html (fn [{:strs [address label]} _ _ _]
-           (str "<a class=\"ui-link\" href=\"" (esc address) "\">" (esc label) "</a>"))})
+   :doc "a link to an address of the application (a screen, a page), followed through its routes: one written, or one for each row of a source"
+   :props {:to     {:type :string :doc "the address: \"/ui/browse\""}
+           :label  {:type :string :doc "what it says (the address, if absent)"}
+           :source {:type :source :doc "in place of :to, a source whose rows give the links: each an address, then what it says (an entity as its title); nothing is drawn where it has no row"}}
+   ;; (one link is \"address\" and \"label\"; a source's further rows are in \"links\")
+   :prepare (fn [_ {:keys [to label source]} _]
+              (let [text  (fn [x] (if (map? x) (or (:title x) (:ref x)) x))
+                    links (if source
+                            (vec (for [[address said] (rows-of source)
+                                       :let [address (str (text address))]
+                                       :when (seq address)]
+                                   {"address" address "label" (str (or label (text said) address))}))
+                            [{"address" (str to) "label" (str (or label to))}])]
+                (cond-> {"address" (get (first links) "address" "") "label" (get (first links) "label" "")}
+                  (next links) (assoc "links" links))))
+   :html (fn [{:strs [address label links]} _ _ _]
+           (str/join ", "
+                     (for [{:strs [address label]} (or links (when (seq address) [{"address" address "label" label}]))]
+                       (str "<a class=\"ui-link\" href=\"" (esc address) "\">" (esc label) "</a>"))))})
 
 ;; ------------------------------------------------- sheets, and accepting values
 ;;

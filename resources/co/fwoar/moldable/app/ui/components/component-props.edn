@@ -1,0 +1,19 @@
+;; The props a component or a view takes, those it must be given marked *. Useful on its
+;; own (a tab of the inspector) and as a cell of the tables of components (the document
+;; `uis`).
+{:doc      "the props a component or a view takes, in a line: those it must be given marked *"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e
+            :where (or [?e :moldable/kind "component"] [?e :moldable/kind "view"])]
+ :title    "Props"
+ :order    30
+ :example  {:object "component:table"}
+ :props    {:object {:type :object :required true :doc "the component or view"}}
+ :sources  {:props {:query  [:find ?shown
+                             :in $ ?c
+                             :where [?c :moldable/prop ?p]
+                             (or-join [?c ?p ?shown]
+                                      (and [?c :moldable/required ?p] [(str ?p "*") ?shown])
+                                      (and (not [?c :moldable/required ?p]) [?c :moldable/prop ?shown] [(= ?shown ?p)]))]
+                    :inputs [[:prop :object]]}}
+ :layout   [:label {:source :props}]}

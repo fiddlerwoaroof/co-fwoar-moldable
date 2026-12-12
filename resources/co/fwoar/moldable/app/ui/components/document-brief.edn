@@ -1,0 +1,26 @@
+;; A UI document in brief: a link to where it is shown, the file it is, and what it is
+;; for. Useful on its own (a tab of the inspector) and as an item of the list of UIs
+;; (the document `uis`).
+{:doc      "a UI document in brief: a link to where it is shown, its file, and what it is for"
+ :presents :moldable
+ :when     [:find ?e :in $ ?e :where [?e :moldable/kind "document"]]
+ :title    "In brief"
+ :order    30
+ :example  {:object "document:browse"}
+ :props    {:object {:type :object :required true :doc "the UI document"}}
+ :sources  {:shown {:query  [:find ?to ?title
+                             :in $ ?d
+                             :where [?d :moldable/address ?to]
+                             [?d :moldable/name ?n]
+                             [(get-else $ ?d :moldable/title ?n) ?title]]
+                    :inputs [[:prop :object]]}
+            :file  {:query  [:find ?file
+                             :in $ ?d
+                             :where [?d :moldable/name ?n] [(str "ui/" ?n ".edn") ?file]]
+                    :inputs [[:prop :object]]}
+            :about {:query  [:find ?doc :in $ ?d :where [?d :moldable/doc ?doc]]
+                    :inputs [[:prop :object]]}}
+ :layout   [:stack {:class "ui-brief"}
+            [:link {:source :shown}]
+            [:label {:source :file}]
+            [:text {:source :about}]]}
