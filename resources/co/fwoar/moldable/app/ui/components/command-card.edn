@@ -20,7 +20,7 @@
                           :inputs [[:prop :object]]}}
  :layout   [:stack
             [:table {:source :info :title "Command" :columns ["name" "doc"]}]
-            [:row
+            [:row {:ratio [1 1] :min "13rem"}
              [:list {:source :args :title "Arguments"}]
              [:list {:source :effects :title "Effects"}]]
             [:list {:source :translators :title "Global translators"}]]}

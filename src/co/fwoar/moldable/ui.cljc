@@ -258,6 +258,15 @@
         :when s]
     s))
 
+(def ^:private arg-ref? (partial form-ref? :arg))
+
+(defn- when-about
+  "The argument a command's :when asks about (`[:arg name]` among its inputs), or nil."
+  [c]
+  (let [w (when (map? c) (:when c))]
+    (when (and (map? w) (sequential? (:inputs w)))
+      (second (first (filter arg-ref? (:inputs w)))))))
+
 ;; ---------------------------------------------------------------- interaction
 
 (def root-type "The presentation type every entity's type is a subtype of." :entity)
@@ -439,23 +448,29 @@
     :design-view  {:unlisted true :doc "Design this view" :args [[:view :any] [:object :any]]
                    :do [[:design :view :object]] :ops ["design"]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
+    ;; (it and the five after it write the graph: only for a session that may edit)
     :import-data  {:unlisted true :doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
-                   :do [[:import-data :file :mapping]]}
+                   :do [[:import-data :file :mapping]] :ops ["edit"]}
     ;; the graph edited (the :schema and :facts components' gadgets)
-    :schema-set    {:unlisted true :doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
-    :schema-remove {:unlisted true :doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
-    :schema-declare {:unlisted true :doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]}
+    :schema-set    {:unlisted true :doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]
+                    :ops ["edit"]}
+    :schema-remove {:unlisted true :doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]
+                    :ops ["edit"]}
+    :schema-declare {:unlisted true :doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]
+                     :ops ["edit"]}
     :fact-assert   {:unlisted true :doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
-                    :do [[:fact-assert :object :fact]]}
+                    :do [[:fact-assert :object :fact]] :ops ["edit"]}
     :fact-retract  {:unlisted true :doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
-                    :do [[:fact-retract :object :attribute :value]]}
+                    :do [[:fact-retract :object :attribute :value]] :ops ["edit"]}
     ;; one attribute of the object a view presents, from the value the view saw to
     ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
     ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"];
     ;; one that leaves the new value out has it asked for as a value of that attribute
     ;; ({:of :attribute}: the view that edits what the attribute holds, else a menu of the
     ;; values its schema lists, else a field — `signature-view`; :on :object: beginning on
-    ;; what that object holds)
+    ;; what that object holds). It names no operation: which one a change needs is the
+    ;; application's keeper's, asked of the token narrowed to the object
+    ;; (co.fwoar.moldable.change), not of the session
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute :on :object}]]
                     :do [[:change :object :attribute :from :to]]}
@@ -657,11 +672,15 @@
 
 (defn- table-commands
   "A document's commands as its table has them: a :when stays here, and the
-  command says only that it has one (:tested)."
+  command says only that it has one (:tested) and, where it asks about an object
+  the command is given, which argument that is (:about)."
   [doc library]
   (into {} (for [[n c] (commands-of doc library)]
              [n (if (and (map? c) (contains? c :when))
-                  (assoc (dissoc c :when) :tested true)
+                  (let [about (when-about c)]
+                    (cond-> (assoc (dissoc c :when) :tested true)
+                      ;; the argument it asks about: answered for each object
+                      about (assoc :about about)))
                   c)])))
 
 (defn table
@@ -743,25 +762,66 @@
   or is no slot of this document, it does not apply — so a command about \"the
   page shown\" is enabled exactly in the documents that show one. A query that
   throws counts as not applicable. `given` is the state ({slot value}, keys as
-  keywords or their names), over the document's initial values."
-  ([snapshot doc given] (enabled-commands snapshot doc given nil))
-  ([{:keys [db]} doc given library]
-   (let [held (state doc (into {} (for [[k v] given] [(keyword k) v])))]
+  keywords or their names), over the document's initial values.
+
+  A `:when` that asks about an object the command is given (an input `[:arg
+  name]`: `table` says \"about\") is answered for each object it could be given
+  -> {name {object-key true}}: every object a slot of the state holds (each of a
+  path's), and each of `refs` (the objects on the page, as a port asks about
+  them) — those that are of the argument's type."
+  ([snapshot doc given] (enabled-commands snapshot doc given nil nil))
+  ([snapshot doc given library] (enabled-commands snapshot doc given library nil))
+  ([{:keys [db]} doc given library refs]
+   (let [held  (state doc (into {} (for [[k v] given] [(keyword k) v])))
+         ask   (fn [q vals]
+                 (and db
+                      (not-any? nil? vals)
+                      (try (let [r (apply g/run-query db (pr-str q) vals)]
+                             (some? (if (coll? r) (first (flatten (seq r))) r)))
+                           (catch #?(:clj Exception :cljs :default) _ false))))
+         ;; what the commands could be given: what the slots hold, then the page's
+         in-slots (for [v (vals held) :when (and (string? v) (seq v))
+                        r (if (value? v) [v] (remove str/blank? (str/split v #"\|")))]
+                    r)
+         lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
+         kind  (memoize (fn [key]
+                          (when-let [eid (and db (not (value? key)) (g/entid db key))]
+                            (presented db eid))))
+         ;; is the object one the argument could be: of its type (an entity), or
+         ;; a value where the argument is one
+         fits? (fn [type key]
+                 (cond
+                   (= :any type) true
+                   (value? key)  (boolean (some #{(get @lattice "value-root")}
+                                                (interact/chain-from #(get-in @lattice ["types" %]) (get @lattice "root") [(name type)])))
+                   :else         (when-let [p (kind key)]
+                                   (boolean (some #{(name type)}
+                                                  (interact/ancestors-of @lattice (get p "type") false (get p "also")))))))]
      (into {}
            (for [[n c] (commands-of doc library)
                  :when (and (map? c) (contains? c :when))
-                 :let [w      (:when c)
+                 :let [w       (:when c)
                        source? (and (map? w) (contains? w :query))
-                       q      (if source? (:query w) w)
-                       ins    (if source? (vec (:inputs w)) [])
-                       vals   (mapv (fn [i] (if (state-ref? i) (object db (get held (second i))) i)) ins)
-                       ok?    (and db
-                                   (not-any? nil? vals)
-                                   (try (let [r (apply g/run-query db (pr-str q) vals)]
-                                          (some? (if (coll? r) (first (flatten (seq r))) r)))
-                                        (catch #?(:clj Exception :cljs :default) _ false)))]
-                 :when ok?]
-             [(plain n) true])))))
+                       q       (if source? (:query w) w)
+                       ins     (if source? (vec (:inputs w)) [])
+                       about   (when-about c)
+                       fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
+                                                             (arg-ref? i)   obj
+                                                             :else          i))
+                                               ins))
+                       out     (if about
+                                 (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
+                                                  (:args c))
+                                       keys (distinct
+                                             (concat (keep #(interact/held-key (some-> type name) %) in-slots)
+                                                     (filter #(and (string? %) (seq %)) refs)))]
+                                   (not-empty
+                                    (into {} (for [k keys
+                                                   :when (and type (fits? type k) (ask q (fill (object db k))))]
+                                               [k true]))))
+                                 (when (ask q (fill nil)) true))]
+                 :when out]
+             [(plain n) out])))))
 
 (defn applicable
   "Run the document's tested translators against objects (node refs) -> {id {ref
@@ -776,7 +836,7 @@
   ([snapshot doc refs] (applicable snapshot doc refs nil))
   ([snapshot doc refs library state]
    (cond-> (applicable snapshot doc refs library)
-     (map? state) (assoc "commands" (enabled-commands snapshot doc state library))))
+     (map? state) (assoc "commands" (enabled-commands snapshot doc state library refs))))
   ([{:keys [db]} doc refs library]
   (into {}
         (for [[i t] (map-indexed vector (translators-of doc library))
@@ -925,9 +985,15 @@
           ;; [name :any {:of other}], a value of the attribute another argument names
           ;; (`attribute-kinds`: its kind is read from that attribute when it is asked for)
           named     (when (sequential? (:args c [])) (set (keep #(when (vector? %) (first %)) (:args c []))))
+          ;; — or, an argument of any type, the slot it is taken from where the
+          ;; command is run without it: [name type {:slot slot}]
+          ;; (co.fwoar.moldable.interact/slot-args)
+          slot-of   (fn [spec] (let [kind (when (and (vector? spec) (= 3 (count spec))) (nth spec 2))]
+                                 (when (and (map? kind) (= [:slot] (keys kind))) (:slot kind))))
           args-ok?  (and (sequential? (:args c []))
                          (every? #(and (vector? %) (<= 2 (count %) 3) (every? keyword? (take 2 %))
                                        (or (= 2 (count %))
+                                           (keyword? (slot-of %))
                                            (and (= :any (second %))
                                                 (let [kind (nth % 2)]
                                                   (or (and (string? kind) (seq kind))
@@ -964,9 +1030,18 @@
              (and (map? w) (contains? w :inputs) (not (sequential? (:inputs w))))
              [{:path (conj path :when :inputs) :message "must be a vector of values for the query's :in"}]
              :else
-             (for [i (when (map? w) (:inputs w))
-                   :when (and slots (state-ref? i) (not (contains? slots (second i))))]
-               {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")}))))
+             (concat
+              (for [i (when (map? w) (:inputs w))
+                    :when (and slots (state-ref? i) (not (contains? slots (second i))))]
+                {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")})
+              ;; [:arg name]: the object the command is given for that argument —
+              ;; one of its own, and one only (the answer is one for each object)
+              (let [asked (distinct (map second (filter arg-ref? (when (map? w) (:inputs w)))))]
+                (concat
+                 (for [a asked :when (and named (not (contains? named a)))]
+                   {:path (conj path :when :inputs) :message (str "no argument " a " in :args")})
+                 (when (< 1 (count asked))
+                   [{:path (conj path :when :inputs) :message "a :when asks about one argument only"}])))))))
        (for [k [:id :menu :toolbar :label :short-label :symbol]
              :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
          {:path (conj path k) :message "must be a non-empty string"})
@@ -975,7 +1050,12 @@
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?
-         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}])"}])
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}]; any argument may say the slot it is taken from: [name type {:slot slot}])"}])
+       (when args-ok?
+         (for [spec (:args c [])
+               :let [slot (slot-of spec)]
+               :when (and slots slot (not (contains? slots slot)))]
+           {:path (conj path :args) :message (str "no slot " slot " in :ui/state (argument " (first spec) ")")}))
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
        (when (and (contains? c :keys)
@@ -1399,7 +1479,10 @@
            uid
            (:authority env)
            (when (or gated? finds?) (:cap-version env))
-           (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
+           (mapv (fn [s] [s (get (:state env) s)]) (sort slots))
+           ;; a gadget is drawn as its command stands: the commands that are not
+           ;; enabled for this session, in this state
+           (some-> (:disabled env) deref)])))))
 
 (defn- named-editor
   "A view that :edits a kind of value, for an instance of it named `as` (its :as):
@@ -1759,6 +1842,20 @@
   [props]
   (into #{} (for [[k p] (when (map? props) props) :when (= :source (:type p))] k)))
 
+(defn accepted-command
+  "The command a composite gathers the arguments of (it `:accepts` it) ->
+  {:command name [:ui document]}, or nil: one that accepts a type, or nothing. A
+  command of the global table is named alone (`:accepts :refine-page`); a
+  document's own is named with its document (`:accepts {:command :start :ui
+  :tickets}`), since another document's `start` is another command."
+  [d]
+  (let [a (:accepts d)]
+    (cond
+      (keyword? a) {:command a}
+      (and (map? a) (keyword? (:command a)) (every? #{:command :ui} (keys a))
+           (or (not (contains? a :ui)) (keyword? (:ui a))))
+      a)))
+
 (defn check-composite
   "Every problem with a composite component's definition, found at `path`."
   [path tag d]
@@ -1783,9 +1880,9 @@
        [{:path (conj path :title) :message "must be a string"}])
      ;; a view that gathers a command's arguments: which command, and for each
      ;; argument the view supplies, the source of the view whose value it is
-     (when (and (contains? d :accepts) (not (or (keyword? (:accepts d)) (accepted-type d))))
-       [{:path (conj path :accepts) :message "must be a command's name (a keyword), or {:type <presentation type>} for a view that accepts an argument of that type"}])
-     (when (and (contains? d :args) (not (keyword? (:accepts d))))
+     (when (and (contains? d :accepts) (not (or (accepted-command d) (accepted-type d))))
+       [{:path (conj path :accepts) :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own command), or {:type <presentation type>} for a view that accepts an argument of that type"}])
+     (when (and (contains? d :args) (not (accepted-command d)))
        [{:path (conj path :args) :message "only a view that :accepts a command has :args"}])
      ;; a view that accepts an argument of a type says where the object chosen is read
      (when (and (accepted-type d) (not (let [{:keys [from relation]} (get (:sources d) (:value d))] (and from relation))))
@@ -1946,9 +2043,9 @@
            [{:path [:ui/view :presents] :message "must be a presentation type (a keyword)"}])
          (when (and (:when view) (not (:presents view)))
            [{:path [:ui/view :when] :message "only a view that :presents a type has a :when"}])
-         (when (and (contains? view :accepts) (not (or (keyword? (:accepts view)) (accepted-type view))))
-           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword), or {:type <presentation type>}"}])
-         (when (and (contains? view :args) (not (keyword? (:accepts view))))
+         (when (and (contains? view :accepts) (not (or (accepted-command view) (accepted-type view))))
+           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own), or {:type <presentation type>}"}])
+         (when (and (contains? view :args) (not (accepted-command view)))
            [{:path [:ui/view :args] :message "only a view that :accepts a command has :args"}])
          (for [[arg src] (when (map? (:args view)) (:args view))
                :when (not (contains? (:ui/sources doc) src))]
@@ -2471,15 +2568,140 @@
                   ia       (str (subs html 0 ia) (esc id) (subs html ib))
                   :else    (str (subs html 0 at) " id=\"" (esc id) "\"" (subs html at)))))))))
 
+(def ^:private void-elements
+  "The elements that hold nothing, and so are never closed."
+  #{"area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "source" "track" "wbr"})
+
+(defn- top-tags
+  "The opening tags of the elements at the top of a piece of HTML — those inside
+  no other element of it — as `open-tags` gives them, in order. An element is
+  inside the last one opened and not yet closed; a void element, one closed in its
+  own tag (`/>`) and a script or a style hold none. Plain string code."
+  [html]
+  (let [closings (fn [from to]
+                   (loop [i from n 0]
+                     (let [at (str/index-of html "</" i)]
+                       (if (and at (< at to)) (recur (+ at 2) (inc n)) n))))]
+    (loop [tags (open-tags html) from 0 depth 0 out []]
+      (if-let [{:keys [name at end] :as tag} (first tags)]
+        (let [depth (max 0 (- depth (closings from (- at (count name) 1))))
+              raw?  (contains? #{"script" "style"} name)
+              leaf? (or raw? (contains? void-elements name)
+                        (and (> end at) (= \/ (.charAt html (dec end)))))]
+          (recur (rest tags)
+                 ;; (a script's text is not markup: read on from after its end)
+                 (if raw?
+                   (if-let [c (str/index-of html (str "</" name) end)] (+ c 2) (count html))
+                   end)
+                 (if leaf? depth (inc depth))
+                 (cond-> out (zero? depth) (conj tag))))
+        out))))
+
 (defn- scoped-html
-  "What a node drew, its first element saying the views with a table of their own
-  it is the drawing of (`scope`: innermost first): `data-scope=\"inner outer\"`.
-  A presentation's views are read off the elements it is inside. Nothing drawn,
-  or no scope, nothing changed."
+  "What a node drew, saying the views with a table of their own it is the drawing
+  of (`scope`: innermost first): `data-scope=\"inner outer\"` on every element at
+  the top of it — one, for a component that draws one element; each of them where
+  it drew several side by side, so none is left outside the view. A presentation's
+  views are read off the elements it is inside. An element that says views already
+  (what an inner view drew, put elsewhere) says these after its own, each once.
+  Nothing drawn, or no scope, nothing changed."
   [html scope]
-  (if-let [{:keys [at]} (and (seq scope) (string? html) (first (open-tags html)))]
-    (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))
-    html))
+  (if-not (and (seq scope) (string? html))
+    html
+    ;; (from the last to the first: what is put in moves nothing before it)
+    (reduce (fn [html {:keys [at end]}]
+              (if-let [[a b] (attr-span html at end "data-scope")]
+                (let [has  (set (str/split (subs html a b) #" "))
+                      more (remove has (map esc scope))]
+                  (str (subs html 0 b) (apply str (map #(str " " %) more)) (subs html b)))
+                (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))))
+            html
+            (reverse (top-tags html)))))
+
+(def ^:private gadget-attributes
+  "The attributes by which an element names the command it runs (as the browser's
+  command loop reads them: co.fwoar.moldable.client/enablement!)."
+  ["data-command" "data-value-command" "data-form-command" "data-submit-command"])
+
+(defn- attr-names
+  "The names of a tag's attributes (`html` from `at` to `end`) -> a set. What is
+  between quotes is a value, whatever it says. Plain string code."
+  [html at end]
+  (loop [i at quoted nil from nil acc #{}]
+    (let [c    (when (< i end) (.charAt html i))
+          done (fn [] (if (and from (< from i)) (conj acc (subs html from i)) acc))]
+      (cond
+        (nil? c)                         (done)
+        quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil acc)
+        (or (= c \") (= c \'))           (recur (inc i) c nil acc)
+        (or (= c \space) (= c \newline) (= c \tab) (= c \/))
+        (recur (inc i) nil nil (done))
+        (= c \=)                         (recur (inc i) nil nil (done))
+        :else                            (recur (inc i) nil (or from i) acc)))))
+
+(defn- named-command
+  "The command a gadget's attribute names — the first of the JSON array it holds,
+  as `attr-json` wrote it — or nil."
+  [value]
+  (let [open "[&quot;"]
+    (when (str/starts-with? value open)
+      (when-let [close (str/index-of value "&quot;" (count open))]
+        (subs value (count open) close)))))
+
+(defn disabled-html
+  "What a node drew, every gadget in it that names a command of `off` (the names
+  of the commands that are not enabled: co.fwoar.moldable.interact/disabled)
+  drawn disabled — exactly the marks the browser's command loop puts on one
+  (co.fwoar.moldable.client/enablement!), so the loop takes them away again when
+  the command comes to apply: `data-command-disabled`, `aria-disabled=\"true\"`,
+  the class `ui-disabled` and, on a control, `disabled`. An element drawn only for
+  a command's sake (`data-when-command`) is left to be shown or hidden; one a
+  component drew disabled, or that is marked already, is left as it is. Nothing
+  drawn, or nothing disabled, nothing changed."
+  [html off]
+  (if-not (and (seq off) (string? html)
+               ;; (most of what is drawn names no disabled command: do not walk it)
+               (some #(str/includes? html (str "-command=\"[&quot;" % "&quot;")) off))
+    html
+    (let [off   (set off)
+          parts (reduce
+                 (fn [{:keys [from out] :as acc} {:keys [name at end]}]
+                   (let [names (attr-names html at end)]
+                     (if-not (and (not (names "data-when-command"))
+                                  (not (names "data-command-disabled"))
+                                  (not (names "disabled"))
+                                  (some (fn [attr]
+                                          (when-let [[a b] (attr-span html at end attr)]
+                                            (off (named-command (subs html a b)))))
+                                        gadget-attributes))
+                       acc
+                       (let [close (if (and (> end at) (= \/ (.charAt html (dec end)))) (dec end) end)
+                             cls   (attr-span html at end "class")
+                             marks (str " data-command-disabled=\"\""
+                                        (when-not (names "aria-disabled") " aria-disabled=\"true\"")
+                                        (when-not cls " class=\"ui-disabled\"")
+                                        (when (#{"button" "input" "select" "textarea"} name) " disabled"))]
+                         {:from close
+                          :out  (if cls
+                                  (-> out
+                                      (conj (subs html from (second cls)))
+                                      (conj (if (= (first cls) (second cls)) "ui-disabled" " ui-disabled"))
+                                      (conj (subs html (second cls) close))
+                                      (conj marks))
+                                  (-> out (conj (subs html from close)) (conj marks)))}))))
+                 {:from 0 :out []}
+                 (open-tags html))]
+      (apply str (conj (:out parts) (subs html (:from parts)))))))
+
+(defn- disabled-commands
+  "The commands of a document that may not be run in a state by the session it is
+  drawn for (co.fwoar.moldable.interact/disabled over its table, the session's
+  operations — `*operations*` — and its commands' :when answered for the state),
+  by name, sorted: what a drawing draws disabled, and so part of what a kept
+  drawing is the drawing of (`cache-key`)."
+  [snapshot doc state library]
+  (interact/disabled {:table  (table doc (:db snapshot) library)
+                      :tested {"commands" (enabled-commands snapshot doc state library)}}))
 
 (defn- scoped-pane
   "A node's pane, every presentation in it ({\"object\" \"type\" …}: a cell, an
@@ -2490,8 +2712,13 @@
   (if (empty? scope)
     pane
     (walk/postwalk (fn [x]
-                     (if (and (map? x) (contains? x "object") (contains? x "type"))
-                       (assoc x "views" (into (vec (get x "views")) scope))
+                     (if (and (map? x)
+                              (or (and (contains? x "object") (contains? x "type"))
+                                  ;; an HTML island: its presentations are in its
+                                  ;; markup, where no key can be put on them, so the
+                                  ;; pane says the views for them all
+                                  (and (contains? x "tag") (string? (get x "html")))))
+                       (assoc x "views" (into (vec (get x "views")) (remove (set (get x "views"))) scope))
                        x))
                    pane)))
 
@@ -2551,30 +2778,39 @@
 (defn- cached-eval
   "Evaluate `compute-fn` for expanded `node`, reusing its retained record in
   `env` when `cache-key` matches and replaying recorded side effects
-  (`:regions`)."
-  [env node compute-fn]
-  (if-not (:next-records env)
-    (compute-fn)
-    (let [k   (cache-key env node)
-          uid (:ui/uid (meta node))]
-      (if-not k
-        (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
-            (compute-fn))
-        (let [prev (get (:prev-records env) uid)]
-          (if (and prev (= k (:key prev)))
-            (do
-              (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
-              (when (seq (:regions prev))
-                (vswap! (:regions env) merge (:regions prev)))
-              (vswap! (:next-records env) assoc uid prev)
-              (carry-descendants! (:next-records env) (:prev-records env) uid)
-              (:value prev))
-            (let [r0  (when-let [r (:regions env)] @r)
-                  val (compute-fn)
-                  dr  (when-let [r (:regions env)] (diff-map r0 @r))]
-              (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
-              (vswap! (:next-records env) assoc uid {:uid uid :key k :value val :regions dr})
-              val)))))))
+  (`:regions`).
+
+  `as` says which drawing of the node this is, where a node has more than one in
+  a redisplay: its pane (\"#pane\") beside its HTML. A component that makes its
+  pane may take a child's pane and draw the same child too (`:standoff` reads the
+  text drawn before the document it marks); kept under one name, whichever was
+  made last answered for both the next time — a child's HTML where its pane was
+  asked for."
+  ([env node compute-fn] (cached-eval env node nil compute-fn))
+  ([env node as compute-fn]
+   (if-not (:next-records env)
+     (compute-fn)
+     (let [k   (cache-key env node)
+           uid (:ui/uid (meta node))
+           rid (if as (str uid as) uid)]
+       (if-not k
+         (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
+             (compute-fn))
+         (let [prev (get (:prev-records env) rid)]
+           (if (and prev (= k (:key prev)))
+             (do
+               (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
+               (when (seq (:regions prev))
+                 (vswap! (:regions env) merge (:regions prev)))
+               (vswap! (:next-records env) assoc rid prev)
+               (carry-descendants! (:next-records env) (:prev-records env) uid)
+               (:value prev))
+             (let [r0  (when-let [r (:regions env)] @r)
+                   val (compute-fn)
+                   dr  (when-let [r (:regions env)] (diff-map r0 @r))]
+               (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
+               (vswap! (:next-records env) assoc rid {:uid uid :key k :value val :regions dr})
+               val))))))))
 
 (defn- draw
   "Draw a node. `env` is the framework's own (the graph, the bound sources, the
@@ -2587,8 +2823,12 @@
    (fn []
      (let [[tag props children] (node-parts node)
            {:keys [render kind main]} (@registry tag)
+           ;; the views with a table of their own this is drawn inside, innermost
+           ;; first: what it draws elsewhere (a :region) says them
+           env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
-                      (scoped-html (record-scope node)))
+                      (scoped-html (record-scope node))
+                      (disabled-html (some-> (:disabled env) deref)))
            ;; an invisible component can still be seen, picked and moved where a UI is designed
            html   (if (and (:design? env) (= :behaviour kind))
                     (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)
@@ -2668,6 +2908,8 @@
                                          :state    state
                                          :design?  design?
                                          :doc      doc
+                                         ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                         :disabled (delay (disabled-commands snapshot doc state library))
                                          :doc-key  dkey
                                          :cap-version cap-version
                                          :authority auth
@@ -2807,6 +3049,8 @@
                                       :state        state
                                       :design?      design?
                                       :doc          doc
+                                      ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                      :disabled (delay (disabled-commands snapshot doc state library))
                                       :doc-key      dkey
                                       :cap-version  cap-version
                                       :authority    auth
@@ -2905,7 +3149,7 @@
   \"html\": what `draw` draws for this node."
   [env node]
   (cached-eval
-   env node
+   env node "#pane"
    (fn []
      (let [[tag props children] (node-parts node)
            {:keys [kind] make :pane} (@registry tag)
@@ -3014,6 +3258,8 @@
                                 :design?  false
                                 :known-tokens known-tokens
                                 :doc      doc
+                                ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                :disabled (delay (disabled-commands snapshot doc state library))
                                 :doc-key  dkey
                                 :cap-version cap-version
                                 :authority auth
@@ -3095,7 +3341,9 @@
 
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
-  (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
+  ;; (what is put elsewhere is no longer inside the elements of the views it was
+  ;; drawn in, so it says them itself: their own translators apply there too)
+  (fn [env] (fn [name html] (vswap! (:regions env) assoc name (scoped-html html (:views env))) nil)))
 
 (capability! :commands
   "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
@@ -3263,25 +3511,82 @@
              {"width" width "amount" amount "unit" unit}
              {}))})
 
+(def row-distributions
+  "Where a row's children stand when they do not share its width (:distribute)."
+  #{"start" "center" "end" "between"})
+
+(defn- length-pane
+  "A length as a port is given it, taken apart: how much, and in what unit."
+  [length]
+  (when-let [[amount unit] (length-parts length)]
+    {"length" length "amount" amount "unit" unit}))
+
+(defn row-layout
+  "How a row lays its `n` children out, from its props: what every port reads.
+  A row's children stand side by side, each as wide as what it holds, with no
+  room kept for any of them. A row is told otherwise in terms a stack of views
+  has in every toolkit, none of them a stylesheet's:
+
+    :ratio      the children share the row's width in these proportions (one
+                per child; those it does not name have 1)
+    :distribute where children that do not share the width stand in it:
+                \"start\" (the default), \"center\", \"end\", or \"between\"
+                (the first and last at the ends, the room between them equal)
+    :align      how children of unequal height sit: \"top\", \"center\",
+                \"bottom\", \"stretch\"
+    :gap        the room between two children (a length)
+    :min        the least width a child may have: children a line has no
+                room for at that width go onto the next line, and those on a
+                line share it (equally where no :ratio says how)
+
+  -> {:shares [n ...] or nil, :distribute, :align, :gap, :min}."
+  [{:keys [ratio align distribute gap min]} n]
+  (let [min (when (length-parts min) min)]
+    {:shares     (when (or (seq ratio) min) (vec (take n (concat ratio (repeat 1)))))
+     :distribute (if (row-distributions distribute) distribute "start")
+     :align      (if (#{"stretch" "center" "bottom"} align) align "top")
+     :gap        (when (length-parts gap) gap)
+     :min        min}))
+
 (register! :row
-  {:kind :container :doc "children side by side where there is room (they wrap, then stack, as the box narrows)"
-   :props {:ratio {:type :numbers :doc "relative widths, one per child, e.g. [1 2]; equal if absent"}
+  {:kind :container :doc "children side by side, each as wide as what it holds; :ratio shares the width out, :min says how narrow one may be before the row wraps"
+   :props {:ratio {:type :numbers :doc "the children share the row's width in these proportions, one per child, e.g. [1 2]; absent, each child is as wide as what it holds"}
+           :distribute {:type :string
+                        :doc "where children that do not share the width stand in the row: \"start\" (the default), \"center\", \"end\" or \"between\" (first and last at the ends)"}
            :align {:type :string
                    :doc "how children of unequal height sit: \"top\" (the default), \"stretch\" (all as tall as the tallest), \"center\" or \"bottom\""}
+           :gap   {:type :length :doc "the room between two children: a length, \"0.5rem\" (the default is 1.2rem)"}
+           :min   {:type :length :doc "the least width a child may have, e.g. \"13rem\": children a line has no room for at that width wrap onto the next, and those on a line share it (equally, or by :ratio)"}
            :grow  {:type :number :doc "in a stack that fills the window: this row's share of the height beside the other rows' (1 if absent)"}}
-   :render (fn [{:keys [draw]} {:keys [ratio align grow]} children]
-             (let [widths (take (count children) (concat ratio (repeat 1)))]
-               ;; each cell carries its share of the row; the stylesheet lets cells
-               ;; wrap when what is in them no longer fits side by side
-               (str "<div class=\"ui-row" (when (#{"stretch" "center" "bottom"} align) (str " ui-align-" align)) "\""
-                    (when (number? grow) (str " style=\"--ui-share: " grow "\"")) ">"
-                    (apply str (map (fn [w child] (str "<div class=\"ui-cell\" style=\"--ui-grow: " w "\">" (draw child) "</div>"))
-                                    widths children))
+   :render (fn [{:keys [draw]} {:keys [grow] :as props} children]
+             (let [n (count children)
+                   {:keys [shares distribute align gap min]} (row-layout props n)
+                   ;; (lengths checked: nothing else is written into a style)
+                   style (seq (remove nil?
+                                      [(when (number? grow) (str "--ui-share: " grow))
+                                       (when gap (str "--ui-gap: " gap))
+                                       ;; what each child asks for at the least
+                                       (when min (str "--ui-need: " min))]))]
+               (str "<div class=\"ui-row"
+                    (when shares " ui-shared")
+                    (when min " ui-breaks")
+                    (when (not= "top" align) (str " ui-align-" align))
+                    (when (not= "start" distribute) (str " ui-distribute-" distribute))
+                    "\""
+                    (when style (str " style=\"" (str/join "; " style) "\"")) ">"
+                    (apply str (map-indexed (fn [i child]
+                                              (str "<div class=\"ui-cell\""
+                                                   (when shares (str " style=\"--ui-grow: " (nth shares i) "\""))
+                                                   ">" (draw child) "</div>"))
+                                            children))
                     "</div>")))
-   :pane (fn [_ {:keys [ratio align grow]} children]
-           (cond-> {"ratio" (vec (take (count children) (concat ratio (repeat 1))))
-                    "align" (if (#{"stretch" "center" "bottom"} align) align "top")}
-             (number? grow) (assoc "grow" grow)))})
+   :pane (fn [_ {:keys [grow] :as props} children]
+           (let [{:keys [shares distribute align gap min]} (row-layout props (count children))]
+             (cond-> {"align" align "distribute" distribute}
+               shares         (assoc "ratio" shares)
+               gap            (assoc "gap" (length-pane gap))
+               min            (assoc "min" (length-pane min))
+               (number? grow) (assoc "grow" grow))))})
 
 (register! :section
   {:kind :container :doc "a titled group of children"
@@ -4734,10 +5039,22 @@
 
 (defn accepting
   "The composite that gathers a command's arguments (it :accepts the command) ->
-  [tag definition], or nil."
-  [library command]
-  (when (seq (some-> command name))
-    (first (filter (fn [[_ d]] (= (keyword (name command)) (:accepts d))) (sort-by key library)))))
+  [tag definition], or nil. `ui`: the document the command is run in, where the
+  port says — a view that accepts that document's own command (`:accepts
+  {:command <name> :ui <document>}`) comes before one that accepts the name
+  alone, and is found for no other document. Of two, the first by tag."
+  ([library command] (accepting library command nil))
+  ([library command ui]
+   (when (seq (some-> command name))
+     (let [command (keyword (name command))
+           ui      (some-> ui name not-empty keyword)
+           views   (for [[tag d] (sort-by key library)
+                         :let [a (accepted-command d)]
+                         :when (= command (:command a))]
+                     [tag d (:ui a)])
+           found   (or (when ui (first (filter (fn [[_ _ of]] (= ui of)) views)))
+                       (first (filter (fn [[_ _ of]] (nil? of)) views)))]
+       (when found (vec (take 2 found)))))))
 
 (defn accepting-type
   "The composite that accepts an argument of a presentation type (it `:accepts
@@ -4894,14 +5211,15 @@
   marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state),
   and :specs — the command's arguments ([[name type] ...]) with :doc, what it is
   called: given them, a command no view accepts is asked for in the sheet its
-  signature makes (`signature-view`) and the answer is never nil; and :types — the
+  signature makes (`signature-view`) and the answer is never nil; :types — the
   types of the document the command is run in ({:ui/types …}), which an argument's
-  accepting view is found through."
+  accepting view is found through; and :ui — that document's name, by which a
+  view that accepts its own command is found (`accepting`)."
   [snapshot library command supplied opts]
-  (let [{:keys [specs types] cmd-doc :doc} opts
-        opts (dissoc opts :specs :doc :types)]
+  (let [{:keys [specs types ui] cmd-doc :doc} opts
+        opts (dissoc opts :specs :doc :types :ui)]
     (when-let [{:keys [title doc args]}
-               (if-let [[tag d] (accepting library command)]
+               (if-let [[tag d] (accepting library command ui)]
                  (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  (when (seq specs)
                    (signature-view (:db snapshot) types specs
@@ -5341,9 +5659,18 @@
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
-           :label   {:type :string :doc "the button's text (default: the command's name)"}}
-   :prepare (fn [_ {:keys [command label]} _]
-              {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})
+           :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}}
+   :needs #{:commands}
+   :prepare (fn [{:keys [commands]} {:keys [command label]} _]
+              (let [n   (name (first command))
+                    cmd (get (commands) n)]
+                {"gadget" (gadget "push-button"
+                                  :label (or label
+                                             ;; a view's own: in the table it is <view>.<name>
+                                             (when-let [v (get cmd "view")]
+                                               (when (str/starts-with? n (str v ".")) (subs n (inc (count v)))))
+                                             n)
+                                  :activate (plain command))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose
@@ -5393,25 +5720,42 @@
   (let [held (str (slot-value (:value tab)))]
     (or (first (keep-indexed (fn [i v] (when (= held (name (:tag v))) i)) views)) 0)))
 
+(defn- design-link
+  "The link that opens a view in the designer with an object in hand."
+  [tag ref label title extra]
+  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
+       "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))
+
+(defn- panel-html
+  "What an inspector's panel holds for one view of an object: the way to mold it,
+  where it may be molded, and the view drawn."
+  [ref designable? {:keys [tag draw]}]
+  (str (when designable?
+         (design-link tag ref "✎ design this view" "Open this view in the designer, on this object" ""))
+       (draw)))
+
 (defn- inspect-object
   "One object's inspector: what it is, and a tab per view that presents its type.
-  `inspect` is the :inspect capability; it is all this can reach."
+  `inspect` is the :inspect capability; it is all this can reach. **Only the view
+  shown is worked out and drawn.** Where a slot says which (`tab`), a tab is a
+  command that puts its view there; otherwise the first is shown, the others'
+  panels come empty and marked (`data-pending`), and whoever shows the drawing
+  draws one when it is chosen, from its data (`view-drawing`)."
   ([inspect ref as] (inspect-object inspect ref as nil))
   ([inspect ref as tab]
   (let [{:keys [type present views new-view designable?]} (inspect ref as)
-        shown  (when tab (view-shown views tab))
-        design (fn [tag label title extra]
-                 (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
-                      "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))]
-    (str "<div class=\"ui-inspector\" data-type=\"" (esc (if type (name type) "")) "\">"
+        shown  (when tab (view-shown views tab))]
+    (str "<div class=\"ui-inspector\" data-type=\"" (esc (if type (name type) "")) "\""
+         ;; which object, for whoever draws another of its views
+         (when (and type (nil? tab)) (str " data-ref=\"" (esc ref) "\"")) ">"
          "<div class=\"ui-inspector-head\">"
          (if type
            (str present " <span class=\"ui-type mono\">" (esc (name type)) "</span>"
                 ;; molding from within: a new view of this kind of thing, started on this one
                 (when new-view
-                  (design new-view "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
-                          ;; prompt first: say what the view should show
-                          (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
+                  (design-link new-view ref "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
+                               ;; prompt first: say what the view should show
+                               (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
            (str "<span class=\"g-empty\">nothing called " (esc ref) "</span>"))
          "</div>"
          (cond
@@ -5427,11 +5771,9 @@
                                    " title=\"" (esc (or doc "")) "\">" (esc title) "</button>"))
                             views))
                 "</div>"
-                (let [{:keys [tag draw]} (nth views shown)]
+                (let [{:keys [tag] :as view} (nth views shown)]
                   (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\">"
-                       (when designable?
-                         (design tag "✎ design this view" "Open this view in the designer, on this object" ""))
-                       (draw)
+                       (panel-html ref designable? view)
                        "</div>")))
            (seq views)
            (str "<div class=\"ui-tabs\" role=\"tablist\">"
@@ -5443,12 +5785,13 @@
                             views))
                 "</div>"
                 (apply str (map-indexed
-                            (fn [i {:keys [tag draw]}]
-                              (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\"" (when (pos? i) " hidden") ">"
-                                   (when designable?
-                                     (design tag "✎ design this view" "Open this view in the designer, on this object" ""))
-                                   (draw)
-                                   "</div>"))
+                            (fn [i {:keys [tag] :as view}]
+                              (if (zero? i)
+                                (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\">"
+                                     (panel-html ref designable? view)
+                                     "</div>")
+                                ;; not worked out until it is chosen
+                                (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\" hidden data-pending=\"1\"></div>")))
                             views))))
          "</div>"))))
 
@@ -5610,6 +5953,53 @@
                                                                          ["set-slot" slot-name (interact/path-text (take i refs))]))))
                                     refs))}
                (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
+
+;; ------------------------------------------------- one view, drawn apart
+;;
+;; An inspector works out only the view it shows. Another is drawn when it is
+;; chosen, by whoever shows the drawing and on whichever side it likes: the
+;; server (this, over the graph), or the browser or a native core (this, over what
+;; the server's drawing of it read: co.fwoar.moldable.cut). It is the same code
+;; over the same answers, so the two cannot differ.
+
+(defn view-drawing
+  "One view of an object — `view`, the tag of one that presents its type — drawn
+  apart from the rest of its document, as an :inspector draws it: -> {:html (what
+  the inspector's panel holds: the way to mold it, and the view)}, or with :form
+  :pane in `opts` {:pane (the view as the inspector's pane lists it: {\"tag\"
+  \"title\" \"pane\" …})}. nil where the object has no such view, the document has
+  problems or there is no graph. `ref` is the object (a plain value marked, and
+  then `as` its presentation type); `opts` are `render`'s (:library, :state and
+  what the capabilities are given). Nothing is kept of it (no :cache): each asking
+  is worked out."
+  [snapshot doc {:keys [library cap-version authority form] given :state :as opts} ref view as]
+  (let [state (state doc given)
+        {expanded :doc problems :problems} (expand doc library)]
+    (when (and snapshot (empty? problems))
+      (let [env {:snapshot    snapshot
+                 :given       (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :form)
+                 :layout      (:ui/layout expanded)
+                 :provided    (volatile! {})
+                 :once        (volatile! {})
+                 :regions     (volatile! {})
+                 :pages       (volatile! {})
+                 :state       state
+                 :design?     false
+                 :doc         doc
+                 :doc-key     [(hash doc) (db-identity library)]
+                 :cap-version cap-version
+                 :authority   (if (contains? opts :authority) authority g/*granted*)
+                 :library     (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                 :sources     (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+            {:keys [views designable?]} ((grant env :inspect) ref as)]
+        (when-let [{:keys [tag title doc] make :pane :as found}
+                   (first (filter #(= (str view) (name (:tag %))) views))]
+          (if (= :pane form)
+            {:pane (cond-> {"tag" (name tag) "title" (str title) "pane" (make)}
+                     designable? (assoc "design" (gadget "push-button" :label "design this view"
+                                                         :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
+                     doc (assoc "doc" doc))}
+            {:html (panel-html ref designable? found)}))))))
 
 ;; ------------------------------------------------------------------- editing
 ;;

@@ -26,7 +26,7 @@
 
  :ui/layout
  [:stack
-  [:row {:ratio [1 2]}
+  [:row {:ratio [1 2] :min "13rem"}
    [:choose {:source :typed :slot :path :label "Start from"}]
    [:input {:slot :query :label "or find with a query" :rows 2 :code true
             :placeholder "[:find ?e ?title :where [?e :object/title ?title]]"}]]

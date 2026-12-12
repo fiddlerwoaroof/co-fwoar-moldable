@@ -216,7 +216,9 @@
             (is (re-find #"(?s)<details class=\"ui-details ui-internal\">.*href=\"/ui/describe\"" html))
             (is (not (re-find #"(?s)href=\"/ui/describe\".*<details class=\"ui-details ui-internal\">" html))))
           (testing "the ways to a new one are commands: what each lacks it asks for"
-            (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;ask-for-ui&quot;]\">Ask for a UI…</button>"))
+            (is (str/includes? html (str "<button class=\"ui-button ui-disabled\" data-command=\"[&quot;ask-for-ui&quot;]\""
+                                         " data-command-disabled=\"\" aria-disabled=\"true\" disabled>Ask for a UI…</button>"))
+                "drawn disabled from the first: there is no model here to ask (ticket:91b3073d)")
             (is (str/includes? html "<button class=\"ui-button\" data-command=\"[&quot;design-ui&quot;]\">Design a new UI…</button>"))
             (is (= [["name" "any"]] (get-in page ["table" "commands" "design-ui" "args"])))
             (is (= ["design"] (get-in page ["table" "commands" "design-ui" "ops"])) "only for a session that may design")
@@ -245,7 +247,22 @@
             (is (str/includes? html "data-tab=\"object-text\"") "the Text view applies")
             (is (str/includes? html "<em>book</em>")))
           (let [html (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode "{\"path\":\"scientist:1\"}" "UTF-8")))) "html")]
-            (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))))
+            (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))
+          (testing "an inspector works out the view it shows; another is asked for when its tab is chosen — its data, or its drawing (ticket:c9519085)"
+            (let [state  {"path" "book:sicp"}
+                  html   (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html")
+                  later  (map second (re-seq #"data-tab=\"([^\"]+)\" hidden data-pending=\"1\"></div>" html))
+                  asking {"name" "inspect" "state" state "object" "book:sicp" "view" (first later)}
+                  data   (body (post "/api/ui-view" asking))
+                  drawn  (body (post "/api/ui-view" (assoc asking "draw" true)))]
+              (is (seq later) "the views it did not work out")
+              (is (str/includes? html "data-ref=\"book:sicp\""))
+              (is (= #{"snapshot" "answers" "calls" "given" "source" "stamp" "frame"} (set (keys data))))
+              (is (not (contains? (body (post "/api/ui-view" (assoc asking "have" (get data "stamp")))) "frame"))
+                  "the library and the schema come once")
+              (is (= ["html"] (keys drawn)))
+              (is (str/includes? (get drawn "html") "ui-design-link"))
+              (is (= 404 (:status (post "/api/ui-view" (assoc asking "view" "no-such-view")))))))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:place {:name \"mine\"}] [:place {:name \"article\" :role \"main\"}]]}")
@@ -625,6 +642,9 @@
                  (q "[:find ?t :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/translator ?t]]")))
           (is (= [["Hail it" "what:item" "describe" "item select -> [\"item-hail.hail\" \"object\"]"]]
                  (q "[:find ?doc ?arg ?fx ?t :where [?c :moldable/ident \"command:item-hail.hail\"] [?c :moldable/doc ?doc] [?c :moldable/arg ?arg] [?c :moldable/effect ?fx] [?c :moldable/translator ?t]]")))
+          (is (= [["command:item-hail.hail"]]
+                 (q "[:find ?i :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/command ?c] [?c :moldable/ident ?i]]"))
+              "an edge from the view to its command (ticket:5b66bfa3)")
           (is (= "Hail it" (get-in (body (get* "/api/ui/describe")) ["table" "commands" "item-hail.hail" "doc"]))
               "and in the table of a document the server draws"))
         (is (some #{"type"} (map first (q "[:find ?s :where [?d :moldable/ident \"document:browse\"] [?d :moldable/slot ?s]]"))))

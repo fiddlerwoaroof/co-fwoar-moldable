@@ -25,14 +25,14 @@
    [:stat {:source :attributes :label "attributes"}]]
   ;; one at a time: which is shown is in a slot, and so in the address
   [:tabs {:titles ["Types" "Objects"] :slot :tab}
-   [:row {:ratio [3 2] :align "stretch"}
+   [:row {:ratio [3 2] :align "stretch" :min "13rem"}
     [:table {:source :kinds :title "Types" :columns ["type" "objects"]}]
     ;; framed as the view beside it is, so the two begin and end together
     [:panel {:title "About"}
      [:text "Every object has its types, and the types are what its views are found by."]
      [:divider]
      [:link {:to "/ui/browse" :label "Browse the graph"}]]]
-   [:row {:ratio [2 3] :align "stretch"}
+   [:row {:ratio [2 3] :align "stretch" :min "13rem"}
     [:list {:source :all :title "Objects"}]
     [:panel {:title "The one you click"}
      [:object-view {:object [:state :object] :empty "click an object to see it here"}]]]]

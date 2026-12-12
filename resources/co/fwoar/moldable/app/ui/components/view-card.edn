@@ -24,7 +24,7 @@
                       :inputs [[:prop :object]]}}
  :layout   [:stack
             [:table {:source :info :title "View" :columns ["name" "presents" "when" "doc"]}]
-            [:row
+            [:row {:ratio [1 1] :min "13rem"}
              [:list {:source :props :title "Props"}]
              [:list {:source :sources :title "Sources"}]]
             [:table {:source :uses :title "Components used" :columns ["component" "kind"]}]]}

@@ -1,55 +1,18 @@
 // The framework running by itself, exercised in headless Chrome (see test/run-browser.sh):
 //   node test/browser.mjs http://127.0.0.1:PORT
-// No dependencies: Chrome's DevTools protocol over node's own WebSocket.
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+// No dependencies: Chrome's DevTools protocol over node's own WebSocket (test/cdp.mjs,
+// which says what bounds every wait and how a slow machine is made on purpose).
+import { browser } from "./cdp.mjs";
 
 const base = process.argv[2];
-const chromePath = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const profile = mkdtempSync(join(tmpdir(), "moldable-e2e-"));
-const port = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", `--remote-debugging-port=${port}`,
-  "--window-size=1400,1000", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let target;
-for (let i = 0; i < 75 && !target; i++) {
-  await sleep(200);
-  try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { /* not up yet */ }
-}
-if (!target) { console.error(`could not start Chrome at ${chromePath} (set CHROME)`); process.exit(2); }
-const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((r) => (ws.onopen = r));
-let seq = 0;
-const pending = new Map();
-ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } };
-const send = (method, params = {}) => new Promise((r) => { pending.set(++seq, r); ws.send(JSON.stringify({ id: seq, method, params })); });
-await send("Page.enable");
-await send("Runtime.enable");
+const { page, goto, waitsRunOut, close } = await browser({ base, window: "1400,1000", profile: "moldable-e2e-" });
 
-const PRELUDE = `
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-  const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  const until = async (f, ms = 12000) => { const t = Date.now(); for (;;) { try { const v = await f(); if (v) return v; } catch {} if (Date.now() - t > ms) return null; await wait(60); } };
-`;
-async function goto(path) {
-  await send("Page.navigate", { url: base + path });
-  await sleep(300);
-  await page(`return until(() => document.readyState === "complete" && document.querySelector("#article").children.length > 0)`);
-}
-async function page(body) {
-  const r = await send("Runtime.evaluate", { expression: `(async () => { ${PRELUDE} ${body} })()`, awaitPromise: true, returnByValue: true });
-  if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "page error");
-  return r.result?.result?.value;
-}
-
-let passed = 0, failed = 0;
+let passed = 0, failed = 0, stopped = 0;
 function check(name, got, want) {
   const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (ok) { passed++; console.log(`ok   - ${name}`); }
-  else { failed++; console.log(`FAIL - ${name}\n         got  ${JSON.stringify(got)}\n         want ${JSON.stringify(want)}`); }
+  const ranOut = waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("");
+  if (ok) { passed++; console.log(`ok   - ${name}${ranOut}`); }
+  else { failed++; console.log(`FAIL - ${name}\n         got  ${JSON.stringify(got)}\n         want ${JSON.stringify(want)}${ranOut}`); }
 }
 
 try {
@@ -168,7 +131,7 @@ try {
       const attrOrderChanged = attrView.querySelector("tbody tr").textContent !== firstAttrText;
       const attrRowMovedSame = [...attrView.querySelectorAll("tbody tr")].some((tr) => tr === firstAttrRow);
       click(chip.querySelector(".ui-clear"));
-      await until(() => !new URLSearchParams(location.search).get("type"));
+      await until(() => !new URLSearchParams(location.search).get("type")); await idle();
       const attrViewKeptAfterClear = attrView === document.querySelector('.ui-view[data-source="attributes"]');
       return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]'), attrOrderChanged, attrRowMovedSame, attrViewKeptAfterClear]`),
     [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true, true, true, true]);
@@ -269,6 +232,78 @@ try {
       return [scoped, first, second, inMenu.some((t) => t.startsWith("Hail them")), outMenu.some((t) => t.startsWith("Hail them")),
               outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
     [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
+
+  // A command enabled by the object it is given (ticket:3d1df84d), and one that takes
+  // the object it lacks from a slot (ticket:44fe1cd9): a view's button, enabled by the
+  // object the view presents; a toolbar's item, about what the document's slot holds.
+  const elder = `{:ui/title "Elder"
+ :ui/view {:presents :person :props {:object {:type :object :required true}}}
+ :ui/state {:object "person:1"}
+ :ui/commands {:toast {:doc "Toast them" :args [[:who :person]] :do [[:set :toasted :who]]
+                       :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                              :inputs [[:arg :who]]}}}
+ :ui/layout [:button {:command [:toast [:state :object]] :label "Toast"}]}`;
+  const elders = `{:ui/title "Elders"
+ :ui/state {:picked nil :toasted nil :honoured nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}
+               :honour {:doc "Honour them" :args [[:who :person {:slot :picked}]] :do [[:set :honoured :who]]
+                        :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                               :inputs [[:arg :who]]}
+                        :toolbar "elders" :label "Honour" :symbol "star"}}
+ :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+ :ui/layout [:stack [:table {:source :people}] [:person-elder {:object "person:1"}] [:person-elder {:object "person:2"}]
+             [:value {:slot :picked :label "picked"}] [:value {:slot :toasted :label "toasted"}]
+             [:value {:slot :honoured :label "honoured"}]]}`;
+  check("a view's command that asks about the object it is given, and a document's that takes it from a slot, are saved without problems",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      const a = await save("view:person-elder", ${JSON.stringify(elder)});
+      const b = await save("elders", ${JSON.stringify(elders)});
+      const ui = await (await fetch("/api/ui/elders")).json();
+      const c = ui.table.commands;
+      return [a, b, ui.problems.length, [c["person-elder.toast"].tested, c["person-elder.toast"].about], [c.honour.about, c.honour.args]]`),
+    [0, 0, 0, [true, "who"], ["who", [["who", "person", { slot: "picked" }]]]]);
+  await goto("/ui/elders");
+  check("a view's button is enabled by the object the view presents; a toolbar's item runs its command on what the slot holds, and is there only where it applies to that",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const toasts = () => [...document.querySelectorAll(".ui-root button.ui-button")].filter((b) => b.textContent === "Toast");
+      const item = () => document.querySelector("#shell .ui-toolbar [data-key=honour]");
+      const row = (ref) => document.querySelector('.ui-root .ui-view[data-source="people"] a[data-pobj="' + ref + '"]');
+      await until(() => toasts().length === 2 && toasts()[1].disabled && !toasts()[0].disabled && item());
+      const buttons = toasts().map((b) => b.disabled);
+      const unknown = item().hidden;
+      click(row("person:2"));
+      await until(() => slot("picked") === "person:2" && item() && item().hidden);
+      const forGrace = [slot("picked"), item().hidden, toasts().map((b) => b.disabled)];
+      click(row("person:1"));
+      await until(() => slot("picked") === "person:1" && item() && !item().hidden);
+      const forAda = [slot("picked"), item().hidden];
+      click(item());
+      await until(() => slot("honoured"));
+      click(toasts()[0]);
+      await until(() => slot("toasted"));
+      // the one that does not apply is not run, whatever names it
+      await window.uiRunCommand(["person-elder.toast", "person:2"]);
+      await window.uiRunCommand(["honour", "person:2"]);
+      return [buttons, unknown, forGrace, forAda, slot("honoured"), slot("toasted")]`),
+    [[false, true], false, ["person:2", true, [false, true]], ["person:1", false], "person:1", "person:1"]);
+  check("a view drawn in the page accepts a command: a gadget that says data-accept-command runs it with what the view around it holds, and asks in no sheet",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const box = document.createElement("div"); box.setAttribute("data-accepts", "");
+      const make = (tag, attrs, text) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); if (text) el.textContent = text; box.append(el); return el; };
+      make("input", { type: "text", "data-live": "value" }); make("input", { type: "text", "data-live": "elsewhere" });
+      make("button", { "data-accept-command": JSON.stringify(["set-slot", "toasted"]) }, "put");
+      make("button", { class: "named", "data-accept-command": JSON.stringify(["set-slot", "honoured"]), "data-accept-args": JSON.stringify({ value: "elsewhere" }) }, "put the other");
+      document.querySelector(".ui-root").append(box);
+      box.querySelector("[data-live=value]").value = "by hand"; box.querySelector("[data-live=elsewhere]").value = "from elsewhere";
+      click(box.querySelector("button")); await until(() => slot("toasted") === "=by hand");
+      const asked = !!document.querySelector("dialog[open]");
+      // (the drawing made again does not hold what a script added: the box is put back)
+      if (!box.isConnected) document.querySelector(".ui-root").append(box);
+      click(box.querySelector("button.named")); await until(() => slot("honoured") === "=from elsewhere");
+      box.remove();
+      return [slot("toasted"), slot("honoured"), asked, !!document.querySelector("dialog[open]")]`),
+    ["=by hand", "=from elsewhere", false, false]);
 
   // ------------------------------- an object wanted: pointed at, or named in a sheet
   const naming = `{:ui/title "Naming"
@@ -635,7 +670,7 @@ try {
       field.focus();
       field.value = "goodbye";
       field.dispatchEvent(new Event("change", { bubbles: true }));
-      await until(() => slot("word") === "=goodbye");
+      await until(() => slot("word") === "=goodbye"); await idle();
       const typed = [slot("word"), document.querySelector('.ui-root .ui-value[data-slot="word"]').textContent.includes("goodbye"),
                      edits()[1].querySelector("input") === field];
       const cell = edits()[0].querySelector("tbody td input");
@@ -746,11 +781,36 @@ try {
       return [came, followed, chooser, stayed, await holds(":person/nick")]`),
     [["person:1", "", "", "INPUT", true, false], ["Ada King", true, ":person/nick", true], [true, true, true],
      [true, "Ada King", "asked again by what was typed: accept it once more"], "Ada Lovelace"]);
+} catch (e) {
+  failed++;
+  stopped = e.unanswered ? 3 : 1;
+  console.log(`FAIL - the run stopped: ${e.message}${waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("")}`);
+
+  // ticket:c9519085 — an inspector works out only the view it shows; the page draws another
+  // from its data when its tab is chosen (co.fwoar.moldable.local)
+  await page(`await fetch("/api/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assert: { ref: "person:1", attr: ":object/text", value: "# Ada\\n\\nAn *analyst*." } }) });`);
+  await goto("/ui/inspect?path=person%3A1");
+  check("an inspector's other view is drawn in the page from its data when its tab is chosen: one request for the data, no new address, no history entry, the drawing the server would have made",
+    await page(`const pane = await until(() => document.querySelector(".ui-columns .ui-pane .ui-tabs") && document.querySelector(".ui-columns .ui-pane"));
+      const panels = () => $$(".ui-tab-panel", pane).map((p) => p.dataset.tab + (p.dataset.pending ? "?" : "") + (p.hidden ? "" : "*"));
+      const before = panels();
+      const href = location.href, entries = history.length;
+      const answers = []; const realFetch = window.fetch;
+      window.fetch = async (u, o) => { const r = await realFetch(u, o); if (String(u).includes("ui-view")) answers.push(Object.keys(await r.clone().json()).sort()); return r; };
+      click($$('[role="tab"]', pane).find((t) => t.textContent === "Facts"));
+      const panel = pane.querySelector(".ui-tab-panel[data-tab=object-facts]");
+      await until(() => !panel.dataset.pending && panel.querySelector(".ui-facts .ui-form"));
+      window.fetch = realFetch;
+      const state = { path: "person:1" };
+      const server = await (await fetch("/api/ui-view", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "inspect", state, object: "person:1", view: "object-facts", draw: true }) })).json();
+      const rows = (root) => $$(".ui-facts tbody tr", root).map((r) => r.children[0].textContent);
+      const drawn = document.createElement("div"); drawn.innerHTML = server.html;
+      return [before, panels(), location.href === href, history.length === entries, answers.length, answers[0].includes("answers") && !answers[0].includes("html"),
+              JSON.stringify(rows(panel)) === JSON.stringify(rows(drawn)), rows(panel).includes(":object/text"), !!panel.querySelector("a.ui-design-link")]`),
+    [["object-text*", "person-hail?", "object-facts?"], ["object-text", "person-hail?", "object-facts*"], true, true, 1, true, true, true, true]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
-  ws.close();
-  chrome.kill();
-  await sleep(300); // Chrome is still writing its profile as it goes
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* left for the system to clear */ }
+  await close();
 }
-process.exit(failed ? 1 : 0);
+// (3: the browser gave no answer — test/run-browser.sh then keeps the server's log)
+process.exit(stopped === 3 ? 3 : failed ? 1 : 0);

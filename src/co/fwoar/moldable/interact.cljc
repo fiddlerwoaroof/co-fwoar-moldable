@@ -82,28 +82,137 @@
 
 (defn- labels-of [env] (or (:labels env) gesture-labels))
 
+;; An argument taken from a slot. A command's argument may say the slot it is
+;; taken from where the command is run without it ([name type {"slot" slot}] in
+;; the table; `[:ticket :ticket {:slot :ticket}]` as a document writes it): a key,
+;; a toolbar's item and the palette run a command with nothing given, and what
+;; such a command is about is what the document is showing. Every port fills the
+;; arguments by `slot-args` before it asks for what is still lacking, so an empty
+;; slot leaves the argument to be asked for as any other is.
+
+(defn arg-slot
+  "The slot an argument's spec says it is taken from where it is lacking, or nil."
+  [spec]
+  (let [kind (nth spec 2 nil)]
+    (when (map? kind) (get kind "slot"))))
+
+(defn arg-kind
+  "The kind of value an argument's spec says it is ([name \"any\" kind], or
+  {\"of\" argument}: a value of the attribute another argument names), or nil:
+  what its sheet's field is found by. (The slot it is taken from is no kind.)"
+  [spec]
+  (let [kind (nth spec 2 nil)]
+    (when-not (and (map? kind) (contains? kind "slot")) kind)))
+
+(defn held-arg
+  "What a slot holds (`v`: an object's ref, a value with its mark — \"=egg\" —
+  or nothing) as an argument of `type`: a value as {\"value\" text}, an object
+  as the presentation {\"object\" ref \"type\" type} — given as itself, so a
+  ref is never read as a name of what a gesture gave. nil where the slot is empty."
+  [type v]
+  (let [v (when (some? v) (str v))]
+    (cond
+      (str/blank? v)            nil
+      (str/starts-with? v "=")  {"value" (subs v 1)}
+      (= "any" type)            {"value" v}
+      :else                     {"object" v "type" type})))
+
+(defn slot-args
+  "A command's arguments as supplied, with each it lacks that says a slot
+  (`arg-slot`) taken from the state ({slot value}) -> the arguments, a vector as
+  long as `specs` at least. One whose slot is empty is still lacking (nil)."
+  [specs supplied state]
+  (let [supplied (vec supplied)]
+    (into (vec (map-indexed (fn [i [_ type :as spec]]
+                              (let [v (nth supplied i nil)]
+                                (if (some? v)
+                                  v
+                                  (when-let [slot (arg-slot spec)]
+                                    (held-arg type (get state slot))))))
+                            specs))
+          (drop (count specs) supplied))))
+
 ;; Enablement. A command says when it applies, in two ways, and every port asks
 ;; here: the operations the session must hold ("ops": the capability's, which the
 ;; application gives the table as its own "ops", or a host as the env's :ops), and
 ;; a query over the state (its :when, which stays on the server: "tested" says it
 ;; has one, and the answer is in the tested answers under "commands", by name).
+;;
+;; A :when may ask about an object the command is given, in place of the state
+;; alone ("about": the argument it reads — `[:arg name]` among its inputs). Then
+;; the answer is one for each object ({name {object-key true}}), and whether the
+;; command is enabled is asked of the command as it is written — with what it is
+;; given — so a view's button is enabled by the object the view presents, and a
+;; translator applies by the presentation the gesture is on.
+
+(declare presentation)
+
+(defn- given-key
+  "An argument as supplied (a name in `given`, an object or value given as
+  itself, a ref) -> how its object is written (`object-key`), or nil where it is
+  not known yet (a name whose presentation is not at hand)."
+  [given v]
+  (not-empty
+   (cond
+     (and (string? v) (contains? given v)) (when-let [p (get given v)] (str (object-key (presentation p))))
+     (map? v) (cond (contains? v :object)  (str (object-key v))
+                    (contains? v "object") (str (object-key (presentation v)))
+                    (contains? v "value")  (str "=" (get v "value")))
+     (string? v) v)))
+
+(defn held-key
+  "What a slot holds (`v`), as the key of the object an argument of `type` taken
+  from it is (`held-arg`, `object-key`); nil where the slot is empty."
+  [type v]
+  (given-key nil (held-arg type v)))
+
+(defn about
+  "The object a command's :when asks about (\"about\": one of its arguments), as
+  the command is run — `supplied` its arguments as written, `given` what their
+  names stand for, `state` what the slots hold: the argument it was supplied, else
+  what the slot it says holds (`arg-slot`) -> the object's key (`object-key`), or
+  nil where it is not known yet (it will be asked for)."
+  [cmd supplied given state]
+  (when-let [arg (get cmd "about")]
+    (let [specs (vec (get cmd "args"))
+          i     (first (keep-indexed (fn [i [a]] (when (= a arg) i)) specs))
+          v     (when i (nth supplied i nil))]
+      (cond
+        (nil? i)  nil
+        (some? v) (given-key given v)
+        :else     (when-let [slot (arg-slot (specs i))]
+                    (held-key (second (specs i)) (get state slot)))))))
 
 (defn enabled?
-  "May the command called `name` be run now? `env` is {:table :tested [:ops]}.
-  A command that names operations (\"ops\") needs every one of them among the
-  session's — the env's :ops where the host says them, else the table's \"ops\";
-  where neither says what the session may do, nothing is held back on that
-  account. A command with a :when (\"tested\") is enabled only where the answers
-  say so (`tested`'s \"commands\": {name true}), so until it is answered it is
-  not. A name the table does not have is no command of it: enabled, and running
-  it says it is unknown."
-  [{:keys [table tested ops]} name]
-  (let [cmd  (get-in table ["commands" name])
-        held (or ops (get table "ops"))]
-    (boolean
-     (or (not (map? cmd))
-         (and (or (nil? held) (every? (set held) (get cmd "ops")))
-              (or (not (get cmd "tested")) (true? (get-in tested ["commands" name]))))))))
+  "May the command called `name` be run now? `env` is {:table :tested [:ops]
+  [:state]}. A command that names operations (\"ops\") needs every one of them
+  among the session's — the env's :ops where the host says them, else the table's
+  \"ops\"; where neither says what the session may do, nothing is held back on
+  that account. A command with a :when (\"tested\") is enabled only where the
+  answers say so (`tested`'s \"commands\": {name true}), so until it is answered
+  it is not. A name the table does not have is no command of it: enabled, and
+  running it says it is unknown.
+
+  A command whose :when asks about an object it is given (\"about\") is answered
+  for each object ({name {object-key true}}): asked with the command's arguments
+  as written (`supplied`, and `given`: what their names stand for) it is enabled
+  where the answer for that object (`about`) says so. Where the object is not
+  known yet — nothing supplied and no slot holding one — it is not held back:
+  the object is asked for, and the command is asked about again with it."
+  ([env name] (enabled? env name nil nil))
+  ([{:keys [table tested ops state]} name supplied given]
+   (let [cmd  (get-in table ["commands" name])
+         held (or ops (get table "ops"))]
+     (boolean
+      (or (not (map? cmd))
+          (and (or (nil? held) (every? (set held) (get cmd "ops")))
+               (or (not (get cmd "tested"))
+                   (let [answer (get-in tested ["commands" name])]
+                     (if (get cmd "about")
+                       (if-let [k (about cmd supplied given state)]
+                         (true? (get answer k))
+                         true)
+                       (true? answer))))))))))
 
 (defn disabled
   "The commands of the table that may not be run now, by name, sorted: what a
@@ -115,6 +224,21 @@
   "Does a command of the table have a :when for the server to answer?"
   [table]
   (boolean (some #(get % "tested") (vals (get table "commands")))))
+
+(defn asks-about
+  "The types of object the table's translators could give a command that asks
+  about it (\"about\": the type of the argument such a command's :when reads,
+  for the commands a translator names) -> a set; empty where there is none. A
+  port asks the server about the objects on a page only where one could be of
+  such a type. (What a gadget gives such a command is written in the gadget:
+  `about`.)"
+  [table]
+  (let [named (set (keep #(first (get % "command")) (get table "translators")))]
+    (set (for [[n cmd] (get table "commands")
+               :when (and (map? cmd) (get cmd "about") (named n))
+               [arg type] (get cmd "args")
+               :when (= arg (get cmd "about"))]
+           type))))
 
 (defn applicable
   "The translators that apply to presentation `p` for a gesture (nil: any) ->
@@ -134,11 +258,16 @@
   supplies what its query found. A tested translator (a :when or :value query,
   answered by the server per object in :tested) applies only where its answer
   is there; `:result` is the presentation a value translator yields. A translator
-  to a command that is not enabled (`enabled?`) does not apply: nothing lights
-  up for it, and it is in no menu."
+  to a command that is not enabled (`enabled?`, asked of its command as written
+  with the presentation as \"object\") does not apply: nothing lights up for
+  it, and it is in no menu."
   [{:keys [table context tested] :as env} {:keys [type value? also views] :as p} gesture]
   (let [anc      (ancestors-of table type value? also)
-        runs?    (memoize (fn [name] (or (nil? name) (enabled? env name))))
+        ;; (asked of the command as written: one whose :when is about the object
+        ;; it is given is answered for this presentation; an argument a gesture
+        ;; names that is not at hand here — a drop's target — is not known yet)
+        runs?    (memoize (fn [[name & supplied]]
+                            (or (nil? name) (enabled? env name supplied {"object" p "target" nil}))))
         depth-of (fn [t] (first (keep-indexed (fn [i a] (when (= a t) i)) anc)))
         ;; how far out the translator's view is from the presentation (0: the
         ;; innermost); one of no view comes after every view's; nil: a view the
@@ -163,7 +292,7 @@
                        :when (and depth scope answers
                                   (or (nil? gesture) (= gesture (get t "gesture")))
                                   ;; one whose command may not be run now does not apply
-                                  (runs? (first (get t "command")))
+                                  (runs? (get t "command"))
                                   (or (not (get t "tested")) found))]
                    {:t t
                     :depth depth
@@ -181,10 +310,13 @@
   finds them, at the top level) and whose `onto` is a type of the target ->
   [{:t translator} ...], best first — the more specific `onto` breaking a tie the
   dragged object's own order leaves. None: the target is no place to drop it."
-  [env dragged {:keys [type value? also]}]
+  [env dragged {:keys [type value? also views]}]
   (let [onto (ancestors-of (:table env) type value? also)
-        at   (fn [t] (first (keep-indexed (fn [i a] (when (= a (get t "onto")) i)) onto)))]
+        at   (fn [t] (first (keep-indexed (fn [i a] (when (= a (get t "onto")) i)) onto)))
+        ;; a view's own applies inside the view: where it is let go as where it came from
+        in?  (fn [t] (or (nil? (get t "view")) (some #{(get t "view")} views)))]
     (->> (applicable (assoc env :context "command") dragged "drop")
+         (filter (fn [{:keys [t]}] (in? t)))
          (keep-indexed (fn [i {:keys [t] :as hit}] (when-let [d (at t)] [i d hit])))
          (sort-by (fn [[i d]] [i d]))
          (mapv #(nth % 2)))))
@@ -193,9 +325,12 @@
   "Could something be dropped on presentation `target`: does a translator of the
   :drop gesture name one of its types as `onto`? (What is dragged is known only
   when it is dropped; this says where to offer a drop at all.)"
-  [table {:keys [type value? also]}]
+  [table {:keys [type value? also views]}]
   (let [onto (set (ancestors-of table type value? also))]
-    (boolean (some #(and (= "drop" (get % "gesture")) (onto (get % "onto"))) (get table "translators")))))
+    (boolean (some #(and (= "drop" (get % "gesture")) (onto (get % "onto"))
+                         ;; a view's own: only a target drawn inside the view
+                         (or (nil? (get % "view")) (some #{(get % "view")} views)))
+                   (get table "translators")))))
 
 (defn label
   "What a translator does, in words."
@@ -381,10 +516,14 @@
 
 (defn supplied-args
   "The arguments already held for a command as `{arg v}` (strings or tagged
-  values) to pass to `/api/ui-accept`."
+  values) to pass to `/api/ui-accept`. An object given as itself ({\"object\"
+  ref}: what a slot held, `slot-args`) is its ref."
   [specs supplied]
   (into {} (for [[i [arg _]] (map-indexed vector specs)
-                 :let [v (nth supplied i nil)]
+                 :let [v (nth supplied i nil)
+                       v (if (and (map? v) (string? (get v "object")))
+                           (if (get v "value") {"value" (get v "object")} (get v "object"))
+                           v)]
                  :when (or (string? v) (and (map? v) (contains? v "value")))]
              [arg v])))
 

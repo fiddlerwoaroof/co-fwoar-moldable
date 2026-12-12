@@ -52,11 +52,11 @@
  ;; reads), with a ✕ to let go.
  :ui/layout
  [:stack {:fill true}
-  [:row {:ratio [2 3 4] :grow 2}
+  [:row {:ratio [2 3 4] :grow 2 :min "13rem"}
    [:table {:source :kinds :title "Types" :presents [:kind nil] :columns ["type" "objects"]}]
    [:table {:source :attributes :title "Attributes" :presents [:attribute nil] :columns ["attribute" "objects"]}]
    [:table {:source :of-kind :title "Objects" :columns ["object"]}]]
-  [:row {:ratio [3 2 4] :grow 3}
+  [:row {:ratio [3 2 4] :grow 3 :min "13rem"}
    [:table {:source :values :title "Values" :columns ["object" "attribute" "value"]}]
    [:table {:source :pointed-at :title "References" :columns ["object" "attribute" "points at"]}]
    [:inspector {:slot :object :title "Object" :empty "click an object to see it here"}]]]}

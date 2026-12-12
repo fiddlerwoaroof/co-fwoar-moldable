@@ -9,13 +9,22 @@
   (:require [co.fwoar.moldable.client :as client]
             [co.fwoar.moldable.designer]
             [co.fwoar.moldable.dom :as dom]
+            [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.local :as local]
+            [co.fwoar.moldable.objects :as objects]
             [co.fwoar.moldable.plugins :as plugins]
             [co.fwoar.moldable.route :as route]))
 
 (def home "The document an application opens on." "main")
 
+;; what an object is here, for the views this page draws itself (co.fwoar.moldable.local):
+;; the framework's own application's, as its server says (co.fwoar.moldable.app)
+(g/adapt! objects/adapter)
+
 ;; an object's address here: the screen that shows one (ui/inspect), as the server gives it
-(dom/host! {:href (fn [ref] (str (dom/ui-href "inspect") "?path=" (js/encodeURIComponent ref)))})
+(dom/host! {:href (fn [ref] (str (dom/ui-href "inspect") "?path=" (js/encodeURIComponent ref)))
+            ;; a view an inspector did not work out: drawn here, from its data
+            :view-html local/view-html})
 
 (client/effect!
  "show-home"

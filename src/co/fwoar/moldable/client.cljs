@@ -157,7 +157,7 @@
   own where none is) under the mode's, the input context, the server's answers
   (and the mode's own), and what the session may do where the host said."
   []
-  (cond-> (-> (select-keys @rt [:table :context :tested])
+  (cond-> (-> (select-keys @rt [:table :context :tested :state])
               (update :table #(over-mode (or % (shell-table))))
               ;; (the answers as the interaction model reads them: the commands' with the translators')
               (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
@@ -166,17 +166,19 @@
 ;; Enablement. A command says when it applies (its operations, its :when:
 ;; co.fwoar.moldable.interact/enabled?), and what names a command that does not
 ;; is drawn so: a gadget (`data-command`, `data-value-command`,
-;; `data-form-command`, `data-submit-command`) is disabled, and what is drawn for
+;; `data-form-command`, `data-submit-command`, `data-accept-command`) is disabled, and what is drawn for
 ;; a command's sake alone (`data-when-command`: the command's name) is not there
 ;; at all (hidden) — wherever on the page it is, the frame's included. Nothing
 ;; else shows or hides a control by what the session may do.
 
-(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command"])
+(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command" "accept-command"])
 
 (defn command-enabled?
-  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?"
-  [name]
-  (interact/enabled? (env) name))
+  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?
+  Asked with its arguments as written (`supplied`; `given`: what their names
+  stand for), one whose :when is about an object it is given is answered for it."
+  ([name] (interact/enabled? (env) name))
+  ([name supplied given] (interact/enabled? (env) name supplied given)))
 
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
@@ -187,16 +189,21 @@
   []
   (let [e      (env)
         memo   (atom {})
-        on?    (fn [name] (if (contains? @memo name)
-                            (@memo name)
-                            (let [v (interact/enabled? e name)] (swap! memo assoc name v) v)))
-        named  (fn [el attr] (try (first (js->clj (js/JSON.parse (dom/data el attr)))) (catch :default _ nil)))]
+        ;; (asked of the command as the gadget writes it: what it gives the command
+        ;; — the object a view presents — is what a :when about it is answered for)
+        on?    (fn [command] (if (contains? @memo command)
+                               (@memo command)
+                               (let [v (interact/enabled? e (first command) (rest command) nil)]
+                                 (swap! memo assoc command v)
+                                 v)))
+        named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
+                                  (catch :default _ nil)))]
     (doseq [el ($$ js/document "[data-when-command]")]
-      (set! (.-hidden el) (not (on? (dom/data el "when-command")))))
+      (set! (.-hidden el) (not (on? [(dom/data el "when-command")]))))
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
             :when (not (.hasAttribute el "data-when-command"))
-            :let [off?  (not (on? (named el attr)))
+            :let [off?  (not (on? (or (named el attr) [nil])))
                   ours? (.hasAttribute el "data-command-disabled")]]
       (cond
         (and off? (not ours?) (not (.-disabled el)))
@@ -390,19 +397,115 @@
                           (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
                           (when (.-stop sim) (.stop sim)))))))))))
 
+(def ^:private opaque-selector
+  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
+
+;; An inspector comes with only the view it shows worked out. Another's panel
+;; comes empty and marked (data-pending), and is drawn when its tab is chosen:
+;; the page's host draws it from the view's data, where it has the framework's
+;; renderer (`:view-html`), and the store is asked for its drawing where it has
+;; not. Neither is a new address or a new drawing of the UI: the tab chosen stays
+;; what the browser remembers, as it was when every view came drawn.
+
+(declare load-applicable!)
+
+(defonce ^{:private true :doc "What a panel drawn here was drawn of: panel -> the object and the state, as text."}
+  panel-drawn (js/WeakMap.))
+
+(defonce ^{:private true :doc "How many times the UI has been drawn: what a view drawn here read may be another after each (a fact written, a view molded)."}
+  drawings (atom 0))
+
+(defn- drawn-of
+  "What a view of the object an inspector shows is drawn of, as text: the object,
+  the state the UI is in, and which drawing of the UI it belongs to."
+  [inspector]
+  (str (dom/data inspector "ref") "\n" @drawings "\n"
+       (js/JSON.stringify (clj->js (into (sorted-map) (remove (comp nil? val) (:state @rt)))))))
+
+(defn- view-html
+  "One view of the object an inspector shows -> a promise of what its panel holds."
+  [inspector view]
+  (let [asked {:name   (:name @rt)
+               :source (or (:source @rt) "")
+               :state  (into {} (remove (comp nil? val) (:state @rt)))
+               :object (dom/data inspector "ref")
+               :view   view
+               :type   (dom/data inspector "type")}]
+    (if-let [f (:view-html @dom/host)]
+      (js/Promise.resolve (f asked))
+      (-> (dom/post-json (dom/api "ui-view") (assoc asked :draw true))
+          (.then (fn [out] (get out "html")))))))
+
+(defn- draw-panel!
+  "Draw the view a panel is for, of the object its inspector now shows. A panel
+  asked for again before it came is drawn once, with what was asked last."
+  [inspector panel]
+  (let [of (drawn-of inspector)]
+    (when (not= of (.get panel-drawn panel))
+      (.set panel-drawn panel of)
+      (when (dom/data panel "pending")
+        (dom/data! panel "pending" "asked")
+        (dom/draw! panel "<p class=\"g-empty ui-waiting\">…</p>"))
+      (-> (view-html inspector (dom/data panel "tab"))
+          (.then (fn [html]
+                   ;; (still there, and still wanted of this object in this state)
+                   (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                     (.removeAttribute panel "data-pending")
+                     (dom/draw! panel (or html "<p class=\"g-empty\">this view does not apply here</p>")
+                                {:opaque   opaque-selector
+                                 :replaced (fn [el] (hydrate! el true))})
+                     (load-applicable! (or (dom/closest panel ".ui-root") panel)))))
+          (.catch (fn [e]
+                    (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                      ;; (asked again the next time its tab is chosen)
+                      (.delete panel-drawn panel)
+                      (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))
+
+(defn- scrolled
+  "Where the window and everything around `el` that scrolls stand: [[scroller top]]."
+  [el]
+  (cons [js/window (.-scrollY js/window)]
+        (for [e (take-while some? (iterate #(.-parentElement %) (.-parentElement el)))
+              :when (pos? (.-scrollTop e))]
+          [e (.-scrollTop e)])))
+
 (defn- show-tab!
-  "An inspector shows one of its views at a time."
+  "An inspector shows one of its views at a time. A tab chosen by hand stays where
+  it was pressed: a view shorter than the one it replaces would shorten what
+  scrolls and so move the tabs from under the pointer, so the inspector keeps the
+  height that leaves them in place — until the next tab is shown."
   [inspector name remember?]
   (when inspector
     (let [mine (fn [sel] (filter #(= inspector (dom/closest % ".ui-inspector")) ($$ inspector sel)))]
       (when (some #(= name (dom/data % "tab")) (mine ".ui-tabs [data-tab]"))
-        (doseq [b (mine ".ui-tabs [data-tab]")]
-          (dom/class! b "active" (= name (dom/data b "tab"))))
-        (doseq [panel (mine ".ui-tab-panel")]
-          (set! (.-hidden panel) (not= name (dom/data panel "tab")))
-          (when (and (not (.-hidden panel)) (not (dom/data panel "hydrated")))
-            (dom/data! panel "hydrated" "1")
-            (hydrate! panel true)))
+        (let [bar   (when remember? (first (mine ".ui-tabs")))
+              stood (when bar (doall (scrolled inspector)))
+              was   (when bar (.-height (.getBoundingClientRect inspector)))]
+          ;; (held at the height it had while the views change places, so nothing
+          ;; that scrolls is ever too short for where it stands)
+          (set! (.. inspector -style -minHeight) (if bar (str was "px") ""))
+          (doseq [b (mine ".ui-tabs [data-tab]")]
+            (dom/class! b "active" (= name (dom/data b "tab"))))
+          (doseq [panel (mine ".ui-tab-panel")]
+            (set! (.-hidden panel) (not= name (dom/data panel "tab")))
+            (when-not (.-hidden panel)
+              (cond
+                ;; not worked out yet, or drawn here: drawn, of what is shown now
+                (or (dom/data panel "pending") (.has panel-drawn panel))
+                (draw-panel! inspector panel)
+
+                (not (dom/data panel "hydrated"))
+                (do (dom/data! panel "hydrated" "1")
+                    (hydrate! panel true)))))
+          ;; (and then let go of as much of that height as every scroller can spare:
+          ;; a view that is still to come is a line high, and a short one stays short
+          ;; wherever the page is not scrolled past it)
+          (when bar
+            (let [spare (apply min (for [[scroller at] stood
+                                         :let [box (if (= scroller js/window) (.-documentElement js/document) scroller)]]
+                                     (- (.-scrollHeight box) (+ at (.-clientHeight box)))))]
+              (set! (.. inspector -style -minHeight)
+                    (if (>= spare was) "" (str (- was (max 0 spare)) "px"))))))
         (when remember?
           (swap! tabs assoc (dom/data inspector "type") name))))))
 
@@ -410,6 +513,18 @@
   (doseq [ins (if (dom/matches? root ".ui-inspector") [root] ($$ root ".ui-inspector"))]
     (when-let [first-tab ($ ins ".ui-tabs [data-tab]")]
       (show-tab! ins (or (@tabs (dom/data ins "type")) (dom/data first-tab "tab")) false))))
+
+(defn- refresh-panels!
+  "After the UI is drawn again: a panel drawn here is not in the new drawing, so
+  it is drawn again where it is showing (one that is hidden, when its tab is next
+  chosen): what it read may be another now."
+  [root]
+  (doseq [ins ($$ root ".ui-inspector")
+          panel ($$ ins ".ui-tab-panel")
+          :when (and (= ins (dom/closest panel ".ui-inspector"))
+                     (.has panel-drawn panel)
+                     (not (.-hidden panel)))]
+    (draw-panel! ins panel)))
 
 (defn load-applicable!
   "Ask the server which tested translators (a :when or a :value query) apply to
@@ -419,8 +534,33 @@
   [root]
   (swap! rt assoc :tested {})
   (enablement!) ; what was just drawn, as its commands stand
-  (let [objects (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))]
-    (if (or (empty? objects) (not-any? #(get % "tested") (get-in @rt [:table "translators"])))
+  (let [shown   (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))
+        ;; a command whose :when asks about an object it is given is answered for
+        ;; each object: for what the gadgets here give such commands (a view's
+        ;; button, the object the view presents), and for the objects on the page
+        ;; that could be given one (a translator's gesture) — asked only where
+        ;; there is either
+        table   (:table @rt)
+        asked   (interact/asks-about table)
+        given   (when (some #(and (map? %) (get % "about")) (vals (get table "commands")))
+                  (distinct
+                   (for [attr gadget-attributes
+                         el   ($$ root (str "[data-" attr "]"))
+                         :let [[name & supplied] (try (js->clj (js/JSON.parse (dom/data el attr))) (catch :default _ nil))
+                               k (when (string? name)
+                                   (interact/about (get-in table ["commands" name]) supplied nil nil))]
+                         :when k]
+                     k)))
+        fits?   (and (seq asked)
+                     (some (fn [el]
+                             (let [{:keys [type value? also]} (presentation-at el root)]
+                               (some asked (interact/ancestors-of table type value? also))))
+                           ($$ root "[data-pobj]")))
+        objects (vec (distinct (concat shown given)))]
+    (if (or (empty? objects)
+            (and (not-any? #(get % "tested") (get table "translators"))
+                 (empty? given)
+                 (not fits?)))
       (js/Promise.resolve nil)
       (-> (dom/post-json (dom/api "ui-applicable")
                          ;; a designer asks about its working copy, which is not on the server
@@ -473,15 +613,13 @@
     (or (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))
         (and (listed?) (= name list-document)))))
 
-(def ^:private opaque-selector
-  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
-
 (defn apply-ui!
   "Apply a server or local UI response (`records` tree or `html` string) into
   `root` using CLIM keyed reconciliation, hydration, and column scroll alignment.
   (A designer trying its working copy draws the copy again with it.)"
   [root ui]
   (swap! rt assoc :state (get ui "state"))
+  (swap! drawings inc)
   ;; which of its commands that say :when apply in this state
   (when (contains? ui "tested")
     (swap! rt assoc :holds (get-in ui ["tested" "commands"] {})))
@@ -496,18 +634,30 @@
   ;; a drill-down grows to the right: keep its newest pane in view
   (doseq [cols ($$ root ".ui-columns")]
     (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
+  (refresh-panels! root)
   (load-applicable! root))
+
+(defonce ^{:private true
+           :doc "How many drawings have been asked for: an answer is drawn only if no
+  drawing was asked for after it."}
+  asked (atom 0))
 
 (defn redraw!
   "Draw the UI again in the current state, changing on the page what differs
   between the last drawing and this one (`dom/draw!`): what the state did not
   change is left as it is — a view's sort order, a dragged graph, a field being
   typed in. -> a promise. The state is put in the address as a step of the
-  history unless `push?` is false (the UI brought back as it was: `return!`)."
+  history unless `push?` is false (the UI brought back as it was: `return!`).
+
+  Only the drawing last asked for is drawn. The answers to two requests may come
+  in either order, and an answer carries the state it was drawn in: one that
+  arrived after the state had changed again would put the earlier state back —
+  for good, if it was the later to arrive."
   ([] (redraw! true))
   ([push?]
   (let [{:keys [name draw] hist :history} @rt
-        given (into {} (remove (comp nil? val) (:state @rt)))]
+        given (into {} (remove (comp nil? val) (:state @rt)))
+        turn  (swap! asked inc)]
     (if draw
       (draw given) ; a designer's working copy: it draws itself
       (do
@@ -528,7 +678,7 @@
               (.then
                (fn [ui]
                  (let [root (dom/mount ".ui-root")]
-                   (when (and root (showing? name))
+                   (when (and root (showing? name) (= turn @asked))
                      (apply-ui! root ui)))))
               (.catch (fn [e] (pointer-doc! (.-message e)))))))))))
 
@@ -1272,11 +1422,13 @@
   ([command] (run-command! command {} nil))
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
-   (if-let [cmd (when (or (command-enabled? name)
+   (if-let [cmd (when (or (command-enabled? name supplied given)
                           ;; one that does not apply now is not run, whatever named it
                           (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
                   (command-named name))]
-     (let [specs (vec (get cmd "args"))]
+     (let [specs    (vec (get cmd "args"))
+           ;; an argument it lacks that says a slot is what the slot holds
+           supplied (interact/slot-args specs supplied (:state @rt))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
          (-> (accept-values! name cmd (vec supplied) at)
              (.then (fn [values]
@@ -1299,6 +1451,14 @@
                        (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
                          (effects (rest todo) args (or changed? c)))))]
        (-> (gather 0 {})
+           ;; one whose :when is about an object it is given, asked again now that
+           ;; it has every argument (one it lacked was pointed at)
+           (.then (fn [args]
+                    (if (or (not (get cmd "about"))
+                            (command-enabled? name (mapv (fn [[arg _]] (get args arg)) specs) nil))
+                      args
+                      (do (pointer-doc! (str (or (get cmd "doc") name) ": not available here"))
+                          (throw (js/Error. "not available"))))))
            ;; a command that says what to confirm asks it first, in a sheet, of what it was given
            (.then (fn [args]
                     (if-let [question (get cmd "confirm")]
@@ -1320,12 +1480,26 @@
            (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
-(defn run-accepted!
-  "Run a command whose values the reader has already given, where they were asked
-  for in a particular way (a note edited where it is, a page in its editor): it
-  is run with them as they are, and asks in no sheet. -> a promise."
-  [command at]
-  (run-command! command {::accepted true} at))
+(defn- accept-in-place!
+  "A view drawn in the page accepts a command, as a sheet's does: `gadget` names
+  the command with what it already has (`data-accept-command`: [name arg ...]),
+  and each argument it lacks is read where the view holds it — the element that
+  carries the live source of that name (`data-live`; `data-accept-args` on the
+  gadget, {argument live-name}, where the two differ), looked for in the view
+  (the element around the gadget that says `data-accepts`; the listening root
+  where none does). The command is run with those values as they are, and asks
+  in no sheet: the view is how it asked. -> a promise."
+  [gadget root]
+  (let [[name & supplied] (js->clj (js/JSON.parse (dom/data gadget "accept-command")))
+        specs  (vec (get (command-named name) "args"))
+        box    (or (dom/closest gadget "[data-accepts]") root)
+        reads  (or (some-> (dom/data gadget "accept-args") js/JSON.parse js->clj) {})
+        values (into {} (for [[i [arg _]] (map-indexed vector specs)
+                              :when (nil? (nth supplied i nil))
+                              :let [v (sheet/live-value box (get reads arg arg))]
+                              :when (some? v)]
+                          [arg v]))]
+    (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -1721,6 +1895,15 @@
                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
                                                           {"value" (str (when area (.-value area)))})
                                                     {} send)))
+                                  true)))
+                       nil
+
+                       ;; a gadget that accepts a command where its values are: the view
+                       ;; it is in, drawn in the page, is what asked for them
+                       (when-let [send (dom/closest target "[data-accept-command]")]
+                         (and (.contains root send)
+                              (do (.preventDefault ev)
+                                  (when-not (:accepting @rt) (accept-in-place! send root))
                                   true)))
                        nil
 
@@ -2121,6 +2304,7 @@
   (dom/showing! {:kind "ui" :name name :label "moldable ui"})
   (route/current! "ui" nil)
   (swap! rt assoc :draw nil :source nil)
+  (swap! asked inc) ; a drawing asked for before this is not drawn over what this shows
   (leave!) ; whatever was showing is not, from now
   (if (and design? (not (str/blank? name)))
     (@designer name nil)

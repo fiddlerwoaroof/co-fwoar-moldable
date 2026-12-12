@@ -521,7 +521,8 @@
          :route!   nil
          :hydrate-view! (fn [_box _what _on-node-click] nil)
          :render-into!  (fn [_box _what] (js/Promise.resolve nil))
-         :ui-page       nil}))
+         :ui-page       nil
+         :view-html     nil}))
 
 (defn host!
   "Tell the framework's client about the page it runs in — a map of any of:
@@ -541,7 +542,11 @@
     :route!  (fn []) show what the address names (default: the router's)
     :hydrate-view! (fn [box {:src :inputs :view :opts} on-node-click]) makes a drawn graph draggable
     :render-into! (fn [box {:src :inputs :view :opts}]) -> a promise: draws a query's result in a box
-    :ui-page (fn [name given]) -> a promise of a UI page map {\"html\" \"title\" ...}"
+    :ui-page (fn [name given]) -> a promise of a UI page map {\"html\" \"title\" ...}
+    :view-html (fn [{:name :source :state :object :view :type}]) -> a promise of what an
+             inspector's panel holds for one view of an object, drawn here from the view's
+             data by a page that has the framework's renderer (without one the store is
+             asked for the drawing: POST <api>/ui-view with draw)"
   [m]
   (swap! host merge m)
   nil)
