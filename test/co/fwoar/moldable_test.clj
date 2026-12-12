@@ -1337,7 +1337,8 @@
       (is (str/includes? html "<input type=\"hidden\" data-live=\"chosen/value\" value=\"\" />"))
       (is (str/includes? html "data-follows=\"chosen/files\" data-rows=\"files\""))
       (is (str/includes? html (str "<button class=\"ui-button\" data-accept-command=\"[&quot;give&quot;]\""
-                                   " data-accept-args=\"{&quot;files&quot;:&quot;chosen/value&quot;,&quot;note&quot;:&quot;note/value&quot;}\">give</button>"))))
+                                   " data-accept-args=\"{&quot;files&quot;:&quot;chosen/value&quot;,&quot;note&quot;:&quot;note/value&quot;}\""
+                                   " data-accept-clears=\"[&quot;chosen/value&quot;,&quot;note/value&quot;]\">give</button>"))))
     (testing "a port is told the same: what the acceptor's child holds what is chosen under, and each argument's place in order"
       (let [tree (ui/panes snap doc opts)
             nodes (->> (tree-seq coll? seq (get tree "root")) (filter map?))
@@ -1349,7 +1350,9 @@
                 "live" "chosen/value" "list" "chosen/files" "said" "chosen/said"}
                (get-in acceptor ["children" 0 "gadget"])))
         (is (= [{"arg" "files" "live" "chosen/value"} {"arg" "note" "live" "note/value"}]
-               (get-in button ["gadget" "accept"])))))
+               (get-in button ["gadget" "accept"])))
+        (is (= ["chosen/value" "note/value"] (get-in button ["gadget" "clears"]))
+            "and which of them its acceptors and fields hold: what is cleared once the command is done")))
     (testing "a view with its own button for the command is no sheet's: the sheet is asked by the other"
       (is (= :give-values (first (ui/accepting lib :give)))))
     (testing "only a kind some view edits can be asked for: no field stands in for one"
@@ -1370,6 +1373,13 @@
                (map :path (ui/check-composite [:ui/components :bad] :bad bad lib))))
         (is (= [[:ui/components :bad :layout :acceptor :type]]
                (map :path (ui/check (assoc doc :ui/components {:bad bad}) lib))))
+        (is (= [[:ui/components :bad :layout :acceptor :type]]
+               (map :path (ui/check (assoc doc :ui/components {:bad bad} :ui/layout [:stack [:bad]]) lib)))
+            "placed, it is reported once: as the composite's")
+        (is (empty? (ui/check-composite [:ui/components :handed] :handed
+                                        {:doc "x" :props {:kind {:type :string}}
+                                         :layout [:acceptor {:type [:prop :kind] :as :q}]} lib))
+            "a kind it is handed is checked where an instance gives it")
         (is (empty? (ui/check-composite [:ui/components :giving] :giving (:giving lib) lib)))))
     (testing "two instances of a view made of views, named, each read their own: the nested view's nodes are named with the instance, and a field of the same name elsewhere is no one's"
       (let [lib2 (assoc lib
@@ -1386,7 +1396,10 @@
         (is (= [:note :a.note :b.note] (named :field)))
         (is (= [:a.chosen :b.chosen] (named :files)))
         (is (= [{"files" "a.chosen/value" "note" "a.note/value"} {"files" "b.chosen/value" "note" "b.note/value"}]
-               (keep #(when (= :button (first %)) (:accept (second %))) nodes)))))))
+               (keep #(when (= :button (first %)) (:accept (second %))) nodes)))
+        (is (= [["a.chosen/value" "a.note/value"] ["b.chosen/value" "b.note/value"]]
+               (keep #(when (= :button (first %)) (:clears (second %))) nodes))
+            "the field of a view composed in it is its own, to clear")))))
 
 (deftest an-edit-reads-its-value-from-a-source
   (adapt!)

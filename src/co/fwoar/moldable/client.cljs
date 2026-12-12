@@ -1637,10 +1637,11 @@
                               :let [v (some-> (live-near gadget (get reads arg arg) bound) .-value)]
                               :when (some? v)]
                           [arg v]))
-        ;; (the files its acceptors hold as it begins: those it is given)
-        given  (into {} (for [[_ live] reads :let [fs (get @held-files live)] :when (seq fs)] [live fs]))]
+        ;; (its acceptors and fields, and the files they hold as it begins: those it is given)
+        clears (or (some-> (dom/data gadget "accept-clears") js/JSON.parse js->clj) [])
+        given  (into {} (for [live clears :let [fs (get @held-files live)] :when (seq fs)] [live fs]))]
     (-> (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)
-        (.then (fn [done?] (when done? (accepted-done! gadget bound reads given)))))))
+        (.then (fn [done?] (accepted-done! gadget bound (if done? "done" "not done") clears given))))))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -2004,9 +2005,12 @@
   []
   (let [els   ($$ js/document "[data-files]")
         fresh (set (for [el els :when (not (unchecked-get el "moldableShown"))] (dom/data el "files")))
-        kept  (set (for [el els :when (unchecked-get el "moldableShown")] (dom/data el "files")))]
+        kept  (set (for [el els :when (unchecked-get el "moldableShown")] (dom/data el "files")))
+        ;; (what is let go of is the framework's decision, as when a command is done)
+        {:strs [release]} (interact/accepted-clears "shown" fresh
+                                                    (into {} (for [[l fs] @held-files] [l (mapv #(.-name %) fs)])))]
     (doseq [el els] (unchecked-set el "moldableShown" true))
-    (swap! held-files (fn [held] (apply dissoc (select-keys held kept) fresh)))
+    (swap! held-files (fn [held] (apply dissoc (select-keys held (into kept fresh)) (keys release))))
     (doseq [live (sort (into kept fresh))] (show-files! live))))
 
 (defn- reads-of
@@ -2067,17 +2071,21 @@
    (show-files! live)))
 
 (defn- accepted-done!
-  "A command a view accepted where it stands was done: what the view held is cleared
-  — the files its acceptors held as it began (`given`, live -> [File ...]: what was
-  dropped meanwhile stays) and what was typed into it — as a sheet is gone once
-  accepted."
-  [gadget bound reads given]
-  (doseq [[live sent] (sort-by key given)] (release-files! live sent))
-  (doseq [[_ live] (sort-by key reads)
-          :when (not (contains? given live))
-          :let [el (live-near gadget live bound)]
-          :when (and el (not= "hidden" (.-type el)) (some? (.-value el)))]
-    (set! (.-value el) "")))
+  "A command a view accepted where it stands has ended (`outcome`): what of the view
+  is cleared is the framework's decision (`interact/accepted-clears`) — the files its
+  acceptors held as it began (`given`, live -> [File ...]: what was dropped meanwhile
+  stays) let go of, and the values of its fields emptied, the element of each its
+  own (`live-near`) and only a field's (a text box): never any other element."
+  [gadget bound outcome clears given]
+  (let [{:strs [release clear]}
+        (interact/accepted-clears outcome clears (into {} (for [[l fs] given] [l (mapv #(.-name %) fs)])))]
+    (doseq [[live names] release]
+      (release-files! live (filter #(contains? (set names) (.-name %)) (get given live))))
+    (doseq [live clear
+            :let [el (live-near gadget live bound)]
+            :when (and el (or (= "TEXTAREA" (.-tagName el))
+                              (and (= "INPUT" (.-tagName el)) (not (#{"hidden" "file" "checkbox" "radio"} (.-type el))))))]
+      (set! (.-value el) ""))))
 
 (live/drawer! "files" (fn [rows _] (files/list-html rows)))
 (live/drawer! "files-said" (fn [rows _] (files/said-html rows)))

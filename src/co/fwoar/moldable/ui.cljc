@@ -1567,31 +1567,52 @@
   (when-let [[child relation] (editor-node defs (:type props) as nil)]
     [:acceptor (-> props (dissoc :as) (assoc :live (live-name as relation))) child]))
 
+(defn- node-tags
+  "{name tag} of the named nodes of a layout — with `defs`, of the unnamed
+  composite instances in it too (`carries-name?`), as `node-names` finds them."
+  [node defs depth]
+  (if (and (vector? node) (keyword? (first node)) (< depth 16))
+    (let [[tag props kids] (node-parts node)
+          d (get defs tag)]
+      (cond-> (into (if (keyword? (:as props)) {(:as props) tag} {}) (map #(node-tags % defs depth)) kids)
+        (carries-name? d props) (into (node-tags (:layout d) defs (inc depth)))))
+    {}))
+
 (defn- accepted-reads
   "Where a view that :accepts a command reads each argument it supplies: {argument
   live-name}, from its `:args` and the sources they name — a node of an instance
   named `named` read under the instance's name (`instance-name`) where `inner` (the
-  view's own node names) has it."
-  [d named inner]
-  (into {} (for [[arg src] (:args d)
-                 :let [{:keys [from relation]} (get (:sources d) src)]
-                 :when (and from relation)]
-             [(name arg) (live-name (if (and named (contains? inner from)) (instance-name named from) from)
-                                    relation)])))
+  view's own node names) has it. With `only` (a set of tags), those read from a node
+  of those tags alone."
+  ([d named inner] (accepted-reads d named inner nil nil))
+  ([d named inner tags only]
+   (into {} (for [[arg src] (:args d)
+                  :let [{:keys [from relation]} (get (:sources d) src)]
+                  :when (and from relation (or (nil? only) (contains? only (get tags from))))]
+              [(name arg) (live-name (if (and named (contains? inner from)) (instance-name named from) from)
+                                     relation)]))))
+
+(def ^:private clearable
+  "The nodes of a view that accepts a command where it stands whose state is cleared
+  when it is shown and when the command is done (facts#edff91d5): its acceptors and
+  its fields."
+  #{:acceptor :field})
 
 (defn- own-buttons
   "A layout with each `:button` naming `command` told where the view it is in holds
   the command's arguments (`:accept`, {argument live-name}): pressed, it accepts the
-  command there, as a sheet's button does."
-  [node command reads]
+  command there, as a sheet's button does — and which of those are the view's
+  acceptors and fields (`:clears`, their live names: what is cleared once it is done)."
+  [node command reads clears]
   (if-not (and (vector? node) (keyword? (first node)))
     node
     (let [[tag props kids] (node-parts node)
           props (cond-> props
                   (and (= :button tag) (sequential? (:command props))
                        (= (name command) (some-> (first (:command props)) name)))
-                  (assoc :accept reads))]
-      (into (if (seq props) [tag props] [tag]) (map #(own-buttons % command reads) kids)))))
+                  (cond-> true (assoc :accept reads)
+                          (seq clears) (assoc :clears clears)))]
+      (into (if (seq props) [tag props] [tag]) (map #(own-buttons % command reads clears) kids)))))
 
 (defn- no-acceptor-message [kind]
   (str "no view accepts a value of the kind " (pr-str kind) " (none :edits it)"))
@@ -1604,6 +1625,8 @@
   (for [node (tree-seq vector? (fn [n] (nth (node-parts n) 2)) layout)
         :when (and (vector? node) (= :acceptor (first node)))
         :let [[_ props] (node-parts node)]
+        ;; (a kind a composite is handed, `[:prop k]`, is checked where an instance gives it)
+        :when (not (vector? (:type props)))
         :when (not (editing defs (:type props)))]
     {:path (conj path :acceptor :type) :message (no-acceptor-message (:type props))}))
 
@@ -1676,8 +1699,11 @@
                         ;; a view that accepts a command and has its own button for it:
                         ;; the button is told where the view holds each argument
                         accepted (when (and (issues-own? d) (seq (:args d))) (:command (accepted-command d)))
+                        names   (or inner (node-names (:layout d) defs 0))
+                        clears  (when accepted
+                                  (vec (sort (vals (accepted-reads d named names (node-tags (:layout d) defs 0) clearable)))))
                         out     (-> (cond-> (:layout d)
-                                      accepted (own-buttons accepted (accepted-reads d named (or inner (node-names (:layout d) defs 0))))
+                                      accepted (own-buttons accepted (accepted-reads d named names) clears)
                                       scoped? (scope-commands tag d defs))
                                     (local-sources rename defs)
                                     (substitute values)
@@ -1705,11 +1731,13 @@
                 (let [as (if (keyword? (:as props)) (:as props) (keyword (str "acceptor-" (vswap! counter inc))))]
                   (if-let [node (acceptor-node props defs as)]
                     (-> node (walk (pop path) depth nil epath) mark)
-                    (do (problem! (conj path :type) (no-acceptor-message (:type props)))
+                    ;; (one in a composite's own layout is the composite's problem, reported
+                    ;; once: check-acceptors)
+                    (do (when at (problem! (conj path :type) (no-acceptor-message (:type props))))
                         [:stack])))
 
                 :else
-                (let [_     (when (and (= :acceptor tag) (not (editing defs (:type props))))
+                (let [_     (when (and (= :acceptor tag) at (not (editing defs (:type props))))
                               ;; (made whole, or written with its child: the kind is still one some view edits)
                               (problem! (conj path :type) (no-acceptor-message (:type props))))
                       kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
@@ -4075,6 +4103,9 @@
             (when accept
               (str " data-accept-args=\""
                    (attr-json (into (sorted-map) (for [{:strs [arg live]} accept :when live] [arg live]))) "\""))
+            ;; (and which of them are cleared once it is done: its acceptors and fields)
+            (when-let [clears (and accept (seq (get g "clears")))]
+              (str " data-accept-clears=\"" (attr-json (vec clears)) "\""))
             ">" (esc label) "</button>"))
 
      ("text-field" "text-area")
@@ -5859,9 +5890,10 @@
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing — or, in a view that :accepts the command, read where the view holds them"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
            :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}
-           :accept  {:type :value :doc "where the view it is in holds the command's arguments, {argument live-name}: the framework's own, set when the document is expanded for a button in a view that :accepts its command"}}
+           :accept  {:type :value :doc "where the view it is in holds the command's arguments, {argument live-name}: the framework's own, set when the document is expanded for a button in a view that :accepts its command"}
+           :clears  {:type :value :doc "the live names of that view's acceptors and fields: cleared when the command is done (the framework's own, set with :accept)"}}
    :needs #{:commands}
-   :prepare (fn [{:keys [commands]} {:keys [command label accept]} _]
+   :prepare (fn [{:keys [commands]} {:keys [command label accept clears]} _]
               (let [n   (name (first command))
                     cmd (get (commands) n)
                     ;; the arguments it lacks, in the command's order, each with where
@@ -5877,7 +5909,8 @@
                                                (when (str/starts-with? n (str v ".")) (subs n (inc (count v)))))
                                              n)
                                   :activate (plain command)
-                                  :accept reads)}))
+                                  :accept reads
+                                  :clears (when (and reads (seq clears)) (vec clears)))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose

@@ -903,3 +903,23 @@
            (not (and (= parent (vec (butlast move)))       ; not where it already is
                      (#{(peek move) (inc (peek move))} index))))
       ["move-node" move parent index])))
+
+;; ------------------------------------------------- a view that accepted its command
+
+(defn accepted-clears
+  "What of a view that accepts a command where it stands is cleared
+  (facts#edff91d5): its state is cleared when it is shown afresh and when the
+  command is done, and at no other time. `outcome` says which: \"shown\" (drawn
+  afresh: arriving on its page, come back to), \"done\" (its command was done),
+  anything else nothing (refused, not run, asked for in a sheet, not available).
+  `clears` are the live names of the view's acceptors and fields (its button's
+  `\"clears\"`); `held` what its files views hold ({live [file name ...]}) — as the
+  command began, where it was done, so what was given meanwhile stays. -> {\"release\"
+  {live [name ...]} (the files to let go of) \"clear\" [live ...] (the values to empty:
+  the rest)}. Every port asks this and does what it says."
+  [outcome clears held]
+  (if-not (contains? #{"shown" "done"} outcome)
+    {"release" {} "clear" []}
+    (let [lives   (vec (sort (distinct clears)))
+          release (into (sorted-map) (for [l lives :let [fs (get held l)] :when (seq fs)] [l (vec fs)]))]
+      {"release" release "clear" (vec (remove #(contains? release %) lives))})))
