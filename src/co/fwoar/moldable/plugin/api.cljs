@@ -42,3 +42,8 @@
   ([url opts] (.then (call "fetchJson" url (clj->js opts)) js->clj)))
 (defn navigate! "Go to an address inside the application." [href] (call "navigate" href))
 (defn mount "The element a UI is shown in." [] (call "mount"))
+(defn drawn
+  "-> a promise of the drawing in flight having been applied (nothing the page
+  began is still to end), of {:superseded n}."
+  []
+  (.then (call "drawn") (fn [out] (js->clj out :keywordize-keys true))))

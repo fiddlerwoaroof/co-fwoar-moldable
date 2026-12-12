@@ -74,6 +74,95 @@
 
 (defonce ^{:doc "The effects an application added: name -> (fn [[a b c] at])."} effects (atom {}))
 
+;; ------------------------------------------------- a drawing says when it is done
+;;
+;; What the page is doing on its own account — a command being run, a drawing
+;; asked of the store, what a drawing asks for once it is on the page (which of
+;; its commands apply, the view a panel shows) — is counted from when it begins
+;; to when it ends, and `when-drawn` is a promise of the moment nothing is counted:
+;; the drawing in flight has been applied and what followed from it has come.
+;; A promise, so that what waits for the page (a test, a plugin) waits for that
+;; event and not for a time, nor by asking over and over whether something has
+;; shown. A command that has stopped to ask the person for something (an object
+;; to point at, a sheet to fill in) is not in flight while it waits: the page is
+;; then as done as it will be until the person acts.
+
+(defonce ^{:private true
+           :doc "What is in flight: :busy (how much has begun and not ended), :waits
+  (how much of that is waiting for the person), :superseded (the drawings asked
+  for since the page was last still whose answers were not drawn, a later one
+  having been asked for), :pending (the deferred a `when-drawn` promise is of, while
+  one is awaited) and :timer (the check that the page is still)."}
+  flight (atom {:busy 0 :waits 0 :superseded 0 :pending nil :timer nil}))
+
+(defn- deferred
+  "A promise with its resolver beside it (Promise.withResolvers, which not every
+  browser this is read in has)."
+  []
+  (let [d (js-obj)]
+    (unchecked-set d "promise" (js/Promise. (fn [resolve _] (unchecked-set d "resolve" resolve))))
+    d))
+
+(defn- still? [{:keys [busy waits]}] (<= busy waits))
+
+(defn- settle!
+  "Where nothing is in flight: say so to whoever awaits `when-drawn` — once the tasks
+  already queued have run (a command issued from a timer of no length begins
+  then), if nothing has begun by then."
+  []
+  (when (and (still? @flight) (nil? (:timer @flight)))
+    (swap! flight assoc :timer
+           (js/setTimeout
+            (fn []
+              (swap! flight assoc :timer nil)
+              (let [{:keys [pending superseded] :as now} @flight]
+                (when (still? now)
+                  (swap! flight assoc :pending nil :superseded 0)
+                  (when pending
+                    ((unchecked-get pending "resolve") (js-obj "superseded" superseded))))))
+            0))))
+
+(defn busy!
+  "Count `p` — a promise of something the page is doing (a request it draws the
+  answer of, a command) — as in flight until it settles -> `p`. What an
+  application does on the page's account outside the command loop (a page it
+  shows at an address) it counts with this."
+  [p]
+  (swap! flight update :busy inc)
+  (let [end (fn [_] (swap! flight update :busy dec) (settle!))]
+    (.then (js/Promise.resolve p) end end))
+  p)
+
+(defn- by-the-person!
+  "`p` is a promise of what the person will do (point at something, answer a
+  sheet), awaited by a command in flight: while it is pending the command is not
+  counted -> `p`."
+  [p]
+  (swap! flight update :waits inc)
+  (settle!)
+  (let [end (fn [_] (swap! flight update :waits dec))]
+    (.then p end end))
+  p)
+
+(defn- superseded!
+  "A drawing that was asked for is not going to be drawn: a later one was asked for."
+  []
+  (swap! flight update :superseded inc))
+
+(defn when-drawn
+  "A promise of the drawing in flight having been applied: resolved when nothing
+  the page began is still to end — no command running, no drawing asked for and
+  not yet on the page, nothing a drawing asked for afterwards outstanding. At once
+  where nothing is in flight. Its value is {superseded: n} — how many drawings
+  were asked for meanwhile and not drawn because a later one was. (It does not
+  reject: a drawing superseded is followed by the one that superseded it, which
+  is what was waited for.)"
+  []
+  (let [{:keys [timer] :as now} @flight]
+    (if (and (still? now) (nil? timer))
+      (js/Promise.resolve (js-obj "superseded" 0))
+      (unchecked-get (:pending (swap! flight update :pending #(or % (deferred)))) "promise"))))
+
 (defn effect!
   "Say what an effect of the application's own does (one it added to the command
   table: co.fwoar.moldable.ui/extend-table!). `f` is (fn [[a b c] at]) — the
@@ -422,9 +511,13 @@
   (str (dom/data inspector "ref") "\n" @drawings "\n"
        (js/JSON.stringify (clj->js (into (sorted-map) (remove (comp nil? val) (:state @rt)))))))
 
+(defonce ^{:private true :doc "The request each panel's view was last asked with: panel -> its controller (`dom/supersede!`)."}
+  panel-asking (js/WeakMap.))
+
 (defn- view-html
-  "One view of the object an inspector shows -> a promise of what its panel holds."
-  [inspector view]
+  "One view of the object an inspector shows -> a promise of what its panel holds.
+  `signal` aborts the request for it."
+  [inspector view signal]
   (let [asked {:name   (:name @rt)
                :source (or (:source @rt) "")
                :state  (into {} (remove (comp nil? val) (:state @rt)))
@@ -432,13 +525,15 @@
                :view   view
                :type   (dom/data inspector "type")}]
     (if-let [f (:view-html @dom/host)]
-      (js/Promise.resolve (f asked))
-      (-> (dom/post-json (dom/api "ui-view") (assoc asked :draw true))
+      (js/Promise.resolve (f (assoc asked :signal signal)))
+      (-> (dom/post-json (dom/api "ui-view") (assoc asked :draw true) {:signal signal})
           (.then (fn [out] (get out "html")))))))
 
 (defn- draw-panel!
   "Draw the view a panel is for, of the object its inspector now shows. A panel
-  asked for again before it came is drawn once, with what was asked last."
+  asked for again before it came is drawn once, with what was asked last: the
+  request it was first asked with is aborted (and an answer that came all the
+  same is not drawn)."
   [inspector panel]
   (let [of (drawn-of inspector)]
     (when (not= of (.get panel-drawn panel))
@@ -446,7 +541,7 @@
       (when (dom/data panel "pending")
         (dom/data! panel "pending" "asked")
         (dom/draw! panel "<p class=\"g-empty ui-waiting\">…</p>"))
-      (-> (view-html inspector (dom/data panel "tab"))
+      (-> (busy! (view-html inspector (dom/data panel "tab") (dom/supersede! panel-asking panel)))
           (.then (fn [html]
                    ;; (still there, and still wanted of this object in this state)
                    (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
@@ -456,7 +551,8 @@
                                  :replaced (fn [el] (hydrate! el true))})
                      (load-applicable! (or (dom/closest panel ".ui-root") panel)))))
           (.catch (fn [e]
-                    (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                    ;; (aborted: it was asked again, and that one draws it)
+                    (when (and (not (dom/aborted? e)) (.-isConnected panel) (= of (.get panel-drawn panel)))
                       ;; (asked again the next time its tab is chosen)
                       (.delete panel-drawn panel)
                       (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))
@@ -526,12 +622,18 @@
                      (not (.-hidden panel)))]
     (draw-panel! ins panel)))
 
+(defonce ^{:private true :doc "The request that last asked what applies (`dom/supersede!`)."}
+  applicable-asking (atom nil))
+
 (defn load-applicable!
   "Ask the server which tested translators (a :when or a :value query) apply to
   the objects now on the page -> a promise. (Which commands that say :when apply
   came with the drawing — :holds — and the answer says it again for the state
-  the UI is now in.)"
+  the UI is now in.) Asked again before the answer came — the page has been drawn
+  again — the earlier request is aborted: its answer was about a page that is no
+  longer the one showing."
   [root]
+  (dom/abandon! applicable-asking)
   (swap! rt assoc :tested {})
   (enablement!) ; what was just drawn, as its commands stand
   (let [shown   (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))
@@ -562,10 +664,11 @@
                  (empty? given)
                  (not fits?)))
       (js/Promise.resolve nil)
-      (-> (dom/post-json (dom/api "ui-applicable")
-                         ;; a designer asks about its working copy, which is not on the server
-                         {:name (:name @rt) :source (or (:source @rt) "") :objects objects
-                          :state (into {} (remove (comp nil? val) (:state @rt)))})
+      (-> (busy! (dom/post-json (dom/api "ui-applicable")
+                                ;; a designer asks about its working copy, which is not on the server
+                                {:name (:name @rt) :source (or (:source @rt) "") :objects objects
+                                 :state (into {} (remove (comp nil? val) (:state @rt)))}
+                                {:signal (dom/supersede! applicable-asking)}))
           (.then (fn [out] (swap! rt #(assoc % :tested (dissoc out "commands")
                                                 :holds (get out "commands" (:holds %))))))
           (.catch (fn [_] nil)))))) ; tested translators stay inapplicable
@@ -642,6 +745,9 @@
   drawing was asked for after it."}
   asked (atom 0))
 
+(defonce ^{:private true :doc "The request of the drawing last asked for (`dom/supersede!`)."}
+  redrawing (atom nil))
+
 (defn redraw!
   "Draw the UI again in the current state, changing on the page what differs
   between the last drawing and this one (`dom/draw!`): what the state did not
@@ -652,14 +758,18 @@
   Only the drawing last asked for is drawn. The answers to two requests may come
   in either order, and an answer carries the state it was drawn in: one that
   arrived after the state had changed again would put the earlier state back —
-  for good, if it was the later to arrive."
+  for good, if it was the later to arrive. So a drawing asked for while another
+  is on its way aborts that one's request (`dom/supersede!`), which ends there
+  and then; and an answer that arrived all the same is still not drawn."
   ([] (redraw! true))
   ([push?]
   (let [{:keys [name draw] hist :history} @rt
         given (into {} (remove (comp nil? val) (:state @rt)))
         turn  (swap! asked inc)]
     (if draw
-      (draw given) ; a designer's working copy: it draws itself
+      (let [out (draw given)] ; a designer's working copy: it draws itself
+        (when (and out (.-then out)) (busy! out))
+        out)
       (do
         ;; the state travels in the address — unless the UI is a page's view, whose
         ;; address is the page's own
@@ -668,21 +778,28 @@
                           (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
             (.pushState js/history nil "" href)
             (swap! rt assoc :href href)))
-        (let [root  (dom/mount ".ui-root")
-              known (if (and root hist) (replay/known-tokens hist root) {})]
-          (-> (dom/post-json (dom/api "ui-records") {:name name :state given :known known})
-              (.catch (fn [e]
-                        (if (= "unknown endpoint" (.-message e))
-                          (dom/fetch-json (ui-path name given))
-                          (throw e))))
-              (.then
-               (fn [ui]
-                 (let [root (dom/mount ".ui-root")]
-                   (when (and root (showing? name) (= turn @asked))
-                     (apply-ui! root ui)))))
-              (.catch (fn [e] (pointer-doc! (.-message e)))))))))))
+        (let [root   (dom/mount ".ui-root")
+              known  (if (and root hist) (replay/known-tokens hist root) {})
+              signal (dom/supersede! redrawing)]
+          (busy!
+           (-> (dom/post-json (dom/api "ui-records") {:name name :state given :known known} {:signal signal})
+               (.catch (fn [e]
+                         (if (= "unknown endpoint" (.-message e))
+                           (dom/fetch-json (ui-path name given) {:signal signal})
+                           (throw e))))
+               (.then
+                (fn [ui]
+                  (let [root (dom/mount ".ui-root")]
+                    (if (and root (showing? name) (= turn @asked))
+                      (apply-ui! root ui)
+                      (superseded!)))))
+               ;; (aborted: a later drawing was asked for, and says what there is to say)
+               (.catch (fn [e] (if (dom/aborted? e) (superseded!) (pointer-doc! (.-message e)))))))))))))
 
 ;; -------------------------------------------------------------------- commands
+
+(defonce ^{:private true :doc "The request each completing field's offers were last asked with: field -> its controller (`dom/supersede!`)."}
+  field-asking (js/WeakMap.))
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
          settled-choice!
@@ -875,12 +992,15 @@
                                     false)))))
       ;; a field that completes among more than it holds, typed into: the store is
       ;; asked for what of its source fits the text, and the field's datalist is
-      ;; drawn again with the answer — by its difference, the field untouched
+      ;; drawn again with the answer — by its difference, the field untouched. What
+      ;; was asked for the text typed before is aborted: its answer is to what is no
+      ;; longer typed
       "complete" (let [text (value-text a)
                        q    (some-> at (dom/data "complete-q"))
                        box  (some-> at .-list)]
                    (if (and q box)
-                     (-> (field-options at {"text" text "limit" interact/completion-limit})
+                     (-> (field-options at {"text" text "limit" interact/completion-limit}
+                                        (dom/supersede! field-asking at))
                          (.then (fn [out]
                                   ;; (an answer to what is no longer typed is not drawn)
                                   (when (and (.-isConnected at) (= text (.-value at)))
@@ -951,14 +1071,16 @@
   "Ask the store what a field that completes among more than it holds (`el`: its
   query is its data-complete-q, the query's inputs its data-complete-in) offers
   -> a promise of {\"options\" [...] \"total\" n [\"value\"]} (the graph function
-  `options`, with `opts`: text, limit, resolve)."
-  [el opts]
-  (-> (dom/fetch-json (dom/api "graph?fn=options&args="
-                               (enc (js/JSON.stringify
-                                     (clj->js [(dom/data el "complete-q")
-                                               (js->clj (js/JSON.parse (or (dom/data el "complete-in") "[]")))
-                                               opts])))))
-      (.then (fn [out] (get out "result")))))
+  `options`, with `opts`: text, limit, resolve). `signal` aborts the request."
+  ([el opts] (field-options el opts nil))
+  ([el opts signal]
+   (-> (dom/fetch-json (dom/api "graph?fn=options&args="
+                                (enc (js/JSON.stringify
+                                      (clj->js [(dom/data el "complete-q")
+                                                (js->clj (js/JSON.parse (or (dom/data el "complete-in") "[]")))
+                                                opts]))))
+                       (when signal {:signal signal}))
+       (.then (fn [out] (get out "result"))))))
 
 (defn- choice-of
   "The choice a field that accepts only what it offers (data-strict) holds -> a
@@ -1151,13 +1273,17 @@
   [{:keys [el again made-with]}]
   (boolean (and el again (not= made-with (deciding el)))))
 
+(defonce ^{:private true :doc "The request the sheet that is asking was last made again with (`dom/supersede!`)."}
+  sheet-asking (atom nil))
+
 (defn- follow-sheet!
   "Make the sheet that is asking again from what its fields now hold -> a promise
   of whether it was. Drawn by its difference from what it showed: a field that is
   still asked for the same way keeps its element, what was typed in it and the
   focus; one asked for another way (a menu of an attribute's values, the view that
   edits what it holds) is put in new. An answer to what is no longer the last
-  asked, or for a sheet that has gone, is not drawn."
+  asked, or for a sheet that has gone, is not drawn — and the request for what was
+  asked before is aborted."
   []
   (let [{:keys [el again reads] :as sheet} (:sheet @rt)]
     (if-not (and el again)
@@ -1168,7 +1294,7 @@
             ;; the field the reader has gone on to, by the name its value is read under
             at   (some-> (.-activeElement js/document) (dom/closest "[data-live]") (dom/data "live"))]
         (swap! rt update :sheet assoc :asked n)
-        (-> (again el)
+        (-> (again el (dom/supersede! sheet-asking))
             (.then (fn [view]
                      (let [now (:sheet @rt)]
                        (if-not (and (identical? el (:el now)) (= n (:asked now)))
@@ -1224,34 +1350,37 @@
         ;; where each argument is read, as the sheet now stands (it is made again
         ;; when a field that decides how another is asked for changes)
         reads  (atom {})
-        ask    (fn [given]
+        ask    (fn [given signal]
                  (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
                                       ;; its signature: a command no view accepts is asked for in the
                                       ;; sheet that makes (a field for each argument, completing among
                                       ;; the objects of its type)
                                       "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
-                                      (showing-ui))))
+                                      (showing-ui))
+                                 (when signal {:signal signal})))
         ;; the sheet made again from what its fields hold now: what the command had,
         ;; with each argument the sheet shows as it stands there (an empty one lacking)
-        again  (fn [el]
+        again  (fn [el signal]
                  (let [now (values el @reads)]
                    (ask (into {} (concat (for [[k v] given :when (not (contains? now k))] [k v])
                                          (for [[k v] now :when (seq (str v))]
-                                           [k (if (= (str v) (str (interact/plain-value (get given k)))) (get given k) {"value" (str v)})]))))))]
-    (-> (ask given)
+                                           [k (if (= (str v) (str (interact/plain-value (get given k)))) (get given k) {"value" (str v)})])))
+                        signal)))]
+    (-> (ask given nil)
         (.then (fn [view]
                  (reset! reads (get view "args"))
-                 (let [asked (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)]
+                 (let [asked (by-the-person! (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at))]
                    (follow-sheet-by! again reads)
                    (.then asked (fn [el] (values el @reads))))))
         ;; no view accepts it: a field for each argument
         (.catch (fn [e]
                   (if (= "cancelled" (.-message e))
                     (throw e)
-                    (-> (ask-in-sheet! {:title title
-                                        :html (sheet/fields (for [[arg _] specs] [arg (interact/plain-value (get given arg))]))
-                                        :ok title}
-                                       at)
+                    (-> (by-the-person!
+                         (ask-in-sheet! {:title title
+                                         :html (sheet/fields (for [[arg _] specs] [arg (interact/plain-value (get given arg))]))
+                                         :ok title}
+                                        at))
                         (.then (fn [el] (values el {}))))))))))
 
 (defn- name-accepting!
@@ -1430,7 +1559,7 @@
            ;; an argument it lacks that says a slot is what the slot holds
            supplied (interact/slot-args specs supplied (:state @rt))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
-         (-> (accept-values! name cmd (vec supplied) at)
+         (-> (busy! (accept-values! name cmd (vec supplied) at))
              (.then (fn [values]
                       (run-command! (interact/accepted-command specs name (vec supplied) values)
                                     (assoc given ::accepted true) at)))
@@ -1442,7 +1571,7 @@
                                 v (nth supplied i nil)]
                             (if (nil? v)
                               ;; (what its other arguments are is not proposed for this one)
-                              (js-await [p (accept! type (or (get cmd "doc") name) arg (vals args))]
+                              (js-await [p (by-the-person! (accept! type (or (get cmd "doc") name) arg (vals args)))]
                                 (gather (inc i) (assoc args arg p)))
                               (gather (inc i) (assoc args arg (interact/bound-arg given type v)))))))
            effects (fn effects [todo args changed?]
@@ -1450,7 +1579,10 @@
                        (js/Promise.resolve changed?)
                        (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
                          (effects (rest todo) args (or changed? c)))))]
-       (-> (gather 0 {})
+       (->
+        (busy!
+         (->
+           (gather 0 {})
            ;; one whose :when is about an object it is given, asked again now that
            ;; it has every argument (one it lacked was pointed at)
            (.then (fn [args]
@@ -1462,12 +1594,13 @@
            ;; a command that says what to confirm asks it first, in a sheet, of what it was given
            (.then (fn [args]
                     (if-let [question (get cmd "confirm")]
-                      (-> (ask-in-sheet! {:title (or (get cmd "doc") name)
-                                          :html (str "<p>" (esc question) "</p>"
-                                                     (apply str (for [[arg _] specs :let [v (get args arg)]]
-                                                                  (str "<p class=\"mono\">" (esc (str (if (map? v) (:object v) v))) "</p>"))))
-                                          :ok (or (get cmd "doc") name)}
-                                         at)
+                      (-> (by-the-person!
+                           (ask-in-sheet! {:title (or (get cmd "doc") name)
+                                           :html (str "<p>" (esc question) "</p>"
+                                                      (apply str (for [[arg _] specs :let [v (get args arg)]]
+                                                                   (str "<p class=\"mono\">" (esc (str (if (map? v) (:object v) v))) "</p>"))))
+                                           :ok (or (get cmd "doc") name)}
+                                          at))
                           (.then (fn [_] args)))
                       args)))
            (.then (fn [args]
@@ -1476,8 +1609,8 @@
                         (.then (fn [changed?]
                                  (route/executed! name (into {} (for [[k v] args] [k (if (map? v) (:object v) v)])))
                                  changed?)))))
-           (.then (fn [changed?] (when changed? (redraw!))))
-           (.catch (fn [_] nil)))))) ; an accept aborted
+           (.then (fn [changed?] (when changed? (redraw!))))))
+        (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
 (defn- accept-in-place!
@@ -1849,6 +1982,7 @@
     (unchecked-set root "moldableListening" true)
     (let [lit     (atom nil)
           resting (atom nil)
+          rested  (atom nil) ; ends the wait for typing to rest, as far as `when-drawn` counts it
           unlight (fn []
                     (some-> @lit (dom/class! "ui-sensitive" false))
                     (reset! lit nil)
@@ -1964,11 +2098,16 @@
                    (when-let [gadget (some-> (target-el (.-target ev)) (dom/closest "[data-typing-command]"))]
                      (when (.contains root gadget)
                        (js/clearTimeout @resting)
+                       ;; (the rest it waits for is the page's own time: in flight till it has run)
+                       (when-let [over @rested] (over nil))
+                       (busy! (js/Promise. (fn [resolve] (reset! rested resolve))))
                        (reset! resting
                                (js/setTimeout
-                                #(run-command! (conj (js->clj (js/JSON.parse (dom/data gadget "typing-command")))
-                                                     {"value" (.-value gadget)})
-                                               {} gadget)
+                                #(let [over @rested]
+                                   (reset! rested nil)
+                                   (over (run-command! (conj (js->clj (js/JSON.parse (dom/data gadget "typing-command")))
+                                                             {"value" (.-value gadget)})
+                                                       {} gadget)))
                                 130)))))))
       ;; a gadget whose value changes: its command, with the new value last
       (dom/on! root "change"
@@ -2064,6 +2203,7 @@
                          (when (and (.contains root gadget) (seq (str/trim (.-value gadget))))
                            (.preventDefault ev)
                            (js/clearTimeout @resting)
+                           (when-let [over @rested] (reset! rested nil) (over nil))
                            (.blur gadget)
                            ;; (data-enter-with names a field of the same frame —
                            ;; data-field — whose value follows what was typed: a
@@ -2310,6 +2450,7 @@
   (route/current! "ui" nil)
   (swap! rt assoc :draw nil :source nil)
   (swap! asked inc) ; a drawing asked for before this is not drawn over what this shows
+  (dom/abandon! redrawing) ; … and its request ends here
   (leave!) ; whatever was showing is not, from now
   (if (and design? (not (str/blank? name)))
     (@designer name nil)
@@ -2319,7 +2460,7 @@
       (dom/title! (if list? "UIs" name))
       ;; the state travels in the address (?slot=value), so a view of a UI can be
       ;; linked to and the back button undoes a choice
-      (-> (dom/fetch-json (ui-path doc (dom/search-params)))
+      (-> (busy! (dom/fetch-json (ui-path doc (dom/search-params))))
           (.then
            (fn [{:strs [title html source] :as ui}]
              (when (showing? doc) ; still here

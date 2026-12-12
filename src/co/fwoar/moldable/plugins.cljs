@@ -23,9 +23,18 @@
     publish(source, rows)      a live source's rows (arrays)
     state()                    the slots of the UI that is showing
     api(part ...)              an address of the store
-    fetchJson(url, opts)       -> a promise of the JSON answer
+    fetchJson(url, opts)       -> a promise of the JSON answer; opts are
+                               fetch's own (opts.signal, an AbortSignal, aborts
+                               the request)
     navigate(href)             go to an address inside the application
     mount()                    the element a UI is shown in
+    drawn()                    -> a promise of the drawing in flight having
+                               been applied: resolved when nothing the page
+                               began (a command, a drawing asked of the store,
+                               what a drawing asks for afterwards) is still to
+                               end — at once where nothing is. Its value says
+                               how many drawings were superseded meanwhile:
+                               {superseded: n}
 
   — so a plugin can be written in anything that compiles to a script. For one
   in ClojureScript, co.fwoar.moldable.plugin.api wraps the interface.
@@ -51,7 +60,8 @@
    "api"        (fn [& parts] (apply dom/api parts))
    "fetchJson"  (fn [url opts] (-> (dom/fetch-json url (js->clj opts)) (.then clj->js)))
    "navigate"   (fn [href] (dom/navigate! href) nil)
-   "mount"      (fn [] (dom/mount))))
+   "mount"      (fn [] (dom/mount))
+   "drawn"      (fn [] (client/when-drawn))))
 
 (unchecked-set js/window "moldable" interface)
 
