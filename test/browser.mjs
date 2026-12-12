@@ -209,9 +209,9 @@ try {
   check("the designer opened from a screen is over it; left with changes unsaved, a sheet asks first — not the browser — and the screen is there again",
     await page(`const link = await until(() => document.querySelector("h1 a.ui-design-link")); window.confirm = () => { window.__confirmed = true; return true; };
       click(link); await until(() => document.querySelector("#ud-canvas .ui-node") && document.querySelector("#ud-status").textContent === "saved");
-      const over = [!!document.querySelector("#article > .ui-over > .ud"), document.querySelector("#ud-close").getAttribute("href")];
+      const over = [!!document.querySelector("#article > .ui-over > .ud"), udTestState().close];
       click(document.querySelector("[data-add=text]")); await until(() => document.querySelector("#ud-status").textContent === "unsaved changes");
-      click(document.querySelector("#ud-close")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
+      click(document.querySelector(".ud-bar [data-key=designer-close]")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
       if (!sheet) return ["no sheet asked"];
       click(sheet.querySelector(".ui-sheet-ok")); await until(() => !document.querySelector(".ud") && document.querySelector(".ui-root"));
       return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-over")]`),
@@ -548,13 +548,15 @@ try {
       const problems = (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "view:a-star", source: view }) })).json()).problems;
       click(button("Giant…")); await until(() => bar());
       click(bar().querySelector(".ui-accept-name"));
-      const menu = await until(() => sheet() && sheet().querySelector('select[data-live="arg-0.chosen/value"]'));
-      const made = [!!menu, [...menu.options].map((o) => o.value).filter(Boolean).length];
-      menu.value = "star:57";
+      // (the view's menu is over more than a menu is sent with: a field that completes
+      // among them and accepts nothing else, sent the first fifty — ticket 6a2d885c)
+      const menu = await until(() => sheet() && sheet().querySelector('input[data-live="arg-0.chosen/value"]'));
+      const made = [!!menu, menu.hasAttribute("data-strict"), !!menu.dataset.completeQ, menu.list.options.length, !sheet().querySelector("select")];
+      menu.value = "vega";
       click(sheet().querySelector(".ui-sheet-ok"));
       await until(() => slot("taken") === "star:57" && !bar());
       return [problems, made, slot("taken")]`),
-    [0, [true, 60], "star:57"]);
+    [0, [true, true, true, 50, true], "star:57"]);
 
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
@@ -651,6 +653,99 @@ try {
       return [shown, typed, celled, slot("rows"), edits()[0].querySelectorAll("tbody tr").length,
               $$("tbody td input", edits()[0]).map((i) => i.value)]`),
     [[true, '[["x" "y"]]', "hello", true], ["=goodbye", true, true], '=[["z" "y"]]', '=[["z" "y"] ["w"]]', 2, ["z", "y", "w", ""]]);
+
+  // ------------- a value read from a source edited where it stands; the editors by role;
+  // ------------- a menu of more than a menu holds; the sheet that follows what is typed
+  const held = `{:ui/title "Held"
+ :ui/state {:who nil :star nil}
+ :ui/sources {:name  {:query [:find ?n :where [?e :object/id "person:1"] [?e :person/nick ?n]]}
+              :note  {:query [:find ?n :where [?e :object/id "person:1"] [?e :person/note ?n]]}
+              :stars {:query [:find ?s :where [?s :object/type "star"]]}}
+ :ui/layout [:stack
+             [:edit {:current :name :command [:change "person:1" ":person/nick"] :label "Name"}]
+             [:edit {:is "text" :current :note :command [:change "person:1" ":person/note"] :label "Note"}]
+             [:edit {:is "ref" :value [:state :who] :command [:set-slot :who] :label "Who"}]
+             [:menu {:source :stars :command [:set-slot :star] :label "Star"}]
+             [:button {:command [:change "person:1"] :label "Change…"}]]}`;
+  check("attributes a view may change are declared, and a document that edits them where they stand is saved",
+    await page(`const post = async (path, body) => (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+      const set = async (m) => (await post("/api/schema", { set: m })).status;
+      // (attributes of their own, asserted as facts: what an import brought in is the import's)
+      return [await set({ ident: ":person/nick", writable: true }), await set({ ident: ":person/note", writable: true }),
+              await set({ ident: ":person/friend", kind: "ref", writable: true }),
+              (await post("/api/facts", { assert: { ref: "person:1", attr: ":person/nick", value: "Ada Lovelace" } })).status,
+              (await (await post("/api/ui-save", { name: "held", source: ${JSON.stringify(held)} })).json()).problems]`),
+    [200, 200, 200, 200, 0]);
+  await goto("/ui/held");
+  const HELD = `const slot = (k) => new URLSearchParams(location.search).get(k);
+      const edits = () => $$(".ui-root .ui-edit");
+      const holds = async (attr) => (await (await fetch("/api/graph?fn=q&args=" + encodeURIComponent(JSON.stringify(['[:find ?v . :where [?e :object/id "person:1"] [?e ' + attr + ' ?v]]'])))).json()).result;
+      const from = (edit) => JSON.parse(edit.dataset.editCommand).at(-1).value;
+      const change = (el, text) => { el.value = text; el.dispatchEvent(new Event("change", { bubbles: true })); };
+      const sheet = () => document.querySelector("dialog.ui-accepting-values[open]");
+      const arg = (i) => sheet() && sheet().querySelector('[data-live="arg-' + i + '/value"]');`;
+  check("an attribute of an object is edited where it stands: the view shows what the query holds, and a change there runs the command from that value to the new one — the graph holds it, and the UI drawn again is changed from the new value; one that holds nothing is changed from nothing, in the view that edits prose",
+    await page(`${HELD}
+      await until(() => edits().length === 3);
+      const [name, note] = edits();
+      const came = [name.querySelector("input").value, from(name), note.querySelector("textarea").value, from(note), JSON.parse(name.dataset.editCommand).slice(0, 3)];
+      change(name.querySelector("input"), "Ada King");
+      await until(async () => (await holds(":person/nick")) === "Ada King");
+      await until(() => from(edits()[0]) === "Ada King");
+      const named = [await holds(":person/nick"), from(edits()[0]), edits()[0].querySelector("input").value];
+      change(note.querySelector("textarea"), "wrote the first program");
+      await until(async () => (await holds(":person/note")) === "wrote the first program");
+      await until(() => from(edits()[1]) === "wrote the first program");
+      return [came, named, await holds(":person/note"), edits()[1].querySelector("textarea").value]`),
+    [["Ada Lovelace", "Ada Lovelace", "", "", ["change", "person:1", ":person/nick"]], ["Ada King", "Ada King", "Ada King"],
+     "wrote the first program", "wrote the first program"]);
+  check("an object is chosen in the view that edits a ref: a field that completes among every object and accepts nothing else — what names none runs nothing and is marked; what one is called becomes its ref, and the command is run with that",
+    await page(`${HELD}
+      const who = edits()[2].querySelector("input");
+      const came = [who.hasAttribute("data-strict"), !!who.list];
+      change(who, "nobody at all");
+      await until(() => who.getAttribute("aria-invalid") === "true");
+      const refused = [slot("who"), who.getAttribute("aria-invalid")];
+      change(edits()[2].querySelector("input"), "vega");
+      await until(() => slot("who") === "=star:57");
+      return [came, refused, slot("who"), edits()[2].querySelector("input").value]`),
+    [[true, true], [null, "true"], "=star:57", "star:57"]);
+  check("a menu over more than a menu is sent with is a field that is searched, not a select of every row: it comes with the first fifty, and its command is run with the choice what was typed names — one never sent — and with nothing where it names none",
+    await page(`${HELD}
+      const menu = () => document.querySelector(".ui-root input[data-choice-command]");
+      const came = [!document.querySelector(".ui-root select"), menu().list.options.length, !!menu().dataset.completeQ, menu().hasAttribute("data-strict")];
+      change(menu(), "no such star");
+      await until(() => menu().getAttribute("aria-invalid") === "true");
+      const refused = slot("star");
+      change(menu(), "Vega");
+      await until(() => slot("star") === "star:57");
+      return [came, refused, slot("star")]`),
+    [[true, 50, true, true], null, "star:57"]);
+  check("the sheet that asks for a change follows the attribute typed in it: its new value begins on what the object holds, the attribute's field kept as it is; an attribute that holds another object is asked for in the view that chooses one; accepted while it has not followed, it is made again and stays; then the change is made",
+    await page(`${HELD}
+      const button = [...document.querySelectorAll(".ui-root .ui-button")].find((b) => b.textContent === "Change…");
+      click(button);
+      await until(() => arg(3));
+      const attribute = arg(1);
+      const came = [arg(0).value, attribute.value, arg(3).value, arg(3).tagName, attribute.hasAttribute("data-decides"), arg(3).hasAttribute("data-decides")];
+      attribute.focus();
+      change(attribute, ":person/nick");
+      await until(() => arg(3).value === "Ada King");
+      const followed = [arg(3).value, arg(1) === attribute, attribute.value, !!sheet()];
+      change(attribute, ":person/friend");
+      await until(() => arg(3).hasAttribute("data-strict"));
+      const chooser = [arg(3).hasAttribute("data-strict"), !!arg(3).list, arg(1) === attribute];
+      attribute.value = ":person/nick";
+      click(sheet().querySelector(".ui-sheet-ok"));
+      await until(() => !arg(3).hasAttribute("data-strict") && arg(3).value === "Ada King");
+      const stayed = [!!sheet(), arg(3).value, sheet().querySelector(".ui-pointer-doc").textContent];
+      arg(2).value = "Ada King";
+      arg(3).value = "Ada Lovelace";
+      click(sheet().querySelector(".ui-sheet-ok"));
+      await until(async () => !sheet() && (await holds(":person/nick")) === "Ada Lovelace");
+      return [came, followed, chooser, stayed, await holds(":person/nick")]`),
+    [["person:1", "", "", "INPUT", true, false], ["Ada King", true, ":person/nick", true], [true, true, true],
+     [true, "Ada King", "asked again by what was typed: accept it once more"], "Ada Lovelace"]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();

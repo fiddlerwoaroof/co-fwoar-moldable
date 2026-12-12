@@ -10,6 +10,8 @@
  :ui/exemplifies [:columns :choose :input :object-facts :object-text]
 
  :ui/state {:path nil :query nil}
+ ;; the path is a sequence of objects: a vector in the state, in the address joined by |
+ :ui/slots {:path {:type [:entity]}}
 
  :ui/sources
  {;; every object, with its types (:entity/isa: what any graph the framework is drawn over has)

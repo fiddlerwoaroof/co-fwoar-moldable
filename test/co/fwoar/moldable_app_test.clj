@@ -44,7 +44,7 @@
               draft  (body (post "/api/ui-draft" {"source" source "commands" [["set-title" "Home"]] "state" {}}))]
           (is (str/includes? (get draft "html") "Hello"))
           (is (str/includes? (get draft "source") "\"Home\""))
-          (is (= {"name" "main" "problems" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
+          (is (= {"name" "main" "problems" 0 "warnings" 0} (body (post "/api/ui-save" {"name" "main" "source" (get draft "source")}))))
           (is (.isFile (io/file root "ui" "main.edn")))
           (is (= [["browse" true] ["describe" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["main" nil] ["moldable" true] ["query" true] ["schema" true] ["uis" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis"))))
           (let [page (body (get* "/api/ui/main"))]
@@ -682,7 +682,12 @@
       (call "/api/schema" {"set" {"ident" ":task/outcome" "writable" true}} full)
       (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "x" "new" "y"}))))
       (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" nil "new" "shipped"}))))
-      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil})))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil}))))
+      (testing "an object that holds nothing is changed from the empty text as from nothing (a value edited in place)"
+        (is (= 400 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" nil}))) "nothing to change")
+        (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" "shipped"}))))
+        (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" "again"}))) "it holds something now")
+        (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil}))))))
     (testing "the request names no entity: the scope is the object, and there is no change without one"
       (is (= 400 (:status (change nil full {"attr" ":task/status" "old" "open" "new" "doing"}))))
       (is (= 200 (:status (change "task:a" full {"ref" "task:b" "eid" 1 "attr" ":task/status" "old" "open" "new" "doing"}))))

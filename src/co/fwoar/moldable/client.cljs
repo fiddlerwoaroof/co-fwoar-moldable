@@ -125,15 +125,42 @@
   (or @shell-ui
       (reset! shell-ui (or (some-> ($ "#shell-ui") .-textContent not-empty js/JSON.parse js->clj (get "table")) {}))))
 
+(defonce ^{:doc "The mode the page is in, where a tool has put it in one (the
+  designer, designing): {:table {\"commands\" {name command}} :holds {name
+  true}} — commands of its own, in force over the frame's and the shown UI's
+  while the mode lasts, and which of those that say they are conditional
+  (\"tested\") apply now: a mode's conditions are about what the tool holds in
+  the browser (a working copy with something to undo), so the tool answers them
+  (`mode-holds!`), where a document's :when is answered by the server. :lasts,
+  where the tool gave one, says whether the tool is still what is shown. nil: no
+  mode. See `mode!`."}
+  mode (atom nil))
+
+(defn- mode-now
+  "The mode the page is in, or nil: one whose tool is no longer shown (its
+  :lasts) has ended."
+  []
+  (when-let [{:keys [lasts] :as m} @mode]
+    (if (or (nil? lasts) (lasts))
+      m
+      (do (reset! mode nil) nil))))
+
+(defn- over-mode
+  "A command table with the mode's commands over its own."
+  [table]
+  (if-let [commands (get-in (mode-now) [:table "commands"])]
+    (update table "commands" merge commands)
+    table))
+
 (defn- env
   "The interaction's environment: the table of the UI that is showing (the frame's
-  own where none is), the input context, the server's answers, and what the
-  session may do where the host said."
+  own where none is) under the mode's, the input context, the server's answers
+  (and the mode's own), and what the session may do where the host said."
   []
   (cond-> (-> (select-keys @rt [:table :context :tested])
-              (update :table #(or % (shell-table)))
+              (update :table #(over-mode (or % (shell-table))))
               ;; (the answers as the interaction model reads them: the commands' with the translators')
-              (update :tested assoc "commands" (:holds @rt)))
+              (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
     (some? @session-ops) (assoc :ops @session-ops)))
 
 ;; Enablement. A command says when it applies (its operations, its :when:
@@ -191,11 +218,15 @@
   (reset! session-ops (when (some? ops) (vec ops)))
   (enablement!))
 
+(declare commands!)
+
 (defn leave!
   "No document is showing (the frame shows something that is not a UI's: a list, an
   application's own screen): the commands are the frame's own, in no state, so one
   that asks about what a document holds (a :when over a slot) does not apply."
   []
+  ;; whatever tool had the page in a mode is gone with what it showed
+  (when @mode (reset! mode nil) (commands!))
   (swap! rt assoc :name nil :table nil :state {} :tested {} :holds {}))
 
 ;; what can be done follows the running UI: its table, its answers
@@ -504,6 +535,8 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
+         settled-choice!
+         follow-sheet! sheet-stale?
          name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force field-options)
 
 (defn- apple?
@@ -675,13 +708,21 @@
       ;; the sheet that is asking for a command's values: its gadgets'
       ;; (a field that accepts only what it offers is settled first: what was
       ;; typed becomes the value it names, or the sheet stays and says which is not one)
-      "sheet-accept" (let [el (:el (:sheet @rt))]
+      "sheet-follow" (-> (follow-sheet!) (.then (fn [_] false)))
+      ;; (a field that decides how another is asked for was changed and the sheet has
+      ;; not followed — Enter in it: the sheet is made again first, and stays)
+      "sheet-accept" (if (sheet-stale? (:sheet @rt))
+                       (-> (follow-sheet!)
+                           (.then (fn [_]
+                                    (pointer-doc! "asked again by what was typed: accept it once more")
+                                    false)))
+                     (let [el (:el (:sheet @rt))]
                        (-> (strict-fields-settled! el)
                            (.then (fn [settled?]
                                     ;; (the sheet that was asked about, if it is still asking)
                                     (when (and settled? el (identical? el (:el (:sheet @rt))))
                                       (settle-sheet! true))
-                                    false))))
+                                    false)))))
       ;; a field that completes among more than it holds, typed into: the store is
       ;; asked for what of its source fits the text, and the field's datalist is
       ;; drawn again with the answer — by its difference, the field untouched
@@ -769,30 +810,55 @@
                                                opts])))))
       (.then (fn [out] (get out "result")))))
 
+(defn- choice-of
+  "The choice a field that accepts only what it offers (data-strict) holds -> a
+  promise of the value what was typed names, nil where it names none (or more
+  than one), or the field is empty. What a field offers is its datalist's
+  options; one that holds only some of them (data-complete-q) is settled by the
+  store, among all of them."
+  [el]
+  (let [typed (.-value el)
+        local (fn []
+                (interact/resolve-option
+                 (for [o (some-> (.-list el) (.-options) array-seq)]
+                   {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
+                 typed))]
+    (cond
+      (str/blank? typed) (js/Promise.resolve nil)
+      (dom/data el "complete-q")
+      (-> (field-options el {"text" typed "limit" 1 "resolve" true})
+          (.then (fn [out] (get out "value")))
+          ;; (not answered: among what it holds)
+          (.catch (fn [_] (local))))
+      :else (js/Promise.resolve (local)))))
+
+(defn- settled-choice!
+  "A field that accepts only what it offers, changed where its choice runs a
+  command (a menu of more than a menu holds; a value edited in place) -> a promise
+  of the value it names — which the field then holds — \"\" where it is empty, or
+  nil where what was typed is none of its choices: it is then marked
+  (aria-invalid) and the line says so."
+  [el]
+  (if (str/blank? (.-value el))
+    (do (.removeAttribute el "aria-invalid") (js/Promise.resolve ""))
+    (-> (choice-of el)
+        (.then (fn [value]
+                 (if (nil? value)
+                   (do (.setAttribute el "aria-invalid" "true")
+                       (pointer-doc! (str "“" (.-value el) "” is not one of the choices"))
+                       nil)
+                   (do (.removeAttribute el "aria-invalid")
+                       (set! (.-value el) value)
+                       value)))))))
+
 (defn- strict-fields-settled!
   "Every field of a sheet that accepts only what it offers (data-strict) holds
   one of its choices — what was typed is replaced by the value it names — or is
   empty -> a promise of true. One that holds something else is marked
-  (aria-invalid), given the focus, and the answer is false. What a field offers
-  is its datalist's options; one that holds only some of them (data-complete-q)
-  is settled by the store, among all of them."
+  (aria-invalid), given the focus, and the answer is false (`choice-of`)."
   [sheet]
   (let [fields (if sheet (vec ($$ sheet "input[data-strict]")) [])
-        local  (fn [el typed]
-                 (interact/resolve-option
-                  (for [o (some-> (.-list el) (.-options) array-seq)]
-                    {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
-                  typed))
-        found  (fn [el]
-                 (let [typed (.-value el)]
-                   (cond
-                     (str/blank? typed) (js/Promise.resolve nil)
-                     (dom/data el "complete-q")
-                     (-> (field-options el {"text" typed "limit" 1 "resolve" true})
-                         (.then (fn [out] (get out "value")))
-                         ;; (not answered: among what it holds)
-                         (.catch (fn [_] (local el typed))))
-                     :else (js/Promise.resolve (local el typed)))))]
+        found  choice-of]
     (-> (js/Promise.all (clj->js (mapv found fields)))
         (.then (fn [values]
                  (let [bad (vec (for [[el value] (map vector fields (array-seq values))
@@ -913,6 +979,60 @@
   [what at]
   (ask-in-sheet! what at))
 
+(defn- deciding
+  "What the fields of a sheet that decide how another of its values is asked for
+  (data-decides) hold -> {live-name text}."
+  [el]
+  (into {} (for [field ($$ el "[data-decides][data-live]")] [(dom/data field "live") (.-value field)])))
+
+(defn- follow-sheet-by!
+  "The sheet that has just been put up can be made again: `again` is (fn [sheet])
+  -> a promise of the view the server draws for what the sheet's fields now hold,
+  `reads` the atom that says where each argument is read. What its deciding fields
+  hold now is what it was made with."
+  [again reads]
+  (when-let [el (:el (:sheet @rt))]
+    (dom/remember! ($ el ".ui-sheet-body"))
+    (swap! rt update :sheet assoc :again again :reads reads :made-with (deciding el) :asked 0)))
+
+(defn- sheet-stale?
+  "Does a field of the sheet that decides how another is asked for hold something
+  other than what the sheet was made with?"
+  [{:keys [el again made-with]}]
+  (boolean (and el again (not= made-with (deciding el)))))
+
+(defn- follow-sheet!
+  "Make the sheet that is asking again from what its fields now hold -> a promise
+  of whether it was. Drawn by its difference from what it showed: a field that is
+  still asked for the same way keeps its element, what was typed in it and the
+  focus; one asked for another way (a menu of an attribute's values, the view that
+  edits what it holds) is put in new. An answer to what is no longer the last
+  asked, or for a sheet that has gone, is not drawn."
+  []
+  (let [{:keys [el again reads] :as sheet} (:sheet @rt)]
+    (if-not (and el again)
+      (js/Promise.resolve false)
+      (let [n    (inc (:asked sheet 0))
+            with (deciding el)
+            body ($ el ".ui-sheet-body")
+            ;; the field the reader has gone on to, by the name its value is read under
+            at   (some-> (.-activeElement js/document) (dom/closest "[data-live]") (dom/data "live"))]
+        (swap! rt update :sheet assoc :asked n)
+        (-> (again el)
+            (.then (fn [view]
+                     (let [now (:sheet @rt)]
+                       (if-not (and (identical? el (:el now)) (= n (:asked now)))
+                         false
+                         (do (dom/draw! body (get view "html"))
+                             (reset! reads (get view "args"))
+                             (swap! rt update :sheet assoc :made-with with)
+                             (sheet/recall! el)
+                             ;; a field put in new took the focus's element with it
+                             (when (and at (not (.contains el (.-activeElement js/document))))
+                               (some-> ($ el (str "[data-live=\"" at "\"]")) .focus))
+                             true)))))
+            (.catch (fn [_] false)))))))
+
 (defn- settle-sheet!
   "The sheet that is asking is answered: accepted (whoever waits is given its
   element, to read what it holds) or cancelled; then it goes."
@@ -950,16 +1070,30 @@
                  (into {} (for [[arg _] specs
                                 :let [v (sheet/live-value el (get sources arg arg))]
                                 :when (some? v)]
-                            [arg v])))]
-    (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
-                             ;; its signature: a command no view accepts is asked for in the
-                             ;; sheet that makes (a field for each argument, completing among
-                             ;; the objects of its type)
-                             "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
-                             (showing-ui)))
+                            [arg v])))
+        ;; where each argument is read, as the sheet now stands (it is made again
+        ;; when a field that decides how another is asked for changes)
+        reads  (atom {})
+        ask    (fn [given]
+                 (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
+                                      ;; its signature: a command no view accepts is asked for in the
+                                      ;; sheet that makes (a field for each argument, completing among
+                                      ;; the objects of its type)
+                                      "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
+                                      (showing-ui))))
+        ;; the sheet made again from what its fields hold now: what the command had,
+        ;; with each argument the sheet shows as it stands there (an empty one lacking)
+        again  (fn [el]
+                 (let [now (values el @reads)]
+                   (ask (into {} (concat (for [[k v] given :when (not (contains? now k))] [k v])
+                                         (for [[k v] now :when (seq (str v))]
+                                           [k (if (= (str v) (str (interact/plain-value (get given k)))) (get given k) {"value" (str v)})]))))))]
+    (-> (ask given)
         (.then (fn [view]
-                 (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
-                     (.then (fn [el] (values el (get view "args")))))))
+                 (reset! reads (get view "args"))
+                 (let [asked (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)]
+                   (follow-sheet-by! again reads)
+                   (.then asked (fn [el] (values el @reads))))))
         ;; no view accepts it: a field for each argument
         (.catch (fn [e]
                   (if (= "cancelled" (.-message e))
@@ -1004,16 +1138,18 @@
   "A command by its name: the UI's that is showing, else the shell's own (which
   every page has: the commands of the route table are there before any page)."
   [name]
-  (or (get-in @rt [:table "commands" name])
+  (or (get-in (mode-now) [:table "commands" name])
+      (get-in @rt [:table "commands" name])
       (get-in (shell-table) ["commands" name])))
 
 (defn- table-in-force
-  "The command table in force: the UI's that is showing over the shell's own (a
-  command of either is run by its name: `command-named`)."
+  "The command table in force: the mode's, where the page is in one, over the
+  UI's that is showing over the shell's own (a command of any is run by its
+  name: `command-named`)."
   []
   (let [shell (shell-table)
         ui    (:table @rt)]
-    (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands")))))
+    (over-mode (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands"))))))
 
 (defn- env-in-force
   "The interaction's environment over the table in force: what the palette asks
@@ -1030,18 +1166,49 @@
 
 (live/drawer! "toolbar"
               (fn [rows el]
-                (toolbar/items-html
-                 (toolbar/kept rows (remove str/blank? (str/split (or (dom/data el "without") "") #" "))))))
+                (toolbar/follower-html rows {"without" (dom/data el "without")
+                                             "only"    (dom/data el "only")
+                                             "idle"    (dom/data el "idle")})))
+
+(def toolbar-source
+  "The live source the commands in force that take a place in a bar are always
+  published under, whatever a frame's :commands component is called: what a
+  tool's own bar follows (data-follows, with data-rows=\"toolbar\") where it is
+  drawn by no document."
+  "commands/toolbar")
 
 (defn commands!
   "Say what the commands in force are to whatever follows them (the :commands
-  component's live source), and draw each gadget as its command now stands."
+  component's live source, and `toolbar-source`), and draw each gadget as its
+  command now stands."
   []
   (let [rows (toolbar/rows (table-in-force))]
-    (doseq [mark ($$ js/document "[data-behaviour=\"commands\"]")]
-      (when-let [source (dom/data mark "live")]
-        (live/publish! source rows))))
+    (doseq [source (distinct (cons toolbar-source
+                                   (keep #(dom/data % "live") ($$ js/document "[data-behaviour=\"commands\"]"))))]
+      (live/publish! source rows)))
   (enablement!))
+
+(defn mode!
+  "Put the page in a mode — a tool's own commands in force over the frame's and
+  the shown UI's (`table`: {\"commands\" {name command}}, as a command table
+  says them; one that names a toolbar group is in the bar) — or, given nil,
+  leave it. The mode ends by itself when what is shown is left (`leave!`), or
+  when `lasts` — (fn []) -> is the tool still what is shown? — says it is not.
+  `holds` says which of its conditional commands (\"tested\") apply now."
+  ([table] (mode! table nil nil))
+  ([table holds] (mode! table holds nil))
+  ([table holds lasts]
+   (reset! mode (when table {:table table :holds (or holds {}) :lasts lasts}))
+   (commands!)))
+
+(defn mode-holds!
+  "Say again which of the mode's conditional commands apply now ({name true}):
+  every gadget is drawn as its command now stands."
+  [holds]
+  (when @mode
+    (when (not= holds (:holds @mode))
+      (swap! mode assoc :holds holds)
+      (enablement!))))
 
 (add-watch rt ::commands
            (fn [_ _ old new]
@@ -1644,12 +1811,27 @@
                      ;; a value edited in place (:edit): when the element that holds it
                      ;; under the live name the wrapper says changes, the wrapper's command
                      ;; is issued with what it now holds last, a plain value
+                     ;; (a field that accepts only what it offers — an object chosen — is
+                     ;; settled first: the value what was typed names, or nothing is run)
                      (when-let [edit (dom/closest target "[data-edit-command]")]
                        (when-let [held (dom/closest target "[data-live]")]
                          (when (and (.contains edit held) (= (dom/data edit "edit-live") (dom/data held "live")))
-                           (run-command! (conj (js->clj (js/JSON.parse (dom/data edit "edit-command")))
-                                               {"value" (.-value held)})
-                                         {} edit))))
+                           (let [run (fn [text]
+                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data edit "edit-command")))
+                                                           {"value" text})
+                                                     {} edit))]
+                             (if (dom/matches? held "input[data-strict]")
+                               (-> (settled-choice! held) (.then (fn [value] (when (some? value) (run value)))))
+                               (run (.-value held)))))))
+                     ;; a menu of more than a menu holds (a field that accepts only what
+                     ;; it offers, naming a command): its command is run with the choice
+                     ;; what was typed names — as a menu's, an option's own value
+                     (when-let [choice (dom/closest target "input[data-choice-command]")]
+                       (-> (settled-choice! choice)
+                           (.then (fn [value]
+                                    (when (seq value)
+                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data choice "choice-command"))) value)
+                                                    {} choice))))))
                      (when-let [control (dom/closest target "[data-value-command]")]
                        (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
                                            ;; text typed into a field is a plain value, tagged as one
@@ -1898,6 +2080,7 @@
   []
   (when-let [{:keys [box] :as u} @under]
     (reset! under nil)
+    (when @mode (mode! nil)) ; the designer's commands go with it
     (dom/evict-tree! box)
     (.remove box)
     u))

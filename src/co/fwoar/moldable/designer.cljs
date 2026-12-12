@@ -16,14 +16,28 @@
   step) or discard.
 
   Design mode: a click on the canvas selects the node it is in. \"Try it\" hands
-  the canvas to the ordinary interaction (co.fwoar.moldable.client) on the draft."
+  the canvas to the ordinary interaction (co.fwoar.moldable.client) on the draft.
+
+  What the designer itself does is commands too, of a table of its own that is
+  in force while it is shown (the page's *mode*: co.fwoar.moldable.client/mode!)
+  and run by the one command loop: its bar is parts of the toolbar (`commands`,
+  `bar-part`), and every row, chip, tab, button and field of its panes is a
+  gadget naming one (`edits`). It has no listener that decides what a click or
+  a change means — only the canvas's, which issues `design-select`, and the
+  drag's and the prompt's, which issue `design-edit` and `design-ask`. The
+  working copy is said as live relations (co.fwoar.moldable.designing), which
+  the outline and the palette follow; a property a view edits comes drawn
+  through :edit with the draft."
   (:require [cljs.reader :as edn]
             [clojure.string :as str]
             [co.fwoar.moldable.client :as client]
+            [co.fwoar.moldable.designing :as designing]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.route :as route]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
-            [co.fwoar.moldable.interact :as interact]))
+            [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.live :as live]
+            [co.fwoar.moldable.toolbar :as toolbar]))
 
 (defonce ^{:doc "The working copy: :name, :source (its text now) and :saved (as
   last saved), :draft (the server's last answer: html, problems, outline,
@@ -63,6 +77,52 @@
 
 (declare draw! apply!)
 
+;; ----------------------------------------------------------------- the commands
+;;
+;; What the designer's bar does is commands, as any bar's is: while the designer
+;; is shown the page is in its mode (co.fwoar.moldable.client/mode!), these in
+;; force over the frame's own, and the bar's parts follow the commands in force
+;; that name their groups (co.fwoar.moldable.toolbar) — nothing in the bar is a
+;; button written here. A command that depends on the working copy (something
+;; to undo, something to save) says it is conditional, and the designer answers
+;; for it after each drawing (`holds`).
+
+(def ^:private commands
+  "The designer's own commands, as a command table says them."
+  {"designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true
+                     "toolbar" "design-history" "label" "Undo" "short-label" "↶"
+                     "symbol" "arrow.uturn.backward" "order" 10}
+   "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true
+                     "toolbar" "design-history" "label" "Redo" "short-label" "↷"
+                     "symbol" "arrow.uturn.forward" "order" 20}
+   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy — or go back to designing it"
+                     "args" [] "do" [["designer-try"]]
+                     "toolbar" "design-try" "label" "Try It" "short-label" "try it" "symbol" "play"}
+   "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true
+                     "toolbar" "design" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
+   "designer-close" {"doc" "Close the designer" "args" [] "do" [["designer-close"]]
+                     "toolbar" "design" "label" "Close" "short-label" "close" "symbol" "xmark" "order" 20}})
+
+(defn- holds
+  "Which of the designer's conditional commands apply to the working copy as it
+  stands: {name true}."
+  []
+  (let [{:keys [source saved undo redo can-save?]} @ud]
+    (cond-> {}
+      (seq undo) (assoc "designer-undo" true)
+      (seq redo) (assoc "designer-redo" true)
+      (and can-save? (not= source saved)) (assoc "designer-save" true))))
+
+(defn- bar-part
+  "A part of the designer's bar: the commands in force that name one of
+  `groups`, drawn and kept current by the command loop (the toolbar's follower:
+  co.fwoar.moldable.client/toolbar-source), each keeping its place where its
+  command does not apply."
+  [class label groups]
+  (str "<span class=\"" class "\" role=\"toolbar\" aria-label=\"" (esc label) "\""
+       " data-follows=\"" client/toolbar-source "\" data-rows=\"toolbar\""
+       " data-only=\"" (esc (str/join " " groups)) "\" data-idle=\"disabled\"></span>"))
+
 ;; --------------------------------------------------------------------- reading
 
 (defn- node-at
@@ -79,6 +139,9 @@
 (defn- read-path [s] (if (str/blank? s) [] (mapv js/Number (str/split s #","))))
 (defn- spec-of [tag] (first (filter #(= (str ":" tag) (get % "tag")) (:vocab @ud))))
 (defn- bare [s] (str/replace (str s) #"^:" ""))
+
+(def ^:private gadget designing/gadget)
+(def ^:private value-gadget designing/value-gadget)
 
 (defn- here?
   "Is the designer still what is shown? (An answer that arrives after it has
@@ -117,57 +180,34 @@
       "0" false
       (>= (.-innerWidth js/window) 1000))))
 
-(defn- draw-outline! []
-  (let [selected (:selected @ud)
-        row (fn row [n]
-              (let [{:strs [path tag props text children]} n
-                    hint (or (get props "title") (get props "source") (get props "slot") (first text) "")]
-                (str "<li><div class=\"ud-row" (when (= selected path) " ud-selected") "\" data-select=\"" (path-key path) "\""
-                     (when (seq path) " draggable=\"true\"") ">"
-                     "<code>" (esc tag) "</code> <span>" (esc (subs (str hint) 0 (min 40 (count (str hint))))) "</span></div>"
-                     (when (seq children) (str "<ul>" (str/join (map row children)) "</ul>"))
-                     "</li>")))]
-    (dom/html! ($ "#ud-outline")
-               (if-let [o (get-in @ud [:draft "outline"])]
-                 (str "<ul class=\"ud-tree\">" (row o) "</ul>")
-                 "<p class=\"g-empty\">no layout</p>"))))
+;; The outline and the palette are followers of the working copy
+;; (co.fwoar.moldable.designing): the designer says the copy's relations as live
+;; sources after each drawing, and each of the two is drawn again from its rows
+;; by its difference from the last drawing — so a kind of component opened in
+;; the palette stays open, and a row keeps its element while it does not change.
 
-(def ^:private kinds-open
-  "The kinds of component the palette shows opened: what a document is mostly made of."
-  #{"container" "view" "text" "control"})
+(live/drawer! "design-outline" (fn [rows _] (designing/outline-html rows)))
+(live/drawer! "design-palette" (fn [rows _] (designing/palette-html rows)))
 
-(defn- draw-palette!
-  "The components there are, by kind, each kind folding. Drawn once: what there is
-  does not change while designing, and a kind opened stays open. A view of a type
-  is not listed: it is what an :object-view shows (its :view)."
+(defn- publish!
+  "Say the working copy as it stands to whatever follows it: its relations, each
+  under its live name (`designing/source`)."
   []
-  (when-let [el ($ "#ud-palette")]
-    (when-not (.-firstElementChild el)
-      (dom/html!
-       el
-       (str/join
-        (for [kind ["container" "view" "text" "control" "island" "behaviour" "composite"]
-              :let [cs (filter #(and (= (str ":" kind) (get % "kind")) (not (get % "presents"))) (:vocab @ud))]
-              :when (seq cs)]
-          (str "<details class=\"ud-kinds\"" (when (kinds-open kind) " open") ">"
-               "<summary class=\"ud-kind mono\">" kind " <span>" (count cs) "</span></summary>"
-               (str/join (for [{:strs [tag doc]} cs]
-                           (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"" (esc (bare tag)) "\" title=\"" (esc (or doc "")) "\">"
-                                (esc (bare tag)) "</button>")))
-               "</details>")))))))
+  (doseq [[relation rows] (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud))]
+    (live/publish! (designing/source relation) rows)))
 
 (declare held-type fits? type-names)
 
 (defn- field
   "One published prop as a form field: a menu of the sources or slots there are,
   a number, text, or EDN for the rest."
-  [{:strs [name type required doc] kind "is"} value sources slots props]
+  [{:strs [name type required doc] kind "is"} value sources slots props editors]
   (let [n     (bare name)
         id    (str "ud-prop-" n)
         label (str "<label for=\"" id "\"><code>" (esc n) "</code>" (when required " *")
                    " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>")
         menu  (fn [xs]
-                (str "<select id=\"" id "\" data-prop=\"" n "\"><option value=\"\">—</option>"
+                (str "<select id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) "><option value=\"\">—</option>"
                      (str/join (for [x xs]
                                  (str "<option value=\"" (esc x) "\"" (when (= (str ":" x) value) " selected") ">"
                                       (esc x) "</option>")))
@@ -175,17 +215,21 @@
     (str label
          (cond
            ;; a property that says what kind of value it holds is edited by the view
-           ;; registered for that kind (a composite that :edits it), where there is one:
-           ;; its place is drawn here and the view put in it (`draw-editors!`)
-           (and kind (some #(= kind (get % "edits")) (:vocab @ud)))
-           (str "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\" data-value=\"" (esc (or value "")) "\">"
-                "<span class=\"ud-doc\">…</span></div>")
+           ;; registered for that kind (a composite that :edits it), where there is one.
+           ;; It is drawn through :edit, by the store with the working copy
+           ;; (the draft's "editors"): the view, under a wrapper that names the value it
+           ;; holds and the command a change of it runs — design-set-prop, which the
+           ;; command loop runs as it runs any :edit's. Nothing here draws the view
+           ;; or reads what it holds.
+           (get editors n)
+           (str "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\">"
+                (get editors n) "</div>")
            ;; a view of an object's type, by its component's name: the views there are
            ;; (those that fit what the node's object is said to be — the type of the
            ;; slot it is read from — where that is said; the one already named stays)
            (= kind "view")
            (let [holds (held-type (get props "object"))]
-             (str "<select id=\"" id "\" data-prop=\"" n "\"><option value=\"\">— the first of its type's —</option>"
+             (str "<select id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) "><option value=\"\">— the first of its type's —</option>"
                   (str/join (for [{:strs [tag presents]} (:vocab @ud) :when presents
                                   :let [x (bare tag)]
                                   :when (or (nil? holds) (= x (bare value)) (fits? (bare presents) holds))]
@@ -198,7 +242,7 @@
            (case type
            ":source" (menu sources)
            ":slot"   (menu slots)
-           (str "<input id=\"" id "\" data-prop=\"" n "\" type=\"" (if (= type ":number") "number" "text") "\""
+           (str "<input id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) " type=\"" (if (= type ":number") "number" "text") "\""
                 " value=\"" (esc (or value "")) "\" placeholder=\"" (if (#{":string" ":number"} type) "" "EDN") "\" />"))))))
 
 (defn- held-type
@@ -207,7 +251,9 @@
   [object]
   (let [v (try (edn/read-string (str object)) (catch :default _ nil))]
     (when (and (vector? v) (= :state (first v)) (keyword? (second v)))
-      (get-in @ud [:draft "slot-types" (name (second v))]))))
+      ;; (a slot that holds a sequence — "[entity]" — holds no one object)
+      (let [t (get-in @ud [:draft "slot-types" (name (second v))])]
+        (when-not (and t (str/starts-with? t "[")) t)))))
 
 (defn- fits?
   "May a view that presents one type show an object of another? Where one is the
@@ -223,20 +269,6 @@
   []
   (let [types (get-in @ud [:draft "table" "types"])]
     (sort (distinct (concat (keys types) (mapcat val types))))))
-
-(defn- draw-editors!
-  "Put, in each place the Component pane left for one, the view that edits that
-  kind of value, drawn by the server with the value as it stands. The value it
-  holds is read from its live source when it changes (`on-change`)."
-  []
-  (doseq [box ($$ js/document "#ud-pane .ud-editor")]
-    (-> (dom/fetch-json (str (dom/api "ui-editor?") (dom/query-string {:kind (dom/data box "kind") :value (dom/data box "value")})))
-        (.then (fn [out]
-                 (when (.-isConnected box)
-                   (.setAttribute box "data-live-value" (get out "value"))
-                   ;; changed where it differs: the field being typed in keeps the focus
-                   (dom/draw! box (get out "html")))))
-        (.catch (fn [e] (dom/html! box (str "<span class=\"g-err mono\">" (esc (.-message e)) "</span>")))))))
 
 (defn- run-source!
   "Run the query in the Sources pane as a table (only one with no inputs: one fed
@@ -294,7 +326,7 @@
         rooted   (first (for [[slot v] (slot-refs) :when (= v root)] slot))
         value    (fn [attr dir v]
                    (if (map? v)
-                     (str "<button class=\"ud-dig-go\" data-dig-go=\"" (esc (get v "ref")) "\" data-dig-attr=\"" (esc attr)
+                     (str "<button class=\"ud-dig-go\" data-dig-go=\"" (esc (get v "ref")) "\"" (gadget ["design-dig-into" (get v "ref")]) " data-dig-attr=\"" (esc attr)
                           "\" data-dig-dir=\"" dir "\" title=\"dig into " (esc (get v "ref")) "\">" (esc (get v "title")) "</button>")
                      (str "<span class=\"ud-dig-value\">" (esc (str v)) "</span>")))
         row      (fn [dir {:strs [attr doc count values]}]
@@ -302,10 +334,12 @@
                         (when (> count (clojure.core/count values)) (str " <span class=\"ud-doc\">" count "</span>"))
                         "</td><td>" (str/join " " (map #(value attr dir %) values)) "</td><td class=\"ud-dig-make\">"
                         (when rooted
-                          (str "<button data-dig-source=\"slot\" data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
+                          (str "<button data-dig-source=\"slot\"" (gadget ["design-dig-source" attr dir "slot"])
+                               " data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
                                "\" title=\"a source for the " (esc rooted) " this UI holds\">＋ this</button>"))
                         (when root-type
-                          (str "<button data-dig-source=\"type\" data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
+                          (str "<button data-dig-source=\"type\"" (gadget ["design-dig-source" attr dir "type"])
+                               " data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
                                "\" title=\"a source over every " (esc root-type) "\">＋ every " (esc root-type) "</button>"))
                         "</td></tr>"))]
     (str "<p class=\"ud-doc\">Dig from an object to what is worth showing: follow a reference to see what it leads to; "
@@ -313,14 +347,14 @@
          "<div class=\"ud-slot\"><input id=\"ud-dig-ref\" list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"the id of an object, as its address has it\" value=\""
          (esc (or root "")) "\" /><datalist id=\"ud-dig-refs\">"
          (str/join (for [[slot v] (slot-refs)] (str "<option value=\"" (esc v) "\">" (esc slot) "</option>")))
-         "</datalist><button data-dig-root>look</button></div>"
+         "</datalist><button data-dig-root" (gadget ["design-dig"]) ">look</button></div>"
          (when error (str "<p class=\"g-err mono\">" (esc error) "</p>"))
          (when data
            (str "<div class=\"ud-dig-path mono\">"
-                "<button data-dig-back=\"0\">" (esc (or root-title root)) "</button>"
+                "<button data-dig-back=\"0\"" (gadget ["design-dig-back" 0]) ">" (esc (or root-title root)) "</button>"
                 (str/join (map-indexed (fn [i {:strs [attr dir title]}]
                                          (str " " (if (= dir "in") "←" "→") " <code>" (esc attr) "</code> "
-                                              "<button data-dig-back=\"" (inc i) "\">" (esc title) "</button>"))
+                                              "<button data-dig-back=\"" (inc i) "\"" (gadget ["design-dig-back" (inc i)]) ">" (esc title) "</button>"))
                                        steps))
                 "</div>"
                 "<p class=\"ud-doc\">" (esc (str/join " · " (get data "types")))
@@ -350,9 +384,9 @@
 
 (defn- pane!
   "Draw the pane: changed where it differs from what it showed, so a field being
-  typed in keeps the focus; the place of a property's editor is that editor's."
+  typed in keeps the focus."
   [el html]
-  (dom/draw! el html {:keep ".ud-editor"}))
+  (dom/draw! el html))
 
 (defn- draw-pane! []
   (let [{:keys [pane draft selected source-name source]} @ud
@@ -367,6 +401,8 @@
       (if-let [n (and selected (node-at selected))]
         (let [{:strs [tag kind path props text]} n
               spec  (spec-of tag)
+              ;; its properties that a view edits, each drawn through :edit
+              editors (get-in draft ["editors" (path-key path)])
               root? (empty? path)]
           (pane!
            el
@@ -374,25 +410,25 @@
                 "<p class=\"ud-doc\">" (esc (or (get spec "doc") "")) "</p>"
                 (when (= kind "text")
                   (str "<label for=\"ud-text\">text <span class=\"ud-doc\">one string per line</span></label>"
-                       "<textarea id=\"ud-text\" rows=\"4\">" (esc (str/join "\n" text)) "</textarea>"))
+                       "<textarea id=\"ud-text\"" (value-gadget ["design-set-text"]) " rows=\"4\">" (esc (str/join "\n" text)) "</textarea>"))
                 (str/join (for [p (remove #(get % "common") (get spec "props"))]
-                            (field p (get props (bare (get p "name"))) source-names slot-names props)))
+                            (field p (get props (bare (get p "name"))) source-names slot-names props editors)))
                 ;; what every component takes: out of the way until wanted, open where set
                 (let [common (filter #(get % "common") (get spec "props"))]
                   (when (seq common)
                     (str "<details class=\"ud-common\"" (when (some #(get props (bare (get % "name"))) common) " open") ">"
                          "<summary>id and class</summary>"
                          (str/join (for [p common]
-                                     (field p (get props (bare (get p "name"))) source-names slot-names props)))
+                                     (field p (get props (bare (get p "name"))) source-names slot-names props editors)))
                          "</details>")))
                 "<div class=\"ud-actions\">"
-                "<button data-move=\"-1\"" (when root? " disabled") " title=\"Move earlier\">↑</button>"
-                "<button data-move=\"1\"" (when root? " disabled") " title=\"Move later\">↓</button>"
-                "<button data-out" (when (< (count path) 2) " disabled") " title=\"Move out of its container\">⇤</button>"
-                "<button data-wrap=\"row\" title=\"Put it in a row\">in row</button>"
-                "<button data-wrap=\"stack\" title=\"Put it in a stack\">in stack</button>"
-                "<button data-wrap=\"section\" title=\"Put it in a section\">in section</button>"
-                "<button data-remove" (when root? " disabled") " class=\"ud-danger\">remove</button>"
+                "<button data-move=\"-1\"" (gadget ["design-move" -1]) (when root? " disabled") " title=\"Move earlier\">↑</button>"
+                "<button data-move=\"1\"" (gadget ["design-move" 1]) (when root? " disabled") " title=\"Move later\">↓</button>"
+                "<button data-out" (gadget ["design-move-out"]) (when (< (count path) 2) " disabled") " title=\"Move out of its container\">⇤</button>"
+                "<button data-wrap=\"row\"" (gadget ["design-wrap" "row"]) " title=\"Put it in a row\">in row</button>"
+                "<button data-wrap=\"stack\"" (gadget ["design-wrap" "stack"]) " title=\"Put it in a stack\">in stack</button>"
+                "<button data-wrap=\"section\"" (gadget ["design-wrap" "section"]) " title=\"Put it in a section\">in section</button>"
+                "<button data-remove" (gadget ["design-remove"]) (when root? " disabled") " class=\"ud-danger\">remove</button>"
                 "</div>")))
         (pane!
          el
@@ -409,9 +445,9 @@
          el
          (str "<div class=\"ud-list\">"
               (str/join (for [{:strs [name]} sources]
-                          (str "<button data-source=\"" (esc name) "\"" (when (= name source-name) " class=\"active\"") ">"
+                          (str "<button data-source=\"" (esc name) "\"" (gadget ["design-source" name]) (when (= name source-name) " class=\"active\"") ">"
                                (esc name) "</button>")))
-              "<button data-source=\"\">＋ new</button></div>"
+              "<button data-source=\"\"" (gadget ["design-source" ""]) ">＋ new</button></div>"
               "<label for=\"ud-src-name\">name</label>"
               "<input id=\"ud-src-name\" value=\"" (esc (or (get cur "name") "")) "\"" (when cur " readonly") " placeholder=\"works\" />"
               "<label for=\"ud-src-query\">query <span class=\"ud-doc\">Datalog</span></label>"
@@ -420,9 +456,9 @@
               "<label for=\"ud-src-inputs\">inputs <span class=\"ud-doc\">for its :in — e.g. [[:state :author]]; the source waits until each slot holds something, unless the input is [:optional [:state :venue]], which gives the query nil while the slot is empty</span></label>"
               "<input id=\"ud-src-inputs\" value=\"" (esc (or (get cur "inputs") "")) "\" spellcheck=\"false\" />"
               "<div class=\"ud-actions\">"
-              "<button data-src-apply class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"
-              "<button data-src-run>Run</button>"
-              (when cur "<button data-src-remove class=\"ud-danger\">remove</button>")
+              "<button data-src-apply" (gadget ["design-source-apply"]) " class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"
+              "<button data-src-run" (gadget ["design-source-run"]) ">Run</button>"
+              (when cur (str "<button data-src-remove" (gadget ["design-source-remove"]) " class=\"ud-danger\">remove</button>"))
               "</div><div id=\"ud-src-out\" class=\"ud-out\"></div>"))
         (when (and cur (str/blank? (get cur "inputs")))
           (run-source!)))
@@ -442,27 +478,31 @@
             "(as its address has it) to start with that one chosen.</p>"
             (str/join (for [s slot-names]
                         (str "<div class=\"ud-slot\"><code>" (esc s) "</code>"
-                             "<input data-slot-value=\"" (esc s) "\" value=\"" (esc (get slots s)) "\" placeholder=\"starts empty — or an object's id, or a value\" />"
+                             "<input data-slot-value=\"" (esc s) "\"" (value-gadget ["design-slot-value" s]) " value=\"" (esc (get slots s)) "\" placeholder=\"starts empty — or an object's id, or a value\" />"
                              ;; what it holds: its type (a view's object is what the view presents)
                              (let [held (get (get draft "slot-types") s)]
                                (if (and (= s "object") (get draft "presents"))
                                  (str "<span class=\"ud-doc\">" (esc (or held "")) "</span>")
-                                 (str "<select data-slot-type=\"" (esc s) "\" title=\"what the slot holds\">"
+                                 (str "<select data-slot-type=\"" (esc s) "\"" (value-gadget ["design-slot-type" s]) " title=\"what the slot holds\">"
                                       "<option value=\"\">holds anything</option>"
                                       (str/join (for [t (type-names)]
                                                   (str "<option value=\"" (esc t) "\"" (when (= t held) " selected") ">"
                                                        (esc t) "</option>")))
+                                      ;; a slot that holds a sequence (a path), as the document says it
+                                      (when (and held (str/starts-with? held "["))
+                                        (str "<option value=\"" (esc held) "\" selected>a path of "
+                                             (esc (subs held 1 (dec (count held)))) "</option>"))
                                       "</select>")))
-                             "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>"
+                             "<button data-slot-remove=\"" (esc s) "\"" (gadget ["design-slot-remove" s]) " class=\"ud-danger\">✕</button></div>"
                              ;; drawn on another object than the one it keeps (the one the
                              ;; designer was opened on): said, and kept only when asked
                              (let [on (get-in @ud [:given s])]
                                (when (and on (not= (pr-str on) (get slots s)))
                                  (str "<div class=\"ud-slot ud-given\"><span class=\"ud-doc\">drawn here on <code>" (esc on)
                                       "</code>, the object it was opened on</span>"
-                                      "<button data-slot-example=\"" (esc s) "\" title=\"Keep this object as what the slot starts with: a view's example\">"
+                                      "<button data-slot-example=\"" (esc s) "\"" (gadget ["design-slot-example" s]) " title=\"Keep this object as what the slot starts with: a view's example\">"
                                       "keep it</button></div>"))))))
-            "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add>add</button></div>"
+            "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add" (gadget ["design-slot-add"]) ">add</button></div>"
             "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
             "until the slot holds something); a command sets one with <code>[:set :slot :arg]</code>.</p>"
             (str/join
@@ -473,15 +513,13 @@
                                   ["types" "Rarely needed: the types of plain values (a year, a word) this screen makes clickable. Objects have their types already."
                                    "{type {:isa supertype}}"]]]
                (str "<h4>" k "</h4><p class=\"ud-doc\">" (esc what) "</p><p class=\"ud-doc\"><code>" (esc hint) "</code></p>"
-                    "<textarea data-key=\"" k "\" rows=\"" (if (= k "types") 2 6) "\" spellcheck=\"false\">"
+                    "<textarea data-key=\"" k "\"" (value-gadget ["design-key" k]) " rows=\"" (if (= k "types") 2 6) "\" spellcheck=\"false\">"
                     (esc (or (get keys k) "")) "</textarea>")))))
 
       (pane!
        el
        (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">" (esc source) "</textarea>"
-            "<div class=\"ud-actions\"><button data-edn-apply class=\"ud-primary\">Apply</button></div>"))))
-  ;; the views that edit a property are put in their places
-  (draw-editors!))
+            "<div class=\"ud-actions\"><button data-edn-apply" (gadget ["design-edn-apply"]) " class=\"ud-primary\">Apply</button></div>")))))
 
 (defn- draw-proposal!
   "The model's proposal, above the canvas that shows it: what it would do, as
@@ -499,7 +537,8 @@
               (when (seq problems) (str ", leaving " (count problems) " problem" (when (> (count problems) 1) "s")))
               ". The canvas shows the result."
               "<span class=\"ud-spacer\"></span>"
-              "<button data-accept class=\"ud-primary\">Accept</button><button data-discard>Discard</button></div>"
+              "<button data-accept" (gadget ["design-accept"]) " class=\"ud-primary\">Accept</button>"
+              "<button data-discard" (gadget ["design-discard"]) ">Discard</button></div>"
               "<ol class=\"ud-commands mono\">"
               (str/join (for [c commands] (str "<li>" (esc (js/JSON.stringify (clj->js c))) "</li>")))
               "</ol>"))))))
@@ -550,7 +589,7 @@
     (swap! ud assoc :canvas mode)))
 
 (defn- draw! []
-  (let [{:keys [source saved undo redo can-save? trying? proposal]} @ud
+  (let [{:keys [source saved trying? proposal]} @ud
         draft    (:draft @ud)
         problems (get draft "problems")
         dirty?   (not= source saved)
@@ -559,16 +598,14 @@
                    dirty?         "unsaved changes"
                    :else          "saved")
              (seq problems))
-    (set! (.-disabled ($ "#ud-undo")) (empty? undo))
-    (set! (.-disabled ($ "#ud-redo")) (empty? redo))
-    (set! (.-disabled ($ "#ud-save")) (or (not dirty?) (not can-save?)))
-    (set! (.-title ($ "#ud-save")) (if can-save? "" "this session may not design (the 'design' operation)"))
+    ;; what the bar's commands can do now, and that the copy is being tried
+    (client/mode-holds! (holds))
+    (some-> ($ ".ud-bar [data-key=\"designer-try\"]") (.setAttribute "aria-pressed" (str (boolean trying?))))
     (dom/class! canvas "ud-designing" (not trying?))
     (dom/class! canvas "ud-proposed" (some? proposal))
     (draw-proposal!)
     (draw-canvas! canvas)
-    (draw-outline!)
-    (draw-palette!)
+    (publish!)
     (draw-pane!)))
 
 ;; -------------------------------------------------------------------- history
@@ -638,180 +675,261 @@
       (= "container" (get n "kind")) [path nil]
       :else                          [(vec (butlast path)) (inc (peek path))])))
 
-(defn- on-click [ev]
-  (let [t  (.-target ev)
-        on #(dom/closest t %)
-        n  (some-> (:selected @ud) node-at)
-        path   (get n "path")
-        parent (vec (butlast path))
-        i      (when (seq path) (peek path))
-        then-select (fn [promise p] (.then promise (fn [ok?] (when ok? (select! p)))))]
-    (cond
-      (and (on "#ud-undo") (seq (:undo @ud)))
-      (do (swap! ud (fn [m] (-> m (update :redo conj (:source m)) (assoc :source (peek (:undo m))) (update :undo pop))))
-          (apply! [] false))
+(defn- saved-message
+  "What the status line says of a save: the problems and the warnings counted
+  apart, as `ui --check` counts them (a warning stops nothing, and is not shown
+  as an error)."
+  [problems warnings]
+  (let [said (cond-> []
+               (pos? problems) (conj (str problems " problem(s)"))
+               (pos? warnings) (conj (str warnings " warning(s)")))]
+    (if (seq said) (str "saved, with " (str/join ", " said)) "saved")))
 
-      (and (on "#ud-redo") (seq (:redo @ud)))
-      (do (swap! ud (fn [m] (-> m (update :undo conj (:source m)) (assoc :source (peek (:redo m))) (update :redo pop))))
-          (apply! [] false))
+;; what the bar's commands do (the effects of `commands`)
 
-      ;; a proposal accepted is one undoable change, like any other
-      (and (on "[data-accept]") (:proposal @ud))
-      (do (settle! "accepted")
-          (swap! ud (fn [{:keys [proposal source] :as m}]
-                      (-> m
-                          (update :undo conj source)
-                          (assoc :redo [] :source (get proposal "source") :draft proposal :selected nil)
-                          (dissoc :proposal))))
-          (draw!))
+(defn- undo! []
+  (when (seq (:undo @ud))
+    (swap! ud (fn [m] (-> m (update :redo conj (:source m)) (assoc :source (peek (:undo m))) (update :undo pop))))
+    (apply! [] false)))
 
-      (on "[data-discard]")
-      (do (when (:proposal @ud) (settle! "discarded"))
-          (swap! ud dissoc :proposal) (draw!))
+(defn- redo! []
+  (when (seq (:redo @ud))
+    (swap! ud (fn [m] (-> m (update :undo conj (:source m)) (assoc :source (peek (:redo m))) (update :redo pop))))
+    (apply! [] false)))
 
-      (on "#ud-save")
-      (-> (dom/post-json (dom/api "ui-save") {:name (:name @ud) :source (:source @ud)})
-          (.then (fn [out]
+(defn- try!
+  "Hand the canvas to the ordinary interaction, on the working copy — or, tried,
+  take it back to design."
+  []
+  (swap! ud update :trying? not)
+  (draw!))
+
+(defn- save! []
+  (-> (dom/post-json (dom/api "ui-save") {:name (:name @ud) :source (:source @ud)})
+      (.then (fn [out]
+               (swap! ud assoc :saved (:source @ud))
+               (draw!)
+               (let [n (or (get out "problems") 0)]
+                 (status! (saved-message n (or (get out "warnings") 0)) (pos? n)))))
+      (.catch (fn [e] (status! (.-message e) true)))))
+
+(defn- close!
+  "Leave the designer for the address it closes onto. With changes unsaved it
+  is asked about first, in a sheet like any other question (never the browser's
+  own confirm())."
+  [at]
+  (let [href (:close @ud)]
+    (if (= (:source @ud) (:saved @ud))
+      (dom/navigate! href)
+      (-> (client/ask! {:title "Close the designer"
+                        :html  "<p>The working copy has changes that are not saved. Leave without saving them?</p>"
+                        :ok    "Leave without saving"}
+                       at)
+          (.then (fn [_]
+                   ;; left on purpose: nothing more to warn about
                    (swap! ud assoc :saved (:source @ud))
-                   (draw!)
-                   (let [n (get out "problems")]
-                     (status! (if (pos? n) (str "saved, with " n " problem(s)") "saved") (pos? n)))))
-          (.catch (fn [e] (status! (.-message e) true))))
+                   (dom/navigate! href)))
+          (.catch (fn [_] nil))))))
 
-      ;; closing with changes unsaved is asked about first, in a sheet like any
-      ;; other question (never the browser's own confirm()); accepted, the link
-      ;; is followed
-      (on "#ud-close")
-      (when (not= (:source @ud) (:saved @ud))
-        (let [href (.getAttribute (on "#ud-close") "href")]
-          (.preventDefault ev)
-          (.stopPropagation ev)
-          (-> (client/ask! {:title "Close the designer"
-                            :html  "<p>The working copy has changes that are not saved. Leave without saving them?</p>"
-                            :ok    "Leave without saving"}
-                           (on "#ud-close"))
-              (.then (fn [_]
-                       ;; left on purpose: nothing more to warn about
-                       (swap! ud assoc :saved (:source @ud))
-                       (dom/navigate! href)))
-              (.catch (fn [_] nil)))))
+(client/effect! "designer-undo"  (fn [_ _] (undo!) false))
+(client/effect! "designer-redo"  (fn [_ _] (redo!) false))
+(client/effect! "designer-try"   (fn [_ _] (try!) false))
+(client/effect! "designer-save"  (fn [_ _] (save!) false))
+(client/effect! "designer-close" (fn [_ at] (close! at) false))
 
-      (on ".ud-tabs [data-pane]")
-      (do (swap! ud assoc :pane (dom/data (on ".ud-tabs [data-pane]") "pane")) (draw-pane!))
+;; ------------------------------------------------------------- the edits
+;;
+;; Everything else the designer does is a command too, run by the one command
+;; loop as any gadget's is (`edit-commands`, in the designer's mode with the
+;; bar's): an outline row, a palette chip, a tab, a field of the pane names its
+;; command (data-command; data-value-command where it is a value that changes)
+;; and the loop runs it — the designer has no listener that decides what a click
+;; or a change means. What a command does to the document is, as ever, an edit
+;; command posted with the working text (`apply!`); the rest only changes what
+;; the designer shows (a selection, a pane, a side).
 
-      (on "[data-select]")
-      (select! (read-path (dom/data (on "[data-select]") "select")))
+(declare ask!)
 
-      (on "[data-add]")
-      (let [[parent index] (target)
-            before (count (get (node-at parent) "children"))]
-        (then-select (apply! [["add-node" parent index (dom/data (on "[data-add]") "add")]])
-                     (conj parent (or index before)))) ; what was added
+(defn- selected-node [] (some-> (:selected @ud) node-at))
 
-      (and n (on "[data-move]"))
-      (let [to (+ i (js/Number (dom/data (on "[data-move]") "move")))]
-        (when (< -1 to (count (get (node-at parent) "children")))
-          ;; move-node takes the index among the siblings as they stand
-          (then-select (apply! [["move-node" path parent (if (> to i) (inc to) to)]]) (conj parent to))))
+(defn- then-select [promise p]
+  (.then promise (fn [ok?] (when ok? (select! p)))))
 
-      (and n (on "[data-out]"))
-      (let [grand (vec (butlast parent))
-            at    (inc (peek parent))]
-        (then-select (apply! [["move-node" path grand at]]) (conj grand at)))
+(defn- add!
+  "Place a component: into the selected container, else after the selected
+  node, else at the end (`target`); what was added is selected."
+  [tag]
+  (let [[parent index] (target)
+        before (count (get (node-at parent) "children"))]
+    (then-select (apply! [["add-node" parent index tag]]) (conj parent (or index before)))))
 
-      (and n (on "[data-wrap]"))
-      (then-select (apply! [["wrap-node" path (dom/data (on "[data-wrap]") "wrap")]]) (conj path 0))
+(defn- move!
+  "Move the selected node `by` places among its siblings."
+  [by]
+  (when-let [path (not-empty (get (selected-node) "path"))]
+    (let [parent (vec (butlast path))
+          i      (peek path)
+          to     (+ i by)]
+      (when (< -1 to (count (get (node-at parent) "children")))
+        ;; move-node takes the index among the siblings as they stand
+        (then-select (apply! [["move-node" path parent (if (> to i) (inc to) to)]]) (conj parent to))))))
 
-      (and n (on "[data-remove]"))
-      (do (swap! ud assoc :selected nil) (apply! [["remove-node" path]]))
+(defn- move-out!
+  "Move the selected node out of its container, to after it."
+  []
+  (let [path (get (selected-node) "path")]
+    (when (>= (count path) 2)
+      (let [parent (vec (butlast path))
+            grand  (vec (butlast parent))
+            at     (inc (peek parent))]
+        (then-select (apply! [["move-node" path grand at]]) (conj grand at))))))
 
-      (on "[data-source]")
-      (do (swap! ud assoc :source-name (not-empty (dom/data (on "[data-source]") "source"))) (draw-pane!))
+(defn- set-prop!
+  "Give a property of the selected node the value a control holds (`at`: a
+  number where the control is one's; nothing clears it)."
+  [prop v at]
+  (when-let [n (selected-node)]
+    (apply! [["set-prop" (get n "path") prop
+              (cond (= "" v) nil
+                    (and at (= "number" (.-type at))) (js/Number v)
+                    :else v)]])))
 
-      (on "[data-src-apply]")
-      (let [name (str/trim (.-value ($ "#ud-src-name")))]
-        (.then (apply! [["set-source" name (.-value ($ "#ud-src-query")) (.-value ($ "#ud-src-inputs"))]])
-               (fn [ok?] (when ok? (swap! ud assoc :source-name name) (draw-pane!)))))
+(def ^:private edits
+  "The designer's edits: name -> [what it does, its arguments, (fn [args at])].
+  An argument arrives as the command loop binds it; `plain` and `text` read it."
+  (let [plain client/plain
+        text  client/value-text]
+    {"design-select"        ["Select a component of the layout" ["path"]
+                             (fn [[path] _] (select! (read-path (str (plain path)))))]
+     "design-add"           ["Place a component" ["component"]
+                             (fn [[tag] _] (add! (str (plain tag))))]
+     "design-move"          ["Move the selected component among its siblings" ["by"]
+                             (fn [[by] _] (move! (js/Number (plain by))))]
+     "design-move-out"      ["Move the selected component out of its container" []
+                             (fn [_ _] (move-out!))]
+     "design-wrap"          ["Put the selected component in a container" ["container"]
+                             (fn [[in] _]
+                               (when-let [path (get (selected-node) "path")]
+                                 (then-select (apply! [["wrap-node" path (str (plain in))]]) (conj path 0))))]
+     "design-remove"        ["Remove the selected component" []
+                             (fn [_ _]
+                               (when-let [path (get (selected-node) "path")]
+                                 (swap! ud assoc :selected nil)
+                                 (apply! [["remove-node" path]])))]
+     "design-set-prop"      ["Set a property of the selected component" ["property" "value"]
+                             (fn [[prop value] at] (set-prop! (str (plain prop)) (text value) at))]
+     "design-set-text"      ["Set the selected component's text" ["value"]
+                             (fn [[value] _]
+                               (when-let [n (selected-node)]
+                                 (apply! [["set-text" (get n "path")
+                                           (vec (remove str/blank? (str/split-lines (text value))))]])))]
+     ;; a change to the document as an edit command itself (what a drop makes)
+     "design-edit"          ["Change the document by an edit command" ["command"]
+                             (fn [[command] _]
+                               (swap! ud assoc :selected nil)
+                               (apply! [(vec (plain command))]))]
+     "design-pane"          ["Show a pane of the properties" ["pane"]
+                             (fn [[pane] _] (swap! ud assoc :pane (str (plain pane))) (draw-pane!))]
+     "design-source"        ["Show a source in the Sources pane" ["source"]
+                             (fn [[source] _] (swap! ud assoc :source-name (not-empty (str (plain source)))) (draw-pane!))]
+     "design-source-apply"  ["Add the source the Sources pane holds, or change it" []
+                             (fn [_ _]
+                               (let [name (str/trim (.-value ($ "#ud-src-name")))]
+                                 (.then (apply! [["set-source" name (.-value ($ "#ud-src-query")) (.-value ($ "#ud-src-inputs"))]])
+                                        (fn [ok?] (when ok? (swap! ud assoc :source-name name) (draw-pane!))))))]
+     "design-source-run"    ["Run the query the Sources pane holds" [] (fn [_ _] (run-source!))]
+     "design-source-remove" ["Remove the source shown" []
+                             (fn [_ _]
+                               (let [name (:source-name @ud)]
+                                 (swap! ud assoc :source-name nil)
+                                 (apply! [["remove-source" name]])))]
+     "design-dig"           ["Dig from the object named" []
+                             (fn [_ _]
+                               (let [ref (str/trim (.-value ($ "#ud-dig-ref")))]
+                                 (when (seq ref) (dig! ref []))))]
+     ;; (the reference followed is what the gadget shows: its attribute, its direction)
+     "design-dig-into"      ["Dig into what a reference leads to" ["object"]
+                             (fn [[ref] at]
+                               (dig! (str (plain ref))
+                                     (conj (vec (get-in @ud [:dig :steps]))
+                                           {"attr" (dom/data at "dig-attr") "dir" (dom/data at "dig-dir")
+                                            "title" (.-textContent at) "ref" (str (plain ref))})))]
+     "design-dig-back"      ["Go back along the path dug" ["steps"]
+                             (fn [[n] _]
+                               (let [n     (js/Number (plain n))
+                                     steps (vec (take n (get-in @ud [:dig :steps])))]
+                                 (dig! (if (zero? n) (get-in @ud [:dig :root]) (get (peek steps) "ref")) steps)))]
+     "design-dig-source"    ["Make the path to an attribute a source" ["attribute" "direction" "from"]
+                             (fn [[attr dir from] _] (dig-source! (str (plain attr)) (str (plain dir)) (str (plain from))))]
+     "design-full"          ["Show the whole designer" []
+                             (fn [_ _]
+                               (swap! ud assoc :prompt-first? false)
+                               (dom/class! (dom/mount ".ud") "ud-prompt-first" false))]
+     ;; a side of the designer folded away, or brought back: the canvas has the room
+     "design-side"          ["Show or fold away a side of the designer" ["side"]
+                             (fn [[side] _] (side! (str (plain side)) nil))]
+     "design-slot-add"      ["Add the slot named in the State pane" []
+                             (fn [_ _] (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]]))]
+     "design-slot-remove"   ["Remove a slot" ["slot"]
+                             (fn [[slot] _] (apply! [["remove-slot" (str (plain slot))]]))]
+     ;; the object in hand kept as what the slot starts with (a view's example)
+     "design-slot-example"  ["Keep the object in hand as what a slot starts with" ["slot"]
+                             (fn [[slot] _]
+                               (let [slot (str (plain slot))]
+                                 (when-let [v (get-in @ud [:given slot])]
+                                   (apply! [["set-slot" slot (pr-str v)]]))))]
+     "design-slot-value"    ["Set what a slot starts with" ["slot" "value"]
+                             (fn [[slot value] _] (apply! [["set-slot" (str (plain slot)) (text value)]]))]
+     "design-slot-type"     ["Say what a slot holds" ["slot" "type"]
+                             (fn [[slot type] _] (apply! [["set-slot-type" (str (plain slot)) (text type)]]))]
+     "design-key"           ["Set the document's commands, translators or types" ["key" "value"]
+                             (fn [[k value] _] (apply! [["set-key" (str (plain k)) (text value)]]))]
+     "design-edn-apply"     ["Take the EDN pane's text as the document" []
+                             (fn [_ _] (apply! [["replace" (.-value ($ "#ud-edn"))]]))]
+     ;; a proposal accepted is one undoable change, like any other
+     "design-accept"        ["Accept the model's proposal" []
+                             (fn [_ _]
+                               (when (:proposal @ud)
+                                 (settle! "accepted")
+                                 (swap! ud (fn [{:keys [proposal source] :as m}]
+                                             (-> m
+                                                 (update :undo conj source)
+                                                 (assoc :redo [] :source (get proposal "source") :draft proposal :selected nil)
+                                                 (dissoc :proposal))))
+                                 (draw!)))]
+     "design-discard"       ["Discard the model's proposal" []
+                             (fn [_ _]
+                               (when (:proposal @ud) (settle! "discarded"))
+                               (swap! ud dissoc :proposal)
+                               (draw!))]
+     "design-ask"           ["Ask the model chosen for the change the prompt holds" []
+                             (fn [_ _] (ask! (str/trim (.-value ($ "#ud-prompt")))))]}))
 
-      (on "[data-src-run]") (run-source!)
+(def ^:private edit-commands
+  "The designer's edits as commands of its table: each a gadget's own
+  (unlisted: it acts on what the designer shows, and is not run by name)."
+  (into {} (for [[name [doc args _]] edits]
+             [name {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
+                    "do" [(into [name] args)]}])))
 
-      (on "[data-src-remove]")
-      (let [name (:source-name @ud)]
-        (swap! ud assoc :source-name nil)
-        (apply! [["remove-source" name]]))
+(doseq [[name [_ _ f]] edits]
+  (client/effect! name (fn [args at] (f args at) false)))
 
-      (on "[data-dig-root]")
-      (let [ref (str/trim (.-value ($ "#ud-dig-ref")))]
-        (when (seq ref) (dig! ref [])))
+(defn- on-canvas-click
+  "The canvas, in design mode, is a picture: nothing on it acts, and it is no
+  part of what the command loop hears. A click there selects the node it is in
+  — the command, issued here — and nothing on it navigates."
+  [ev]
+  (when-not (:trying? @ud)
+    (let [t (.-target ev)]
+      (cond
+        (dom/closest t "#ud-canvas .ui-node")
+        (do (.preventDefault ev)
+            (.stopPropagation ev)
+            (client/run-command! ["design-select" (dom/data (dom/closest t "#ud-canvas .ui-node") "path")]))
 
-      (on "[data-dig-go]")
-      (let [b (on "[data-dig-go]")]
-        (dig! (dom/data b "dig-go")
-              (conj (vec (get-in @ud [:dig :steps]))
-                    {"attr" (dom/data b "dig-attr") "dir" (dom/data b "dig-dir") "title" (.-textContent b)
-                     "ref" (dom/data b "dig-go")})))
-
-      (on "[data-dig-back]")
-      (let [n     (js/Number (dom/data (on "[data-dig-back]") "dig-back"))
-            steps (vec (take n (get-in @ud [:dig :steps])))]
-        (dig! (if (zero? n) (get-in @ud [:dig :root]) (get (peek steps) "ref")) steps))
-
-      (on "[data-dig-source]")
-      (let [b (on "[data-dig-source]")]
-        (dig-source! (dom/data b "dig-attr") (dom/data b "dig-dir") (dom/data b "dig-source")))
-
-      (on "#ud-full")
-      (do (swap! ud assoc :prompt-first? false)
-          (dom/class! (dom/mount ".ud") "ud-prompt-first" false))
-
-      ;; a side of the designer folded away, or brought back: the canvas has the room
-      (on "[data-side]")
-      (side! (dom/data (on "[data-side]") "side") nil)
-
-      (on "[data-slot-add]") (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]])
-      (on "[data-slot-remove]") (apply! [["remove-slot" (dom/data (on "[data-slot-remove]") "slot-remove")]])
-      ;; the object in hand kept as what the slot starts with (a view's example)
-      (on "[data-slot-example]")
-      (let [slot (dom/data (on "[data-slot-example]") "slot-example")]
-        (when-let [v (get-in @ud [:given slot])]
-          (apply! [["set-slot" slot (pr-str v)]])))
-      (on "[data-edn-apply]") (apply! [["replace" (.-value ($ "#ud-edn"))]])
-
-      ;; the canvas, in design mode: a click selects the node it is in
-      (and (not (:trying? @ud)) (on "#ud-canvas .ui-node"))
-      (do (.preventDefault ev)
-          (.stopPropagation ev)
-          (select! (read-path (dom/data (on "#ud-canvas .ui-node") "path"))))
-
-      ;; …and nothing on it navigates
-      (and (not (:trying? @ud)) (on "#ud-canvas a"))
-      (do (.preventDefault ev) (.stopPropagation ev)))))
-
-(defn- on-change [ev]
-  (let [t (.-target ev)
-        n (some-> (:selected @ud) node-at)
-        path (get n "path")]
-    (cond
-      ;; a property edited by a view: the value is the view's own data, as written
-      (and n (dom/closest t ".ud-editor"))
-      (let [box (dom/closest t ".ud-editor")
-            v   (some-> ($ box (str "[data-live=\"" (dom/data box "live-value") "\"]")) .-value)]
-        (when (some? v)
-          (apply! [["set-prop" path (dom/data box "editor-prop") (when (seq v) v)]])))
-
-      (and n (dom/data t "prop"))
-      (let [v (.-value t)]
-        (apply! [["set-prop" path (dom/data t "prop")
-                  (cond (= "" v) nil
-                        (= "number" (.-type t)) (js/Number v)
-                        :else v)]]))
-
-      (and n (= "ud-text" (.-id t)))
-      (apply! [["set-text" path (vec (remove str/blank? (str/split-lines (.-value t))))]])
-
-      (dom/data t "slot-value") (apply! [["set-slot" (dom/data t "slot-value") (.-value t)]])
-      (dom/data t "slot-type")  (apply! [["set-slot-type" (dom/data t "slot-type") (.-value t)]])
-      (dom/data t "key")        (apply! [["set-key" (dom/data t "key") (.-value t)]]))))
+        (dom/closest t "#ud-canvas a")
+        (do (.preventDefault ev) (.stopPropagation ev))))))
 
 ;; ------------------------------------------------------------------- prompting
 
@@ -923,8 +1041,7 @@
       (swap! ud dissoc :drag)
       (when command
         (.preventDefault ev)
-        (swap! ud assoc :selected nil)
-        (apply! [command])))))
+        (client/run-command! ["design-edit" command])))))
 
 (defn- on-dragend [_]
   (clear-drop-marks!)
@@ -958,6 +1075,11 @@
                place!   (fn [html] (if box (dom/put! box html) (dom/set-content! html)))]
            (reset! ud {:name name
                        :box box :back back
+                       ;; where closing goes: the UI it was opened over, as it was left;
+                       ;; else the UI designed (a view: on the object it was designed on)
+                       :close (or back
+                                  (str (dom/ui-href name)
+                                       (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object)))))
                        ;; an existing view opened from an object is drawn on that
                        ;; object, and keeps the example it was saved with: the object
                        ;; in hand is what it is drawn in, not a change to the document
@@ -982,11 +1104,8 @@
                  ;; one bar: what is designed, the working copy, a request to a model, the sides, saving
                  "<div class=\"ud-bar\">"
                  "<strong class=\"ud-name\">" (esc (if-let [tag (view-tag name)] (str "view · " tag) name)) "</strong>"
-                 "<span class=\"ud-group\">"
-                 "<button id=\"ud-undo\" title=\"Undo\" aria-label=\"Undo\">↶</button>"
-                 "<button id=\"ud-redo\" title=\"Redo\" aria-label=\"Redo\">↷</button></span>"
-                 "<label class=\"ud-try\" title=\"Use the UI as a reader would, on the working copy\">"
-                 "<input type=\"checkbox\" id=\"ud-trying\" /> try it</label>"
+                 (bar-part "ud-group" "Undo and redo" ["design-history"])
+                 (bar-part "ud-try" "Try it" ["design-try"])
                  "<span id=\"ud-status\" class=\"mono\"></span>"
                  "<form id=\"ud-ask\" class=\"ud-ask\">"
                  "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
@@ -997,34 +1116,26 @@
                              (str "<option value=\"" (esc id) "\"" (when (= id (get models "default")) " selected") ">"
                                   (esc (or label id)) "</option>")))
                  "</select><button class=\"ud-primary\"" (when-not can-ask? " disabled title=\"this session may not ask a model (the 'ask' operation)\"") ">Ask</button></form>"
-                 "<button id=\"ud-full\" title=\"Outline, palette, sources, state\">show the designer</button>"
+                 "<button id=\"ud-full\"" (gadget ["design-full"]) " title=\"Outline, palette, sources, state\">show the designer</button>"
                  "<span class=\"ud-group ud-sides\">"
-                 "<button data-side=\"left\" aria-pressed=\"" (side-shown? "left") "\" title=\"The outline and the components\">outline</button>"
-                 "<button data-side=\"right\" aria-pressed=\"" (side-shown? "right") "\" title=\"The selected component, the sources, the state\">properties</button></span>"
-                 "<button id=\"ud-save\" class=\"ud-primary\">Save</button>"
-                 "<a class=\"wl\" id=\"ud-close\" href=\""
-                 (esc (or back ; opened over a UI: closed onto it, as it was left
-                          (str (dom/ui-href name)
-                               ;; a view is closed onto the object it was being designed on
-                               (when (and (view-tag name) (not (str/blank? object))) (str "?object=" (enc object))))))
-                 "\">close</a>"
-                 ;; every command by name, last in the bar: a gadget (the one listener
-                 ;; runs it), so the designer has the visible way to the palette itself
-                 "<button id=\"ud-commands\" title=\"Run a command by name\""
-                 " data-command='[\"command-palette\"]'>commands</button></div>"
+                 "<button data-side=\"left\"" (gadget ["design-side" "left"]) " aria-pressed=\"" (side-shown? "left") "\" title=\"The outline and the components\">outline</button>"
+                 "<button data-side=\"right\"" (gadget ["design-side" "right"]) " aria-pressed=\"" (side-shown? "right") "\" title=\"The selected component, the sources, the state\">properties</button></span>"
+                 ;; saving, closing and — the frame's own, last — every command by name
+                 (bar-part "ud-tools" "Commands" ["design" toolbar/frame-group])
+                 "</div>"
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
-                 "<aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\"></div>"
-                 "<h3>Components</h3><div id=\"ud-palette\"></div></aside>"
+                 "<aside class=\"ud-left\"><h3>Outline</h3>"
+                 "<div id=\"ud-outline\" data-follows=\"" (designing/source :outline) "\" data-rows=\"design-outline\"></div>"
+                 "<h3>Components</h3>"
+                 "<div id=\"ud-palette\" data-follows=\"" (designing/source :components) "\" data-rows=\"design-palette\"></div></aside>"
                  "<section class=\"ud-canvas\"><div id=\"ud-canvas\"></div></section>"
                  "<aside class=\"ud-right\"><div class=\"ud-tabs\">"
-                 "<button data-pane=\"node\">Component</button><button data-pane=\"sources\">Sources</button>"
-                 "<button data-pane=\"dig\">Dig</button>"
-                 "<button data-pane=\"state\">State</button><button data-pane=\"edn\">EDN</button>"
+                 (str/join (for [[pane label] [["node" "Component"] ["sources" "Sources"] ["dig" "Dig"] ["state" "State"] ["edn" "EDN"]]]
+                             (str "<button data-pane=\"" pane "\"" (gadget ["design-pane" pane]) ">" label "</button>")))
                  "</div><div id=\"ud-pane\"></div></aside></div></div>"))
            (let [el (dom/mount ".ud")]
-             (dom/on! el "click" on-click)
-             (dom/on! el "change" on-change)
+             (dom/on! el "click" on-canvas-click)
              (dom/on! el "dragstart" on-dragstart)
              (dom/on! el "dragover" on-dragover)
              (dom/on! el "drop" on-drop)
@@ -1032,11 +1143,9 @@
            (dom/on! ($ "#ud-ask") "submit"
                     (fn [ev]
                       (.preventDefault ev)
-                      (ask! (str/trim (.-value ($ "#ud-prompt"))))))
-           (dom/on! ($ "#ud-trying") "change"
-                    (fn [ev]
-                      (swap! ud assoc :trying? (.-checked (.-target ev)))
-                      (draw!)))
+                      (client/run-command! ["design-ask"])))
+           ;; the designer's commands are in force from here until it is left
+           (client/mode! {"commands" (merge commands edit-commands)} (holds) here?)
            (.then (apply! [] false)
                   (fn [_]
                     ;; the server prints a document its own way: an untouched one is not a change
@@ -1071,4 +1180,5 @@
 ;; for the end-to-end test: the working copy, to read
 (unchecked-set js/window "udTestState"
                (fn [] (clj->js (assoc (:draft @ud) "selected" (:selected @ud) "given" (:given @ud)
-                                      "over" (some? (:box @ud))))))
+                                      "over" (some? (:box @ud)) "close" (:close @ud)
+                                      "trying" (boolean (:trying? @ud))))))

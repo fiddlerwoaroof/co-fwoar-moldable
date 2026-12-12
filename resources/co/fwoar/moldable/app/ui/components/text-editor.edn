@@ -1,0 +1,12 @@
+;; Prose, in a box of several lines. It :edits the kind of value "text" — what an attribute
+;; whose role is text holds (the schema says so of the attribute: :attr/role), and what a
+;; command's argument may say it is (`[:note :any "text"]`). So wherever such a value is
+;; asked for — the sheet a command's signature makes, an :edit where the value stands — it
+;; is asked for here, not in a field of one line.
+{:doc     "prose, edited in a box of several lines"
+ :edits   "text"
+ :title   "Text"
+ :props   {:value {:type :string :doc "the text as it stands"}}
+ :value   :written
+ :sources {:written {:from :text :relation :value}}
+ :layout  [:field {:as :text :lines 8 :value [:prop :value]}]}
