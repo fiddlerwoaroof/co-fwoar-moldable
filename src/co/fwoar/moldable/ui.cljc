@@ -874,9 +874,15 @@
           ;; [name :any {:of other}], a value of the attribute another argument names
           ;; (`attribute-kinds`: its kind is read from that attribute when it is asked for)
           named     (when (sequential? (:args c [])) (set (keep #(when (vector? %) (first %)) (:args c []))))
+          ;; — or, an argument of any type, the slot it is taken from where the
+          ;; command is run without it: [name type {:slot slot}]
+          ;; (co.fwoar.moldable.interact/slot-args)
+          slot-of   (fn [spec] (let [kind (when (and (vector? spec) (= 3 (count spec))) (nth spec 2))]
+                                 (when (and (map? kind) (= [:slot] (keys kind))) (:slot kind))))
           args-ok?  (and (sequential? (:args c []))
                          (every? #(and (vector? %) (<= 2 (count %) 3) (every? keyword? (take 2 %))
                                        (or (= 2 (count %))
+                                           (keyword? (slot-of %))
                                            (and (= :any (second %))
                                                 (let [kind (nth % 2)]
                                                   (or (and (string? kind) (seq kind))
@@ -921,7 +927,12 @@
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?
-         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}])"}])
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}]; any argument may say the slot it is taken from: [name type {:slot slot}])"}])
+       (when args-ok?
+         (for [spec (:args c [])
+               :let [slot (slot-of spec)]
+               :when (and slots slot (not (contains? slots slot)))]
+           {:path (conj path :args) :message (str "no slot " slot " in :ui/state (argument " (first spec) ")")}))
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
        (when (and (contains? c :keys)

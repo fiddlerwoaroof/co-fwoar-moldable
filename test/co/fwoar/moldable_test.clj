@@ -14,6 +14,7 @@
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
+            [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
@@ -2700,3 +2701,44 @@
         (is (str/includes? h "<tr><td><input type=\"checkbox\" data-field=\"use:born\" checked></td><td>born</td><td class=\"mono\">1815</td>"))
         (is (str/includes? h "<option value=\"long\" selected>long</option>"))
         (is (str/includes? h "<button class=\"ui-button\" data-form-command=\"[&quot;import-data&quot;,&quot;people.csv&quot;]\">Import</button>"))))))
+
+(deftest a-commands-argument-is-taken-from-a-slot
+  ;; ticket:44fe1cd9: an argument says the slot it is taken from where the command is
+  ;; run without it — by a key, a toolbar's item, the palette
+  (adapt!)
+  (let [doc {:ui/title "People"
+             :ui/state {:who nil :word nil}
+             :ui/commands {:visit {:doc "Visit" :args [[:who :person {:slot :who}] [:note :any]]
+                                   :do [[:describe :who]]}
+                           :say   {:doc "Say" :args [[:word :any {:slot :word}]] :do [[:copy :word]]}}
+             :ui/layout [:stack]}
+        table (ui/table doc db)
+        specs (get-in table ["commands" "visit" "args"])]
+    (testing "written in :args, checked against the document's slots, and in the table as data"
+      (is (empty? (ui/check doc nil)))
+      (is (= [[:ui/commands :visit :args]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :args 0 2] {:slot :nobody}) nil)))
+          "a slot the document has not")
+      (is (= [[:ui/commands :visit :args]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :args 0 2] {:slot "who"}) nil))))
+      (is (= [["who" "person" {"slot" "who"}] ["note" "any"]] specs)))
+    (testing "what it lacks is what the slot holds, given as itself; an empty slot leaves it lacking"
+      (is (= [{"object" "ada" "type" "person"} nil] (interact/slot-args specs [] {"who" "ada"})))
+      (is (= [nil nil] (interact/slot-args specs [] {"who" nil})))
+      (is (= [nil nil] (interact/slot-args specs [] {})))
+      (is (= ["grace" {"value" "hello"}] (interact/slot-args specs ["grace" {"value" "hello"}] {"who" "ada"}))
+          "one it was given is kept")
+      (is (= [{"value" "egg"}] (interact/slot-args (get-in table ["commands" "say" "args"]) [] {"word" "=egg"}))
+          "a slot holding a value: the value")
+      (is (= [{"value" "plain"}] (interact/slot-args (get-in table ["commands" "say" "args"]) [] {"word" "plain"}))))
+    (testing "the slot is no kind of value: a sheet's field is not found by it"
+      (is (nil? (interact/arg-kind ["who" "person" {"slot" "who"}])))
+      (is (= "routes" (interact/arg-kind ["r" "any" "routes"])))
+      (is (= {"of" "attribute"} (interact/arg-kind ["to" "any" {"of" "attribute"}])))
+      (is (= "who" (interact/arg-slot ["who" "person" {"slot" "who"}])))
+      (is (nil? (interact/arg-slot ["r" "any" "routes"]))))
+    (testing "a sheet is sent what the slot gave, as the ref it is"
+      (is (= {"who" "ada"} (interact/supplied-args specs (interact/slot-args specs [] {"who" "ada"})))))
+    (testing "the signature a port sends for a sheet may say it"
+      (is (= [["who" "person" {"slot" "who"}] ["note" "any"]]
+             (store/arg-specs "[[\"who\",\"person\",{\"slot\":\"who\"}],[\"note\",\"any\"]]"))))))

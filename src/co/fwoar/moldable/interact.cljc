@@ -352,12 +352,66 @@
 
 (defn supplied-args
   "The arguments already held for a command as `{arg v}` (strings or tagged
-  values) to pass to `/api/ui-accept`."
+  values) to pass to `/api/ui-accept`. An object given as itself ({\"object\"
+  ref}: what a slot held, `slot-args`) is its ref."
   [specs supplied]
   (into {} (for [[i [arg _]] (map-indexed vector specs)
-                 :let [v (nth supplied i nil)]
+                 :let [v (nth supplied i nil)
+                       v (if (and (map? v) (string? (get v "object")))
+                           (if (get v "value") {"value" (get v "object")} (get v "object"))
+                           v)]
                  :when (or (string? v) (and (map? v) (contains? v "value")))]
              [arg v])))
+
+;; An argument taken from a slot. A command's argument may say the slot it is
+;; taken from where the command is run without it ([name type {"slot" slot}] in
+;; the table; `[:ticket :ticket {:slot :ticket}]` as a document writes it): a key,
+;; a toolbar's item and the palette run a command with nothing given, and what
+;; such a command is about is what the document is showing. Every port fills the
+;; arguments by `slot-args` before it asks for what is still lacking, so an empty
+;; slot leaves the argument to be asked for as any other is.
+
+(defn arg-slot
+  "The slot an argument's spec says it is taken from where it is lacking, or nil."
+  [spec]
+  (let [kind (nth spec 2 nil)]
+    (when (map? kind) (get kind "slot"))))
+
+(defn arg-kind
+  "The kind of value an argument's spec says it is ([name \"any\" kind], or
+  {\"of\" argument}: a value of the attribute another argument names), or nil:
+  what its sheet's field is found by. (The slot it is taken from is no kind.)"
+  [spec]
+  (let [kind (nth spec 2 nil)]
+    (when-not (and (map? kind) (contains? kind "slot")) kind)))
+
+(defn held-arg
+  "What a slot holds (`v`: an object's ref, a value with its mark — \"=egg\" —
+  or nothing) as an argument of `type`: a value as {\"value\" text}, an object
+  as the presentation {\"object\" ref \"type\" type} — given as itself, so a
+  ref is never read as a name of what a gesture gave. nil where the slot is empty."
+  [type v]
+  (let [v (when (some? v) (str v))]
+    (cond
+      (str/blank? v)            nil
+      (str/starts-with? v "=")  {"value" (subs v 1)}
+      (= "any" type)            {"value" v}
+      :else                     {"object" v "type" type})))
+
+(defn slot-args
+  "A command's arguments as supplied, with each it lacks that says a slot
+  (`arg-slot`) taken from the state ({slot value}) -> the arguments, a vector as
+  long as `specs` at least. One whose slot is empty is still lacking (nil)."
+  [specs supplied state]
+  (let [supplied (vec supplied)]
+    (into (vec (map-indexed (fn [i [_ type :as spec]]
+                              (let [v (nth supplied i nil)]
+                                (if (some? v)
+                                  v
+                                  (when-let [slot (arg-slot spec)]
+                                    (held-arg type (get state slot))))))
+                            specs))
+          (drop (count specs) supplied))))
 
 ;; Keys. A command is bound to the keyboard in one of two ways, and every port
 ;; honours both, by these functions: `:key`, one character typed with no modifier

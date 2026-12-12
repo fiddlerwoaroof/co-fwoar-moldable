@@ -1109,7 +1109,9 @@
                           ;; one that does not apply now is not run, whatever named it
                           (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
                   (command-named name))]
-     (let [specs (vec (get cmd "args"))]
+     (let [specs    (vec (get cmd "args"))
+           ;; an argument it lacks that says a slot is what the slot holds
+           supplied (interact/slot-args specs supplied (:state @rt))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
          (-> (accept-values! name cmd (vec supplied) at)
              (.then (fn [values]

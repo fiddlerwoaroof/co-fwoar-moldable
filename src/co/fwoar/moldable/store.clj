@@ -286,8 +286,9 @@
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON
   text, [[name type] ...], a value that says its kind as [name \"any\" kind], one
-  of the attribute another argument names as [name \"any\" {\"of\" argument}] — or
-  nil where it sent none or something else."
+  of the attribute another argument names as [name \"any\" {\"of\" argument}], one
+  taken from a slot as [name type {\"slot\" slot}] — or nil where it sent none or
+  something else."
   [text]
   (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
     (when (and (sequential? v) (seq v)
@@ -295,7 +296,8 @@
                              (or (= 2 (count %))
                                  (string? (nth % 2))
                                  (let [kind (nth % 2)]
-                                   (and (map? kind) (= ["of"] (keys kind)) (string? (get kind "of"))))))
+                                   (and (map? kind) (#{["of"] ["slot"]} (vec (keys kind)))
+                                        (string? (first (vals kind)))))))
                        v))
       (mapv vec v))))
 
