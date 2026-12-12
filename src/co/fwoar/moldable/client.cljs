@@ -130,7 +130,7 @@
   own where none is), the input context, the server's answers, and what the
   session may do where the host said."
   []
-  (cond-> (-> (select-keys @rt [:table :context :tested])
+  (cond-> (-> (select-keys @rt [:table :context :tested :state])
               (update :table #(or % (shell-table)))
               ;; (the answers as the interaction model reads them: the commands' with the translators')
               (update :tested assoc "commands" (:holds @rt)))
@@ -147,9 +147,11 @@
 (def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command"])
 
 (defn command-enabled?
-  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?"
-  [name]
-  (interact/enabled? (env) name))
+  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?
+  Asked with its arguments as written (`supplied`; `given`: what their names
+  stand for), one whose :when is about an object it is given is answered for it."
+  ([name] (interact/enabled? (env) name))
+  ([name supplied given] (interact/enabled? (env) name supplied given)))
 
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
@@ -160,16 +162,21 @@
   []
   (let [e      (env)
         memo   (atom {})
-        on?    (fn [name] (if (contains? @memo name)
-                            (@memo name)
-                            (let [v (interact/enabled? e name)] (swap! memo assoc name v) v)))
-        named  (fn [el attr] (try (first (js->clj (js/JSON.parse (dom/data el attr)))) (catch :default _ nil)))]
+        ;; (asked of the command as the gadget writes it: what it gives the command
+        ;; — the object a view presents — is what a :when about it is answered for)
+        on?    (fn [command] (if (contains? @memo command)
+                               (@memo command)
+                               (let [v (interact/enabled? e (first command) (rest command) nil)]
+                                 (swap! memo assoc command v)
+                                 v)))
+        named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
+                                  (catch :default _ nil)))]
     (doseq [el ($$ js/document "[data-when-command]")]
-      (set! (.-hidden el) (not (on? (dom/data el "when-command")))))
+      (set! (.-hidden el) (not (on? [(dom/data el "when-command")]))))
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
             :when (not (.hasAttribute el "data-when-command"))
-            :let [off?  (not (on? (named el attr)))
+            :let [off?  (not (on? (or (named el attr) [nil])))
                   ours? (.hasAttribute el "data-command-disabled")]]
       (cond
         (and off? (not ours?) (not (.-disabled el)))
@@ -388,8 +395,33 @@
   [root]
   (swap! rt assoc :tested {})
   (enablement!) ; what was just drawn, as its commands stand
-  (let [objects (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))]
-    (if (or (empty? objects) (not-any? #(get % "tested") (get-in @rt [:table "translators"])))
+  (let [shown   (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))
+        ;; a command whose :when asks about an object it is given is answered for
+        ;; each object: for what the gadgets here give such commands (a view's
+        ;; button, the object the view presents), and for the objects on the page
+        ;; that could be given one (a translator's gesture) — asked only where
+        ;; there is either
+        table   (:table @rt)
+        asked   (interact/asks-about table)
+        given   (when (some #(and (map? %) (get % "about")) (vals (get table "commands")))
+                  (distinct
+                   (for [attr gadget-attributes
+                         el   ($$ root (str "[data-" attr "]"))
+                         :let [[name & supplied] (try (js->clj (js/JSON.parse (dom/data el attr))) (catch :default _ nil))
+                               k (when (string? name)
+                                   (interact/about (get-in table ["commands" name]) supplied nil nil))]
+                         :when k]
+                     k)))
+        fits?   (and (seq asked)
+                     (some (fn [el]
+                             (let [{:keys [type value? also]} (presentation-at el root)]
+                               (some asked (interact/ancestors-of table type value? also))))
+                           ($$ root "[data-pobj]")))
+        objects (vec (distinct (concat shown given)))]
+    (if (or (empty? objects)
+            (and (not-any? #(get % "tested") (get table "translators"))
+                 (empty? given)
+                 (not fits?)))
       (js/Promise.resolve nil)
       (-> (dom/post-json (dom/api "ui-applicable")
                          ;; a designer asks about its working copy, which is not on the server
@@ -1105,7 +1137,7 @@
   ([command] (run-command! command {} nil))
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
-   (if-let [cmd (when (or (command-enabled? name)
+   (if-let [cmd (when (or (command-enabled? name supplied given)
                           ;; one that does not apply now is not run, whatever named it
                           (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
                   (command-named name))]
@@ -1134,6 +1166,14 @@
                        (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
                          (effects (rest todo) args (or changed? c)))))]
        (-> (gather 0 {})
+           ;; one whose :when is about an object it is given, asked again now that
+           ;; it has every argument (one it lacked was pointed at)
+           (.then (fn [args]
+                    (if (or (not (get cmd "about"))
+                            (command-enabled? name (mapv (fn [[arg _]] (get args arg)) specs) nil))
+                      args
+                      (do (pointer-doc! (str (or (get cmd "doc") name) ": not available here"))
+                          (throw (js/Error. "not available"))))))
            ;; a command that says what to confirm asks it first, in a sheet, of what it was given
            (.then (fn [args]
                     (if-let [question (get cmd "confirm")]

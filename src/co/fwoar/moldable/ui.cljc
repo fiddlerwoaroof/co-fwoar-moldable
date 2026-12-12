@@ -243,6 +243,15 @@
 
 (def ^:private state-ref? (partial form-ref? :state))
 
+(def ^:private arg-ref? (partial form-ref? :arg))
+
+(defn- when-about
+  "The argument a command's :when asks about (`[:arg name]` among its inputs), or nil."
+  [c]
+  (let [w (when (map? c) (:when c))]
+    (when (and (map? w) (sequential? (:inputs w)))
+      (second (first (filter arg-ref? (:inputs w)))))))
+
 ;; ---------------------------------------------------------------- interaction
 
 (def root-type "The presentation type every entity's type is a subtype of." :entity)
@@ -633,11 +642,15 @@
 
 (defn- table-commands
   "A document's commands as its table has them: a :when stays here, and the
-  command says only that it has one (:tested)."
+  command says only that it has one (:tested) and, where it asks about an object
+  the command is given, which argument that is (:about)."
   [doc library]
   (into {} (for [[n c] (commands-of doc library)]
              [n (if (and (map? c) (contains? c :when))
-                  (assoc (dissoc c :when) :tested true)
+                  (let [about (when-about c)]
+                    (cond-> (assoc (dissoc c :when) :tested true)
+                      ;; the argument it asks about: answered for each object
+                      about (assoc :about about)))
                   c)])))
 
 (defn table
@@ -700,25 +713,66 @@
   or is no slot of this document, it does not apply — so a command about \"the
   page shown\" is enabled exactly in the documents that show one. A query that
   throws counts as not applicable. `given` is the state ({slot value}, keys as
-  keywords or their names), over the document's initial values."
-  ([snapshot doc given] (enabled-commands snapshot doc given nil))
-  ([{:keys [db]} doc given library]
-   (let [held (state doc (into {} (for [[k v] given] [(keyword k) v])))]
+  keywords or their names), over the document's initial values.
+
+  A `:when` that asks about an object the command is given (an input `[:arg
+  name]`: `table` says \"about\") is answered for each object it could be given
+  -> {name {object-key true}}: every object a slot of the state holds (each of a
+  path's), and each of `refs` (the objects on the page, as a port asks about
+  them) — those that are of the argument's type."
+  ([snapshot doc given] (enabled-commands snapshot doc given nil nil))
+  ([snapshot doc given library] (enabled-commands snapshot doc given library nil))
+  ([{:keys [db]} doc given library refs]
+   (let [held  (state doc (into {} (for [[k v] given] [(keyword k) v])))
+         ask   (fn [q vals]
+                 (and db
+                      (not-any? nil? vals)
+                      (try (let [r (apply g/run-query db (pr-str q) vals)]
+                             (some? (if (coll? r) (first (flatten (seq r))) r)))
+                           (catch #?(:clj Exception :cljs :default) _ false))))
+         ;; what the commands could be given: what the slots hold, then the page's
+         in-slots (for [v (vals held) :when (and (string? v) (seq v))
+                        r (if (value? v) [v] (remove str/blank? (str/split v #"\|")))]
+                    r)
+         lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
+         kind  (memoize (fn [key]
+                          (when-let [eid (and db (not (value? key)) (g/entid db key))]
+                            (presented db eid))))
+         ;; is the object one the argument could be: of its type (an entity), or
+         ;; a value where the argument is one
+         fits? (fn [type key]
+                 (cond
+                   (= :any type) true
+                   (value? key)  (boolean (some #{(get @lattice "value-root")}
+                                                (interact/chain-from #(get-in @lattice ["types" %]) (get @lattice "root") [(name type)])))
+                   :else         (when-let [p (kind key)]
+                                   (boolean (some #{(name type)}
+                                                  (interact/ancestors-of @lattice (get p "type") false (get p "also")))))))]
      (into {}
            (for [[n c] (commands-of doc library)
                  :when (and (map? c) (contains? c :when))
-                 :let [w      (:when c)
+                 :let [w       (:when c)
                        source? (and (map? w) (contains? w :query))
-                       q      (if source? (:query w) w)
-                       ins    (if source? (vec (:inputs w)) [])
-                       vals   (mapv (fn [i] (if (state-ref? i) (object db (get held (second i))) i)) ins)
-                       ok?    (and db
-                                   (not-any? nil? vals)
-                                   (try (let [r (apply g/run-query db (pr-str q) vals)]
-                                          (some? (if (coll? r) (first (flatten (seq r))) r)))
-                                        (catch #?(:clj Exception :cljs :default) _ false)))]
-                 :when ok?]
-             [(plain n) true])))))
+                       q       (if source? (:query w) w)
+                       ins     (if source? (vec (:inputs w)) [])
+                       about   (when-about c)
+                       fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
+                                                             (arg-ref? i)   obj
+                                                             :else          i))
+                                               ins))
+                       out     (if about
+                                 (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
+                                                  (:args c))
+                                       keys (distinct
+                                             (concat (keep #(interact/held-key (some-> type name) %) in-slots)
+                                                     (filter #(and (string? %) (seq %)) refs)))]
+                                   (not-empty
+                                    (into {} (for [k keys
+                                                   :when (and type (fits? type k) (ask q (fill (object db k))))]
+                                               [k true]))))
+                                 (when (ask q (fill nil)) true))]
+                 :when out]
+             [(plain n) out])))))
 
 (defn applicable
   "Run the document's tested translators against objects (node refs) -> {id {ref
@@ -733,7 +787,7 @@
   ([snapshot doc refs] (applicable snapshot doc refs nil))
   ([snapshot doc refs library state]
    (cond-> (applicable snapshot doc refs library)
-     (map? state) (assoc "commands" (enabled-commands snapshot doc state library))))
+     (map? state) (assoc "commands" (enabled-commands snapshot doc state library refs))))
   ([{:keys [db]} doc refs library]
   (into {}
         (for [[i t] (map-indexed vector (translators-of doc library))
@@ -916,9 +970,18 @@
              (and (map? w) (contains? w :inputs) (not (sequential? (:inputs w))))
              [{:path (conj path :when :inputs) :message "must be a vector of values for the query's :in"}]
              :else
-             (for [i (when (map? w) (:inputs w))
-                   :when (and slots (state-ref? i) (not (contains? slots (second i))))]
-               {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")}))))
+             (concat
+              (for [i (when (map? w) (:inputs w))
+                    :when (and slots (state-ref? i) (not (contains? slots (second i))))]
+                {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")})
+              ;; [:arg name]: the object the command is given for that argument —
+              ;; one of its own, and one only (the answer is one for each object)
+              (let [asked (distinct (map second (filter arg-ref? (when (map? w) (:inputs w)))))]
+                (concat
+                 (for [a asked :when (and named (not (contains? named a)))]
+                   {:path (conj path :when :inputs) :message (str "no argument " a " in :args")})
+                 (when (< 1 (count asked))
+                   [{:path (conj path :when :inputs) :message "a :when asks about one argument only"}])))))))
        (for [k [:id :menu :toolbar :label :short-label :symbol]
              :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
          {:path (conj path k) :message "must be a non-empty string"})
