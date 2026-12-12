@@ -341,6 +341,9 @@
     [:palette-filter text]  narrow its list to what was typed
     [:palette-run name]     close it and run the command of that name
     [:palette-move by]      select the row after (1) or before (-1) the one selected
+  a sheet's field that decides how another is asked for:
+    [:sheet-follow]         the sheet that is asking is made again from what its
+                            fields hold
   and a completing field's:
     [:complete text]        offer, in the field the command came from, what of its
                             source fits what was typed (asked of the store)
@@ -359,6 +362,7 @@
    :fact-retract     {:doc "retract a fact" :arity 3}
    :change           {:doc "change one attribute of an object, from the value it holds to another" :arity 4}
    :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
+   :sheet-follow     {:doc "make the sheet that is asking again, by what its fields now hold" :arity 0}
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
    :accept-name      {:doc "ask, in a sheet, for the object being pointed at" :arity 0}
    :accept-cancel    {:doc "give up the command an object is being pointed at for" :arity 0}
@@ -449,10 +453,14 @@
     ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"];
     ;; one that leaves the new value out has it asked for as a value of that attribute
     ;; ({:of :attribute}: the view that edits what the attribute holds, else a menu of the
-    ;; values its schema lists, else a field — `signature-view`)
+    ;; values its schema lists, else a field — `signature-view`; :on :object: beginning on
+    ;; what that object holds)
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
-                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute}]]
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute :on :object}]]
                     :do [[:change :object :attribute :from :to]]}
+    ;; a field of the sheet that decides what another is (the attribute a value is of)
+    ;; has changed: the sheet is made again from what its fields now hold
+    :sheet-follow {:unlisted true :doc "Ask again, by what the sheet now holds" :args [[:value :any]] :do [[:sheet-follow]]}
     ;; the sheet that asks for a command's values: its buttons issue these
     :sheet-accept {:unlisted true :doc "Accept what the sheet holds" :args [] :do [[:sheet-accept]]}
     :sheet-cancel {:unlisted true :doc "Cancel the sheet" :args [] :do [[:sheet-cancel]]}
@@ -895,9 +903,12 @@
                                            (and (= :any (second %))
                                                 (let [kind (nth % 2)]
                                                   (or (and (string? kind) (seq kind))
-                                                      (and (map? kind) (= [:of] (keys kind))
-                                                           (contains? named (:of kind))
-                                                           (not= (first %) (:of kind))))))))
+                                                      ;; ({:of attribute :on object}: as that object holds it)
+                                                      (and (map? kind) (contains? kind :of)
+                                                           (every? #{:of :on} (keys kind))
+                                                           (every? (fn [other] (and (contains? named other) (not= (first %) other)))
+                                                                   (vals kind))
+                                                           (not= (:of kind) (:on kind))))))))
                                  (:args c [])))
           arg-names (when args-ok? (set (map first (:args c []))))]
       (concat
@@ -3483,7 +3494,7 @@
 (defn gadget-html
   "Draw a `gadget` map as HTML for its class."
   ([g] (gadget-html g nil))
-  ([{:strs [class label value placeholder lines options none live plain remember strict complete]
+  ([{:strs [class label value placeholder lines options none live plain remember strict complete decides]
      activate "activate" value-changed "value-changed" :as g}
     {:keys [button-class]}]
    (case class
@@ -4298,11 +4309,12 @@
            :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}
            :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}
            :source      {:type :source :doc "what it completes to as it is typed: a source's rows — the first column the value (an entity gives its ref), the second what it is called (an entity's title if absent). Of a long result (more than fifty) the field comes with the first and asks for those that fit as it is typed"}
-           :strict      {:type :value  :doc "true when only one of the :source's values is accepted: what is typed must be one of them, or what exactly one of them is called (then that one is what it holds)"}}
+           :strict      {:type :value  :doc "true when only one of the :source's values is accepted: what is typed must be one of them, or what exactly one of them is called (then that one is what it holds)"}
+           :decides     {:type :value  :doc "true, in a sheet, when what it holds decides how another of the sheet's values is asked for (the attribute that value is of): when it changes the sheet is made again from what its fields hold (the command sheet-follow)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
    ;; a field holding its text, provided under its live name
-   :prepare (fn [_ {:keys [label placeholder value as lines code source strict]} _]
+   :prepare (fn [_ {:keys [label placeholder value as lines code source strict decides]} _]
               (let [area? (and (number? lines) (> lines 1))
                     ;; in the order of what they are called: found as they are read
                     options (when (and source (not area?)) (views/row-options (rows-of source)))
@@ -4317,6 +4329,7 @@
                                                   :options (not-empty options)
                                                   :strict (when (and strict (seq options)) true)
                                                   :complete complete
+                                                  :decides (when (and decides as (not area?)) true)
                                                   :live (when as (live-name as :value)))
                                     area? (assoc "lines" (long lines)))}
                   label (assoc "label" label))))
@@ -4451,7 +4464,7 @@
 
 (register! :menu
   {:kind :view
-   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent). Given a :command, choosing runs it (with :current, a menu that changes what an object holds: [:menu {:source :statuses :current :status :command [:change [:prop :object] \":task/status\"]}]). Otherwise it is one whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
+   :doc "a menu of a source's rows — the first column the value (an entity gives its ref), the second what is shown (an entity's title if absent). Over a query that finds more than fifty it is no menu but a field that completes among them and accepts nothing else: sent the first fifty, the rest found as it is typed (and it begins empty unless :initial or :current says otherwise). Given a :command, choosing runs it (with :current, a menu that changes what an object holds: [:menu {:source :statuses :current :status :command [:change [:prop :object] \":task/status\"]}]). Otherwise it is one whose choice stays in the browser: it provides the value chosen (:value) to whatever reads it when a command is issued. It begins on what :initial says, else the first row; and where it says :remember, on what was chosen here the last time"
    :props {:source   {:type :source :required true :doc "what to choose among: value, label"}
            :label    {:type :string :doc "a label before it"}
            :command  {:type :command :doc "a command run when one is chosen, the choice its last argument — after the :current value, where that is given: [:change [:prop :object] \":task/status\"] becomes [:change object attribute current chosen]"}
@@ -4548,6 +4561,19 @@
            :values? (boolean (seq values))
            :kinds   (vec (distinct (concat role (when (seq values) ["choice"]) kind)))})))))
 
+(defn- held-now
+  "What the object `ref` names holds of an attribute (`attr`: what
+  `attribute-kinds` gave), as text — another object as its ref — or nil where
+  there is no such object, it holds nothing, or it holds more than one value."
+  [db ref attr]
+  (when (and db (seq (str ref)))
+    (let [rows (try (g/run-query db (pr-str [:find '?v :in '$ '?e :where ['?e (:ident attr) '?v]]) (str ref))
+                    (catch #?(:clj Exception :cljs :default) _ nil))
+          v    (when (= 1 (count rows)) (ffirst rows))]
+      (cond (nil? v) nil
+            (and (number? v) (some #{"ref"} (:kinds attr))) (:ref (g/describe db v))
+            :else (not-empty (str v))))))
+
 (defn- drawn-natively?
   "Is a view made only of components a native port draws (none an HTML island)?
   A port's sheet reads an argument from a gadget it keeps: a view it cannot draw
@@ -4633,6 +4659,11 @@
          value-type? (fn [type] (or (= "any" (str type))
                                     (boolean (some #{value-root}
                                                    (interact/chain-from table root-type [(keyword (str type))])))))
+         ;; the arguments another's spec names ({:of attribute :on object}): what
+         ;; they hold decides how that other is asked for
+         deciding (set (for [[_ _ kind] specs :when (map? kind) k ["of" "on" :of :on]
+                             :let [other (get kind k)] :when other]
+                         (name other)))
          fields (vec (map-indexed
                       (fn [i [arg type kind]]
                         (let [node (keyword (str "arg-" i))
@@ -4641,8 +4672,12 @@
                               ;; a value of the attribute another argument names ({:of
                               ;; argument}): what it is is read from that attribute
                               of    (when (and value? (map? kind)) (some-> (or (get kind "of") (get kind :of)) name))
+                              on    (when of (some-> (or (get kind "on") (get kind :on)) name))
                               attr  (when of (attribute-kinds db (get supplied of)))
                               kinds (cond (string? kind) [kind] attr (:kinds attr))
+                              ;; what the command has for it, else what the object the
+                              ;; command names (:on) holds of that attribute now
+                              held  (or held (when (and attr on) (held-now db (get supplied on) attr)))
                               ;; what else the command has: an editing view is given
                               ;; each it has a prop for
                               others (into {} (for [[k v] supplied
@@ -4688,14 +4723,17 @@
 
                             (value-type? type)
                             {:arg (str arg) :live (live-name node :value)
-                             :node [:field (cond-> {:as node :label (str arg)} held (assoc :value held))]}
+                             :node [:field (cond-> {:as node :label (str arg)}
+                                             held (assoc :value held)
+                                             (deciding (str arg)) (assoc :decides true))]}
 
                             :else
                             (let [options (keyword (str "arg-" i "-options"))]
                               {:arg (str arg) :live (live-name node :value)
                                :sources {options {:query [:find '?e :where ['?e :entity/isa (str type)]]}}
                                :node [:field (cond-> {:as node :label (str arg) :source options :strict true}
-                                               held (assoc :value held))]}))))
+                                               held (assoc :value held)
+                                               (deciding (str arg)) (assoc :decides true))]}))))
                       specs))]
      {:title title
       :doc   {:ui/title   title

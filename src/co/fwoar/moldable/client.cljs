@@ -504,6 +504,8 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
+         settled-choice!
+         follow-sheet! sheet-stale?
          name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force field-options)
 
 (defn- apple?
@@ -675,7 +677,15 @@
       ;; the sheet that is asking for a command's values: its gadgets'
       ;; (a field that accepts only what it offers is settled first: what was
       ;; typed becomes the value it names, or the sheet stays and says which is not one)
-      "sheet-accept" (let [el (:el (:sheet @rt))]
+      "sheet-follow" (-> (follow-sheet!) (.then (fn [_] false)))
+      ;; (a field that decides how another is asked for was changed and the sheet has
+      ;; not followed — Enter in it: the sheet is made again first, and stays)
+      "sheet-accept" (if (sheet-stale? (:sheet @rt))
+                       (-> (follow-sheet!)
+                           (.then (fn [_]
+                                    (pointer-doc! "asked again by what was typed: accept it once more")
+                                    false)))
+                     (let [el (:el (:sheet @rt))]
                        (-> (strict-fields-settled! el)
                            (.then (fn [settled?]
                                     ;; (the sheet that was asked about, if it is still asking)
@@ -897,6 +907,60 @@
   [what at]
   (ask-in-sheet! what at))
 
+(defn- deciding
+  "What the fields of a sheet that decide how another of its values is asked for
+  (data-decides) hold -> {live-name text}."
+  [el]
+  (into {} (for [field ($$ el "[data-decides][data-live]")] [(dom/data field "live") (.-value field)])))
+
+(defn- follow-sheet-by!
+  "The sheet that has just been put up can be made again: `again` is (fn [sheet])
+  -> a promise of the view the server draws for what the sheet's fields now hold,
+  `reads` the atom that says where each argument is read. What its deciding fields
+  hold now is what it was made with."
+  [again reads]
+  (when-let [el (:el (:sheet @rt))]
+    (dom/remember! ($ el ".ui-sheet-body"))
+    (swap! rt update :sheet assoc :again again :reads reads :made-with (deciding el) :asked 0)))
+
+(defn- sheet-stale?
+  "Does a field of the sheet that decides how another is asked for hold something
+  other than what the sheet was made with?"
+  [{:keys [el again made-with]}]
+  (boolean (and el again (not= made-with (deciding el)))))
+
+(defn- follow-sheet!
+  "Make the sheet that is asking again from what its fields now hold -> a promise
+  of whether it was. Drawn by its difference from what it showed: a field that is
+  still asked for the same way keeps its element, what was typed in it and the
+  focus; one asked for another way (a menu of an attribute's values, the view that
+  edits what it holds) is put in new. An answer to what is no longer the last
+  asked, or for a sheet that has gone, is not drawn."
+  []
+  (let [{:keys [el again reads] :as sheet} (:sheet @rt)]
+    (if-not (and el again)
+      (js/Promise.resolve false)
+      (let [n    (inc (:asked sheet 0))
+            with (deciding el)
+            body ($ el ".ui-sheet-body")
+            ;; the field the reader has gone on to, by the name its value is read under
+            at   (some-> (.-activeElement js/document) (dom/closest "[data-live]") (dom/data "live"))]
+        (swap! rt update :sheet assoc :asked n)
+        (-> (again el)
+            (.then (fn [view]
+                     (let [now (:sheet @rt)]
+                       (if-not (and (identical? el (:el now)) (= n (:asked now)))
+                         false
+                         (do (dom/draw! body (get view "html"))
+                             (reset! reads (get view "args"))
+                             (swap! rt update :sheet assoc :made-with with)
+                             (sheet/recall! el)
+                             ;; a field put in new took the focus's element with it
+                             (when (and at (not (.contains el (.-activeElement js/document))))
+                               (some-> ($ el (str "[data-live=\"" at "\"]")) .focus))
+                             true)))))
+            (.catch (fn [_] false)))))))
+
 (defn- settle-sheet!
   "The sheet that is asking is answered: accepted (whoever waits is given its
   element, to read what it holds) or cancelled; then it goes."
@@ -934,16 +998,30 @@
                  (into {} (for [[arg _] specs
                                 :let [v (sheet/live-value el (get sources arg arg))]
                                 :when (some? v)]
-                            [arg v])))]
-    (-> (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
-                             ;; its signature: a command no view accepts is asked for in the
-                             ;; sheet that makes (a field for each argument, completing among
-                             ;; the objects of its type)
-                             "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
-                             (showing-ui)))
+                            [arg v])))
+        ;; where each argument is read, as the sheet now stands (it is made again
+        ;; when a field that decides how another is asked for changes)
+        reads  (atom {})
+        ask    (fn [given]
+                 (dom/fetch-json (str (dom/api "ui-accept?command=") (enc name) "&args=" (enc (js/JSON.stringify (clj->js given)))
+                                      ;; its signature: a command no view accepts is asked for in the
+                                      ;; sheet that makes (a field for each argument, completing among
+                                      ;; the objects of its type)
+                                      "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
+                                      (showing-ui))))
+        ;; the sheet made again from what its fields hold now: what the command had,
+        ;; with each argument the sheet shows as it stands there (an empty one lacking)
+        again  (fn [el]
+                 (let [now (values el @reads)]
+                   (ask (into {} (concat (for [[k v] given :when (not (contains? now k))] [k v])
+                                         (for [[k v] now :when (seq (str v))]
+                                           [k (if (= (str v) (str (interact/plain-value (get given k)))) (get given k) {"value" (str v)})]))))))]
+    (-> (ask given)
         (.then (fn [view]
-                 (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
-                     (.then (fn [el] (values el (get view "args")))))))
+                 (reset! reads (get view "args"))
+                 (let [asked (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)]
+                   (follow-sheet-by! again reads)
+                   (.then asked (fn [el] (values el @reads))))))
         ;; no view accepts it: a field for each argument
         (.catch (fn [e]
                   (if (= "cancelled" (.-message e))
