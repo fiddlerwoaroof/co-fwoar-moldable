@@ -324,6 +324,23 @@ try {
       await window.uiRunCommand(["honour", "person:2"]);
       return [buttons, unknown, forGrace, forAda, slot("honoured"), slot("toasted")]`),
     [[false, true], false, ["person:2", true, [false, true]], ["person:1", false], "person:1", "person:1"]);
+  check("a view drawn in the page accepts a command: a gadget that says data-accept-command runs it with what the view around it holds, and asks in no sheet",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const box = document.createElement("div"); box.setAttribute("data-accepts", "");
+      const make = (tag, attrs, text) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); if (text) el.textContent = text; box.append(el); return el; };
+      make("input", { type: "text", "data-live": "value" }); make("input", { type: "text", "data-live": "elsewhere" });
+      make("button", { "data-accept-command": JSON.stringify(["set-slot", "toasted"]) }, "put");
+      make("button", { class: "named", "data-accept-command": JSON.stringify(["set-slot", "honoured"]), "data-accept-args": JSON.stringify({ value: "elsewhere" }) }, "put the other");
+      document.querySelector(".ui-root").append(box);
+      box.querySelector("[data-live=value]").value = "by hand"; box.querySelector("[data-live=elsewhere]").value = "from elsewhere";
+      click(box.querySelector("button")); await until(() => slot("toasted") === "=by hand");
+      const asked = !!document.querySelector("dialog[open]");
+      // (the drawing made again does not hold what a script added: the box is put back)
+      if (!box.isConnected) document.querySelector(".ui-root").append(box);
+      click(box.querySelector("button.named")); await until(() => slot("honoured") === "=from elsewhere");
+      box.remove();
+      return [slot("toasted"), slot("honoured"), asked, !!document.querySelector("dialog[open]")]`),
+    ["=by hand", "=from elsewhere", false, false]);
 
   // ------------------------------- an object wanted: pointed at, or named in a sheet
   const naming = `{:ui/title "Naming"
