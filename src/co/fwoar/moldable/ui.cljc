@@ -1482,7 +1482,10 @@
            (mapv (fn [s] [s (get (:state env) s)]) (sort slots))
            ;; a gadget is drawn as its command stands: the commands that are not
            ;; enabled for this session, in this state
-           (some-> (:disabled env) deref)])))))
+           (some-> (:disabled env) deref)
+           ;; and whether the session is known: what is there for a command's
+           ;; sake alone is shown or hidden for it only then
+           (some? *operations*)])))))
 
 (defn- named-editor
   "A view that :edits a kind of value, for an instance of it named `as` (its :as):
@@ -2693,6 +2696,53 @@
                  (open-tags html))]
       (apply str (conj (:out parts) (subs html (:from parts)))))))
 
+(defn- bare-attr
+  "Where a tag (`html` from `at` to `end`) says the attribute `attr` with no value
+  (`hidden`) -> [from to], or nil. What is between quotes is a value, whatever it
+  says; an attribute given a value is not it. Plain string code."
+  [html at end attr]
+  (loop [i at quoted nil from nil]
+    (let [c    (when (< i end) (.charAt html i))
+          hit? (fn [] (and from (< from i) (= attr (subs html from i))))]
+      (cond
+        (nil? c)                         (when (hit?) [from i])
+        quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil)
+        (or (= c \") (= c \'))           (recur (inc i) c nil)
+        (or (= c \space) (= c \newline) (= c \tab) (= c \/))
+        (if (hit?) [from i] (recur (inc i) nil nil))
+        (= c \=)                         (recur (inc i) nil nil)
+        :else                            (recur (inc i) nil (or from i))))))
+
+(defn shown-html
+  "What was drawn, every element in it that is there for a command's sake alone
+  (`data-when-command`, the command's name: a toolbar's item) hidden or shown as
+  `hide?` says of its command — (fn [name]) -> true: it is hidden; false: it is
+  shown; nil: it is left as it was drawn — which is what the browser's command
+  loop does with one (co.fwoar.moldable.client/enablement!: `hidden` where the
+  command is not enabled), so that loop finds nothing to change on arrival.
+  Nothing drawn, or nothing of the kind in it, nothing changed. Plain string code."
+  [html hide?]
+  (if-not (and (string? html) (str/includes? html "data-when-command=\""))
+    html
+    (let [parts (reduce
+                 (fn [{:keys [from out] :as acc} {:keys [at end]}]
+                   (let [[a b]  (attr-span html at end "data-when-command")
+                         ;; (the name as written, what `esc` did to it undone)
+                         hide   (when a (hide? (-> (subs html a b)
+                                                   (str/replace "&quot;" "\"") (str/replace "&lt;" "<")
+                                                   (str/replace "&gt;" ">") (str/replace "&amp;" "&"))))
+                         hidden (when (some? hide) (bare-attr html at end "hidden"))]
+                     (cond
+                       (or (nil? hide) (= hide (some? hidden))) acc
+                       ;; hidden where it was not: said first, as a component says it
+                       hide {:from at :out (-> out (conj (subs html from at)) (conj " hidden"))}
+                       ;; shown: the attribute, and the space before it, are gone
+                       :else {:from (second hidden)
+                              :out  (conj out (subs html from (dec (first hidden))))})))
+                 {:from 0 :out []}
+                 (open-tags html))]
+      (apply str (conj (:out parts) (subs html (:from parts)))))))
+
 (defn- disabled-commands
   "The commands of a document that may not be run in a state by the session it is
   drawn for (co.fwoar.moldable.interact/disabled over its table, the session's
@@ -2828,7 +2878,15 @@
            env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
                       (scoped-html (record-scope node))
-                      (disabled-html (some-> (:disabled env) deref)))
+                      (disabled-html (some-> (:disabled env) deref))
+                      ;; and what is there for a command's sake alone is shown or
+                      ;; hidden as the command stands — where the session is known:
+                      ;; where nobody says what it may do, such an element stays as
+                      ;; its component drew it (a gated one hidden) for the command
+                      ;; loop to show
+                      (cond-> (some? *operations*)
+                        (shown-html (let [off (set (some-> (:disabled env) deref))]
+                                      (fn [command] (contains? off command))))))
            ;; an invisible component can still be seen, picked and moved where a UI is designed
            html   (if (and (:design? env) (= :behaviour kind))
                     (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)

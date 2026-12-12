@@ -1754,6 +1754,26 @@
         (is (= (toolbar/items-html (toolbar/kept rows ["ask"]))
                (subs bar (inc (str/index-of bar ">")) (str/index-of bar "</div>")))
             "what the server draws is what the browser draws again from the rows")))
+    (testing "drawn for a session that is known, an item is shown or hidden as its command stands (ticket:1951dea3)"
+      (let [bar  (fn [ops] (let [html (binding [ui/*operations* ops] (:html (ui/render {:db db :schema {}} doc {:library lib})))]
+                             (subs html (str/index-of html "<div id=\"bar\""))))
+            item (fn [bar command] (let [at (str/index-of bar (str "data-key=\"" command "\""))]
+                                     (subs bar at (str/index-of bar ">" at))))]
+        (is (str/includes? (item (bar nil) "sweep") " hidden ") "not known: a gated item comes hidden")
+        (is (str/includes? (item (bar ["read"]) "sweep") " hidden ") "the session lacks the operation")
+        (is (not (str/includes? (item (bar ["read" "edit"]) "sweep") " hidden")) "it holds it: the item arrives shown")
+        (is (str/includes? (item (bar ["read" "edit"]) "sweep") " data-when-command=\"sweep\"")
+            "and still says whose sake it is there for: the command loop hides it again where the command stops applying")
+        (is (not (str/includes? (item (bar ["read"]) "tidy") " hidden")) "no condition: there for everyone")))
+    (testing "the marks: hidden or shown as asked, left where nothing is said"
+      (let [el (fn [attrs] (str "<p><button" attrs " data-when-command=\"go\" title=\"a hidden thing\">x</button></p>"))]
+        (is (= (el "") (ui/shown-html (el " hidden") (constantly false))))
+        (is (= (el " hidden") (ui/shown-html (el "") (constantly true))))
+        (is (= (el " hidden") (ui/shown-html (el " hidden") (constantly true))))
+        (is (= (el "") (ui/shown-html (el "") (constantly false))) "a value that says hidden is not the attribute")
+        (is (= (el " hidden") (ui/shown-html (el " hidden") (constantly nil))))
+        (is (= "go" (let [seen (atom nil)] (ui/shown-html (el "") #(do (reset! seen %) nil)) @seen)))
+        (is (= "<b hidden>x</b>" (ui/shown-html "<b hidden>x</b>" (constantly false))) "not there for a command's sake: left")))
     (testing "a port draws no bar: its toolbar is its platform's, made of the table"
       (let [panes (ui/panes {:db db :schema {}} doc {:library lib})
             found (filter #(= "toolbar" (get % "tag")) (tree-seq coll? #(if (map? %) (vals %) %) panes))]
