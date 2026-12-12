@@ -76,11 +76,31 @@
 
 ;; --------------------------------------------------------------------------- reading
 
+(defn answering
+  "A database value that answers queries by `f` — (fn [query inputs]) -> what `q` would
+  give — in place of running them: one that holds only part of a graph (what a drawing
+  read of it: co.fwoar.moldable.cut) and the answers the whole graph gave. Everything
+  else asked of it (an entity, an index) it answers from the datoms it holds."
+  [db f]
+  (vary-meta db assoc ::answers f))
+
+(defn- answers-of [x]
+  (when #?(:clj (instance? clojure.lang.IMeta x) :cljs (satisfies? IMeta x))
+    (::answers (meta x))))
+
+(defn answering? "Is this a database value that answers queries from what it was given (`answering`)?" [x]
+  (some? (answers-of x)))
+
 #?(:clj  (defn q "Run a query over its inputs." [query & inputs]
            (if-let [db (first (filter other? inputs))]
              (-q db query inputs)
-             (apply d/q query inputs)))
-   :cljs (def q d/q))
+             (if-let [f (some answers-of inputs)]
+               (f query inputs)
+               (apply d/q query inputs))))
+   :cljs (defn q "Run a query over its inputs." [query & inputs]
+           (if-let [f (some answers-of inputs)]
+             (f query inputs)
+             (apply d/q query inputs))))
 
 #?(:clj  (defn pull "An entity's attributes, as `pattern` asks." [db pattern eid]
            (if (other? db) (-pull db pattern eid) (d/pull db pattern eid)))

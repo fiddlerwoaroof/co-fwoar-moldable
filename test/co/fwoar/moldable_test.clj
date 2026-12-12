@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.api]
+            [co.fwoar.moldable.cut :as cut]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
@@ -684,7 +685,7 @@
     (testing "a slot that holds a plain value is inspected through the views of the type the slot declares"
       (let [html (draw {:picked "=Grace"})
             [typed] (kids {:picked "=Grace"})]
-        (is (str/includes? html "<div class=\"ui-inspector\" data-type=\"name\">"))
+        (is (str/includes? html "<div class=\"ui-inspector\" data-type=\"name\" data-ref=\"=Grace\">"))
         (is (str/includes? html "data-pt=\"name\" data-pobj=\"Grace\" data-pvalue=\"1\">Grace</span>"))
         (is (str/includes? html "href=\"/people/grace\"") "its view's query was given the value")
         (is (= ["name-uses" "long-name" "any-value"] (map #(get % "tag") (get-in typed ["inspecting" "views"])))
@@ -725,11 +726,27 @@
         pane    (fn [props state] (reset! drawn []) (get-in (ui/panes snap (doc props) {:library library :state state}) ["root" "inspecting"]))]
     (try
       (is (empty? (ui/check (doc {:tab :tab}) library)))
-      (testing "with no slot for the tab, every view is drawn and the browser shows one: as it was"
+      (testing "with no slot for the tab, only the first view is worked out: another's panel comes empty and marked, and its tab is the command it was (ticket:c9519085)"
         (let [html (draw {} {})]
-          (is (= ["card" "line"] @drawn))
-          (is (str/includes? html "data-tab=\"person-line\" hidden>"))
-          (is (str/includes? html "data-command=\"[&quot;show-tab&quot;,&quot;person-card&quot;]\""))))
+          (is (= ["card"] @drawn))
+          (is (str/includes? html "<div class=\"ui-inspector\" data-type=\"person\" data-ref=\"ada\">") "it says which object: whoever draws another view asks for that one's")
+          (is (str/includes? html "data-tab=\"person-card\"><a class=\"ui-design-link"))
+          (is (str/includes? html "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"person-line\" hidden data-pending=\"1\"></div>"))
+          (is (str/includes? html "data-command=\"[&quot;show-tab&quot;,&quot;person-card&quot;]\""))
+          (is (str/includes? html "data-command=\"[&quot;show-tab&quot;,&quot;person-line&quot;]\""))))
+      (testing "another view is drawn apart, when it is chosen: what its panel holds"
+        (reset! drawn [])
+        (let [{:keys [html]} (ui/view-drawing snap (doc {}) {:library library :state {}} "ada" "person-line" nil)]
+          (is (= ["line"] @drawn) "and nothing else is worked out for it")
+          (is (= (str "<a class=\"ui-design-link mono\" title=\"Open this view in the designer, on this object\""
+                      " href=\"/ui/view:person-line?design=1&amp;object=ada\">✎ design this view</a><p>line</p>")
+                 html)))
+        (is (= {"tag" "person-line" "title" "Line"
+                "design" {"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-line" "=ada"]}}
+               (dissoc (:pane (ui/view-drawing snap (doc {}) {:library library :state {} :form :pane} "ada" "person-line" nil)) "pane"))
+            "for a port, the view as the inspector's pane lists it")
+        (is (nil? (ui/view-drawing snap (doc {}) {:library library :state {}} "ada" "no-such" nil)))
+        (is (nil? (ui/view-drawing snap (doc {}) {:library library :state {}} "nobody" "person-line" nil))))
       (testing "with one, only the view shown is drawn; a tab is a command that puts its view in the slot"
         (let [html (draw {:tab :tab} {})]
           (is (= ["card"] @drawn))
@@ -760,6 +777,68 @@
                  (get-in (ui/table {}) ["commands" "design-view"]))
               "only for a session that may design")))
       (finally (swap! ui/registry dissoc :test-mark)))))
+
+(deftest a-view-is-drawn-again-from-what-its-drawing-read
+  ;; ticket:c9519085 — a view an inspector did not work out is drawn where it is
+  ;; shown, from data: what the server's drawing of it read, and nothing else
+  (adapt!)
+  (let [asked   (atom [])
+        _       (ui/register! :test-said {:kind :text :doc "what a capability says of an object"
+                                          :needs #{:facts}
+                                          :props {:object {:type :object}}
+                                          :render (fn [{:keys [facts]} {:keys [object]} _]
+                                                    (str "<p class=\"said\">" (get (facts object) "said") "</p>"))})
+        library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:text "a person"]}
+                 :person-knows {:presents :person :title "Knows" :order 60
+                                :props {:object {:type :object :required true}}
+                                :sources {:known {:query '[:find ?k ?n :in $ ?p :where [?p :person/knows ?k] [?k :person/name ?n]]
+                                                  :inputs [[:prop :object]]}
+                                          :broken {:query '[:find ?x :where [(nope ?x)]]}}
+                                :layout [:stack
+                                         [:table {:source :known :title "Known"}]
+                                         [:table {:source :broken}]
+                                         [:test-said {:object [:prop :object]}]]}}
+        doc     {:ui/title "I" :ui/state {:who "ada"} :ui/layout [:inspector {:slot :who}]}
+        snap    {:db db :schema {} :built "now"}
+        given   {:facts (fn [ref] (swap! asked conj ref) {"said" (str "something of " ref)})}
+        opts    (fn [given] (merge given {:library library :state {}}))
+        direct  (:html (ui/view-drawing snap doc (opts given) "ada" "person-knows" nil))]
+    (try
+      (is (str/includes? direct "Grace"))
+      (is (str/includes? direct "<p class=\"said\">something of ada</p>"))
+      (is (str/includes? direct "query error"))
+      (reset! asked [])
+      (let [rec  (cut/recording snap given)
+            html (:html (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) "ada" "person-knows" nil))
+            data (cut/data rec)
+            ;; as it travels: JSON, and read again
+            sent (clojure.data.json/read-str (clojure.data.json/write-str data))
+            part (d/from-serializable (get-in sent ["snapshot" "db"]))
+            {rdb :db rgiven :given} (cut/replay {:db part :answers (get sent "answers")
+                                                 :calls (get sent "calls") :given (get sent "given")})]
+        (is (= direct html) "recording changes nothing of the drawing")
+        (is (= ["ada"] @asked))
+        (is (= ["facts"] (get sent "given")))
+        (is (nil? (get sent "problem")))
+        (testing "drawn from the data, it is the same drawing — and neither the graph nor the capability is asked again"
+          (reset! asked [])
+          (is (= direct (:html (ui/view-drawing {:db rdb :schema {} :built "now"} doc (opts rgiven) "ada" "person-knows" nil))))
+          (is (= [] @asked)))
+        (testing "a query is answered by what the whole graph gave, never run over the part"
+          (is (d/answering? rdb))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no answer to a query"
+                                (d/q '[:find ?e :where [?e :person/name "Ada"]] rdb)))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no answer to the capability facts"
+                                ((:facts rgiven) "grace"))))
+        (testing "what is carried is what was read: the entities asked for, whole"
+          (is (= "Ada" (:person/name (d/entity rdb (d/entid rdb [:person/id "ada"])))))
+          (is (<= (count (d/datoms rdb :eavt)) (count (d/datoms db :eavt))))))
+      (testing "what is not data is not carried: the recording says so, and the store answers with its drawing"
+        (let [rec (cut/recording snap {:facts (fn [_] {"said" (fn [] 1)})})]
+          (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) "ada" "person-knows" nil)
+          (is (string? (get (cut/data rec) "problem")))))
+      (finally (swap! ui/registry dissoc :test-said)))))
 
 (deftest a-value-that-says-its-kind-is-asked-for-through-the-view-that-edits-it
   (adapt!)

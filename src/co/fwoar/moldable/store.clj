@@ -14,6 +14,7 @@
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
+            [co.fwoar.moldable.cut :as cut]
             [co.fwoar.moldable.graph :as mg]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.routes :as routes]
@@ -282,6 +283,54 @@
         (seq (get out "problems"))
         (update "problems" into (for [{:keys [path message]} problems]
                                   {"path" (mapv pr-str path) "message" message})))))))
+
+(defn- frame-stamp
+  "What names the library and the schema a drawing made elsewhere is made with: the
+  same exactly while they are."
+  [texts schema]
+  (str (hash [texts schema])))
+
+(defn view
+  "One view of an object, apart from the rest of the UI called `name` (`copy`,
+  when given, a designer's working copy in its place) — what an :inspector did not
+  work out, asked for when it is chosen (co.fwoar.moldable.ui/view-drawing). Takes
+  what `page` takes, and `asked`: {:object (the ref; a plain value marked) :view (the
+  view's tag) :type (a plain value's presentation type) :draw? :have}. nil where
+  there is no such UI, object or view.
+
+  **It answers with the view's data, not its drawing**: what drawing it here read
+  (co.fwoar.moldable.cut: \"snapshot\" \"answers\" \"calls\" \"given\"), with the
+  document (\"source\") and \"stamp\", which names the \"frame\" it is drawn with
+  ({\"library\" {tag text} \"schema\"}) — left out for a caller that says it has
+  that one (:have). Whoever asked draws it, with the same code. With :draw?, or
+  where what was read is not data, it answers {\"html\"} instead: neither side is
+  made to draw."
+  [snapshot name copy given grant {:keys [object view type draw? have]}]
+  (let [text (if (str/blank? copy) (source name) copy)
+        doc  (when text (try (ui/parse text) (catch Exception _ nil)))]
+    (when (map? doc)
+      (let [{:keys [components]} (library)
+            [snapshot doc] (in-time snapshot doc given)
+            as    (when (ui/value? object) (some-> (not-empty (str type)) keyword))
+            opts  (fn [given*]
+                    (merge given* {:library   components
+                                   :authority (or (:authority (meta grant)) mg/*granted*)
+                                   :state     (into {} (for [[k v] given] [(keyword k) v]))}))]
+        (when (map? doc)
+          (binding [mg/*granted* (merge mg/*granted* grant)]
+            (if draw?
+              (when-let [{:keys [html]} (ui/view-drawing snapshot doc (opts *given*) (str object) (str view) as)]
+                {"html" html})
+              (let [rec (cut/recording snapshot *given*)]
+                (when-let [{:keys [html]} (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) (str object) (str view) as)]
+                  (let [data (cut/data rec)]
+                    (if (get data "problem")
+                      {"html" html}
+                      (let [texts (component-texts)
+                            stamp (frame-stamp texts (:schema snapshot))]
+                        (cond-> (assoc data "source" text "stamp" stamp)
+                          (not= stamp have) (assoc "frame" {"library" texts
+                                                             "schema"  (:schema snapshot)}))))))))))))))
 
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON

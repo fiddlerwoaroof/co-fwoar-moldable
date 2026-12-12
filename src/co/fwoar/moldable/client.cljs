@@ -359,6 +359,70 @@
                           (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
                           (when (.-stop sim) (.stop sim)))))))))))
 
+(def ^:private opaque-selector
+  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
+
+;; An inspector comes with only the view it shows worked out. Another's panel
+;; comes empty and marked (data-pending), and is drawn when its tab is chosen:
+;; the page's host draws it from the view's data, where it has the framework's
+;; renderer (`:view-html`), and the store is asked for its drawing where it has
+;; not. Neither is a new address or a new drawing of the UI: the tab chosen stays
+;; what the browser remembers, as it was when every view came drawn.
+
+(declare load-applicable!)
+
+(defonce ^{:private true :doc "What a panel drawn here was drawn of: panel -> the object and the state, as text."}
+  panel-drawn (js/WeakMap.))
+
+(defonce ^{:private true :doc "How many times the UI has been drawn: what a view drawn here read may be another after each (a fact written, a view molded)."}
+  drawings (atom 0))
+
+(defn- drawn-of
+  "What a view of the object an inspector shows is drawn of, as text: the object,
+  the state the UI is in, and which drawing of the UI it belongs to."
+  [inspector]
+  (str (dom/data inspector "ref") "\n" @drawings "\n"
+       (js/JSON.stringify (clj->js (into (sorted-map) (remove (comp nil? val) (:state @rt)))))))
+
+(defn- view-html
+  "One view of the object an inspector shows -> a promise of what its panel holds."
+  [inspector view]
+  (let [asked {:name   (:name @rt)
+               :source (or (:source @rt) "")
+               :state  (into {} (remove (comp nil? val) (:state @rt)))
+               :object (dom/data inspector "ref")
+               :view   view
+               :type   (dom/data inspector "type")}]
+    (if-let [f (:view-html @dom/host)]
+      (js/Promise.resolve (f asked))
+      (-> (dom/post-json (dom/api "ui-view") (assoc asked :draw true))
+          (.then (fn [out] (get out "html")))))))
+
+(defn- draw-panel!
+  "Draw the view a panel is for, of the object its inspector now shows. A panel
+  asked for again before it came is drawn once, with what was asked last."
+  [inspector panel]
+  (let [of (drawn-of inspector)]
+    (when (not= of (.get panel-drawn panel))
+      (.set panel-drawn panel of)
+      (when (dom/data panel "pending")
+        (dom/data! panel "pending" "asked")
+        (dom/draw! panel "<p class=\"g-empty ui-waiting\">…</p>"))
+      (-> (view-html inspector (dom/data panel "tab"))
+          (.then (fn [html]
+                   ;; (still there, and still wanted of this object in this state)
+                   (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                     (.removeAttribute panel "data-pending")
+                     (dom/draw! panel (or html "<p class=\"g-empty\">this view does not apply here</p>")
+                                {:opaque   opaque-selector
+                                 :replaced (fn [el] (hydrate! el true))})
+                     (load-applicable! (or (dom/closest panel ".ui-root") panel)))))
+          (.catch (fn [e]
+                    (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                      ;; (asked again the next time its tab is chosen)
+                      (.delete panel-drawn panel)
+                      (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))
+
 (defn- show-tab!
   "An inspector shows one of its views at a time."
   [inspector name remember?]
@@ -369,9 +433,15 @@
           (dom/class! b "active" (= name (dom/data b "tab"))))
         (doseq [panel (mine ".ui-tab-panel")]
           (set! (.-hidden panel) (not= name (dom/data panel "tab")))
-          (when (and (not (.-hidden panel)) (not (dom/data panel "hydrated")))
-            (dom/data! panel "hydrated" "1")
-            (hydrate! panel true)))
+          (when-not (.-hidden panel)
+            (cond
+              ;; not worked out yet, or drawn here: drawn, of what is shown now
+              (or (dom/data panel "pending") (.has panel-drawn panel))
+              (draw-panel! inspector panel)
+
+              (not (dom/data panel "hydrated"))
+              (do (dom/data! panel "hydrated" "1")
+                  (hydrate! panel true)))))
         (when remember?
           (swap! tabs assoc (dom/data inspector "type") name))))))
 
@@ -379,6 +449,18 @@
   (doseq [ins (if (dom/matches? root ".ui-inspector") [root] ($$ root ".ui-inspector"))]
     (when-let [first-tab ($ ins ".ui-tabs [data-tab]")]
       (show-tab! ins (or (@tabs (dom/data ins "type")) (dom/data first-tab "tab")) false))))
+
+(defn- refresh-panels!
+  "After the UI is drawn again: a panel drawn here is not in the new drawing, so
+  it is drawn again where it is showing (one that is hidden, when its tab is next
+  chosen): what it read may be another now."
+  [root]
+  (doseq [ins ($$ root ".ui-inspector")
+          panel ($$ ins ".ui-tab-panel")
+          :when (and (= ins (dom/closest panel ".ui-inspector"))
+                     (.has panel-drawn panel)
+                     (not (.-hidden panel)))]
+    (draw-panel! ins panel)))
 
 (defn load-applicable!
   "Ask the server which tested translators (a :when or a :value query) apply to
@@ -442,15 +524,13 @@
     (or (and (= name (get cur "name")) (or (= "ui" (get cur "kind")) (true? (get cur "ui"))))
         (and (listed?) (= name list-document)))))
 
-(def ^:private opaque-selector
-  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
-
 (defn apply-ui!
   "Apply a server or local UI response (`records` tree or `html` string) into
   `root` using CLIM keyed reconciliation, hydration, and column scroll alignment.
   (A designer trying its working copy draws the copy again with it.)"
   [root ui]
   (swap! rt assoc :state (get ui "state"))
+  (swap! drawings inc)
   ;; which of its commands that say :when apply in this state
   (when (contains? ui "tested")
     (swap! rt assoc :holds (get-in ui ["tested" "commands"] {})))
@@ -465,6 +545,7 @@
   ;; a drill-down grows to the right: keep its newest pane in view
   (doseq [cols ($$ root ".ui-columns")]
     (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
+  (refresh-panels! root)
   (load-applicable! root))
 
 (defn redraw!
