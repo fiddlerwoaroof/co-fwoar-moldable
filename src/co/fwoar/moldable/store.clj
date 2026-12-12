@@ -697,11 +697,25 @@
 (defn check
   "Every document's and component's problems -> [{:file :path :message} ...]:
   each well-formed document is drawn over `snapshot` as a test (nil: only read),
-  and a component with an example is run on it."
+  and a component with an example is run on it. Among them, marked `:warning`,
+  what is well formed and likely not meant (co.fwoar.moldable.ui/warnings): a
+  caller counts those apart, for they stop nothing."
   [snapshot]
   (let [{:keys [components problems]} (library)
         where (.getName (dir))]
     (concat
+     (for [[tag d] (sort-by key components)
+           p (ui/warnings (:layout d) [tag :layout])]
+       (assoc p :file (str where "/components")))
+     (for [n (names)
+           p (try (let [doc (ui/parse (source n))]
+                    (concat (ui/warnings (:ui/layout doc) [:ui/layout])
+                            (when (map? (:ui/components doc))
+                              (for [[tag d] (sort-by key (:ui/components doc))
+                                    p (ui/warnings (:layout d) [:ui/components tag :layout])]
+                                p))))
+                  (catch Exception _ nil))]
+       (assoc p :file (str where "/" n ".edn")))
      (for [p (ui/check-global-table)] (assoc p :file "table"))
      (for [p (ui/check-components)] (assoc p :file "components"))
      (for [p problems] (assoc p :file (str where "/components")))
