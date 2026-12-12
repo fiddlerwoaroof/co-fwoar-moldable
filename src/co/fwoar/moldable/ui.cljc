@@ -243,6 +243,21 @@
 
 (def ^:private state-ref? (partial form-ref? :state))
 
+;; `[:source name]` where text is wanted (a prop of type :string): the first value
+;; the source holds when the node is drawn — what an object holds now, read by a
+;; query (an entity gives its ref), nothing where the source has no row.
+(def ^:private source-ref? (partial form-ref? :source))
+
+(defn- prop-sources
+  "The sources a node's props read: each prop that names one (type :source in
+  `spec`) and each text prop written `[:source name]`."
+  [spec props]
+  (for [[k v] props
+        :let [s (cond (and (= :source (:type (spec k))) (keyword? v)) v
+                      (source-ref? v) (second v))]
+        :when s]
+    s))
+
 ;; ---------------------------------------------------------------- interaction
 
 (def root-type "The presentation type every entity's type is a subtype of." :entity)
@@ -1116,10 +1131,14 @@
     (let [[tag props kids] (node-parts node)
           spec  (props-of tag)
           props (reduce-kv (fn [m k v]
-                             (if (and (keyword? v) (renames v)
-                                      (or (= :source k) (= :source (:type (get spec k)))))
+                             (cond
+                               (and (keyword? v) (renames v)
+                                    (or (= :source k) (= :source (:type (get spec k)))))
                                (assoc m k (renames v))
-                               m))
+                               ;; text read from one of its own sources ([:source name])
+                               (and (source-ref? v) (renames (second v)))
+                               (assoc m k [:source (renames (second v))])
+                               :else m))
                            props props)]
       (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames) kids)))))
 
@@ -1218,15 +1237,13 @@
   "Slots read directly by a single expanded node (excluding its children and :from sources)."
   [tag props sources]
   (let [spec (props-of tag)]
-    (into (nested-state-slots props)
-          (mapcat (fn [[k v]]
-                    (case (:type (spec k))
-                      :slot   (when (keyword? v) #{v})
-                      :source (when-let [src (sources v)]
-                                (into (if (state-ref? (:query src)) #{(second (:query src))} #{})
-                                      (nested-state-slots (:inputs src))))
-                      nil))
-                  props))))
+    (-> (nested-state-slots props)
+        (into (for [[k v] props :when (and (= :slot (:type (spec k))) (keyword? v))] v))
+        (into (mapcat (fn [s]
+                        (when-let [src (sources s)]
+                          (into (if (state-ref? (:query src)) #{(second (:query src))} #{})
+                                (nested-state-slots (:inputs src)))))
+                      (prop-sources spec props))))))
 
 (defn- annotate-deps
   "Attach `:ui/deps` (`{:slots :sources :needs :provides? :region? :live?}`) bottom-up
@@ -1247,12 +1264,10 @@
                                                 :direct (direct-node-slots tag props sources)})))))]
           (walk-prov layout))
         from-sources (fn [tag props]
-                       (let [spec (props-of tag)]
-                         (for [[k v] props
-                               :when (= :source (:type (spec k)))
-                               :let [src (sources v)]
-                               :when (:from src)]
-                           (:from src))))
+                       (for [s (prop-sources (props-of tag) props)
+                             :let [src (sources s)]
+                             :when (:from src)]
+                         (:from src)))
         provider-slots
         (reduce (fn [acc _]
                   (into {}
@@ -1277,7 +1292,7 @@
                   annotated   (mapv walk-deps kids)
                   kids'       (mapv first annotated)
                   child-deps  (mapv second annotated)
-                  direct-srcs (set (for [[k v] props :when (and (= :source (:type (spec k))) (keyword? v))] v))
+                  direct-srcs (set (prop-sources spec props))
                   src-slots   (into #{}
                                     (mapcat (fn [s]
                                               (when-let [from (:from (sources s))]
@@ -1373,9 +1388,11 @@
   view that :edits that kind of value — named, so the value it holds is read under
   a name of its own — or, where no view edits the kind (or it says none), a
   `:field`; and the node says the live name that value is read under (`:live`).
-  `as` is the name: the node's own `:as`, else one made for it. -> the node."
+  `as` is the name: the node's own `:as`, else one made for it. -> the node.
+  With `:current` (a source) the view's value is that source's first, read when
+  it is drawn (`[:source name]`), not text written here."
   [props defs as]
-  (let [value   (:value props)
+  (let [value   (if (keyword? (:current props)) [:source (:current props)] (:value props))
         [tag d] (when (and (string? (:is props)) (seq (:is props))) (editing defs (:is props)))
         relation (when d (:relation (get (:sources d) (:value d))))
         child   (if (and d relation)
@@ -1525,7 +1542,8 @@
 
 (defn- prop-problem [type v]
   (case type
-    :string  (when-not (or (string? v) (state-ref? v)) "must be a string, or [:state slot] for the text a slot holds")
+    :string  (when-not (or (string? v) (state-ref? v) (source-ref? v))
+               "must be a string, or [:state slot] for the text a slot holds, or [:source name] for the first value a source holds")
     :number  (when-not (number? v) "must be a number")
     :numbers (when-not (and (sequential? v) (seq v) (every? #(and (number? %) (pos? %)) v))
                "must be a vector of positive numbers")
@@ -1578,6 +1596,8 @@
                :let [msg (case (:type (spec k))
                            :source  (when (and (keyword? v) (not (contains? sources v)))
                                       (str "no source " v " in :ui/sources"))
+                           :string  (when (and (source-ref? v) (not (contains? sources (second v))))
+                                      (str "no source " (second v) " in :ui/sources"))
                            :slot    (when (and (keyword? v) (not (contains? slots v)))
                                       (str "no slot " v " in :ui/state"))
                            :command (when (and (vector? v) (keyword? (first v)) (not (contains? commands (first v))))
@@ -2201,6 +2221,15 @@
 
 (declare grant draw)
 
+(defn- first-value
+  "The first value a source (a handle) holds, as text — an entity its ref — or
+  nil where it has no row, waits, or cannot run."
+  [source]
+  (when-not (:waiting source)
+    (let [row (try (first (:rows ((:records source)))) (catch #?(:clj Exception :cljs :default) _ nil))
+          v   (first row)]
+      (when (some? v) (str (if (map? v) (:ref v) v))))))
+
 (defn- hand
   "A node's props as its component is handed them: a handle where one names a
   source or a slot, the entity where one names an object."
@@ -2217,10 +2246,14 @@
                              (when (and (string? held) (not (value? held))) held))
                            v)
                  ;; text: as written, or the text a slot holds (a value, its mark dropped)
-                 :string (if (state-ref? v)
+                 :string (cond
+                           (state-ref? v)
                            (let [held (get (:state env) (second v))]
                              (when (some? held) (str (if (value? held) (subs held (count value-mark)) held))))
-                           v)
+                           ;; the first value a source holds, as it is drawn
+                           (source-ref? v)
+                           (first-value (source-handle env (second v) (get (:sources env) (second v))))
+                           :else v)
                  ;; a command: an argument written [:state slot] is what the slot holds
                  ;; (so a view's button can act on the object the view presents:
                  ;; [:change [:prop :object] …], the prop given as a slot)
@@ -4365,32 +4398,41 @@
                   "<template>" (row []) "</template>"
                   "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button></div>")))})
 
+;; What a value edited in place is changed from, as its command is given it: a
+;; plain value, tagged as one (text that begins with a mark is still text) — and
+;; where nothing is held, the empty text, which is an argument the command has
+;; (nothing at all would be one it lacks, and be asked for in a sheet).
+(defn- held-value [v] {"value" (str (or v ""))})
+
 (register! :edit
   {:kind :container
    :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded"
    :props {:is      {:type :string :doc "the kind of value it is: what the view that :edits it is found by (as a property's :is, a command argument's kind)"}
            :value   {:type :string :doc "the value as it stands, as written — or [:state slot] for what a slot holds"}
-           :command {:type :command :required true :doc "the command run when the value changes, the new value its last argument: [:set-slot :routes]"}
+           :current {:type :source :doc "in place of :value: a source whose first value is what is held now (an attribute of an object, read by a query). The view shows it as it is drawn, and the command is given it before the new value — what a change is from: [:edit {:is \"text\" :current :held :command [:change [:prop :object] \":task/detail\"]}] runs [:change object attribute held new]"}
+           :command {:type :command :required true :doc "the command run when the value changes, the new value its last argument — after the :current value, where that is given: [:set-slot :routes]"}
            :label   {:type :string :doc "a label before it"}
            :live    {:type :string :doc "the live name the edited value is read under: the framework's own, set when the document is expanded (name the node with :as to choose it: \"<as>/value\")"}}
    ;; a wrapper that names the live value and the command: the one listener issues
    ;; the command when the element holding that value changes
-   :render (fn [{:keys [draw]} {:keys [command label live]} children]
+   :render (fn [{:keys [draw]} {:keys [command label live current]} children]
              (str "<div class=\"ui-edit\""
                   (when live (str " data-edit-live=\"" (esc live) "\""))
-                  (when (vector? command) (str " data-edit-command=\"" (attr-json (plain command)) "\""))
+                  (when (vector? command)
+                    (str " data-edit-command=\"" (attr-json (plain (cond-> command current (conj (held-value (first-value current)))))) "\""))
                   ">"
                   (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
                   (apply str (map draw children))
                   "</div>"))
    ;; for a port: the name its child holds the value under (\"edits\"), the command
    ;; a new value runs (\"changed\") and the value as drawn (to tell a new one by)
-   :pane (fn [_ {:keys [command label live value]} _]
-           (cond-> {}
-             live              (assoc "edits" live)
-             (vector? command) (assoc "changed" (plain command))
-             (string? value)   (assoc "value" value)
-             label             (assoc "label" label)))})
+   :pane (fn [_ {:keys [command label live value current]} _]
+           (let [value (if current (first-value current) value)]
+             (cond-> {}
+               live              (assoc "edits" live)
+               (vector? command) (assoc "changed" (plain (cond-> command current (conj (held-value value)))))
+               (string? value)   (assoc "value" value)
+               label             (assoc "label" label))))})
 
 (defn- option-value
   "What a row's first column is as an option's value: an entity its ref, anything
@@ -4402,7 +4444,8 @@
   "What a menu begins on: the first value of `initial` (a source) where it is among
   `source`'s, else the first row's."
   [source initial]
-  (let [values (map (comp option-value first) (rows-of source))
+  (let [rows   (rows-of source)
+        values (map (comp option-value first) rows)
         want   (some-> initial rows-of ffirst option-value)]
     (or (some #{want} values) (first values))))
 
@@ -4427,9 +4470,10 @@
                                                                             (some? shown) shown
                                                                             (map? value)  (or (:title value) (:ref value))
                                                                             :else         value))}))]
-                                     {"gadget" (if command
+                                     {"gadget" (cond
                                                  ;; a menu that acts: it shows what is held now, and
                                                  ;; another choice runs the command with both
+                                                 command
                                                  (let [now  (when current (some-> (rows-of current) ffirst option-value))
                                                        held (when (some #(= now (get % "value")) options) now)]
                                                    (gadget "option-pane"

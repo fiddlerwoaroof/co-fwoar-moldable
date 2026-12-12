@@ -681,7 +681,7 @@
                                     ;; (the sheet that was asked about, if it is still asking)
                                     (when (and settled? el (identical? el (:el (:sheet @rt))))
                                       (settle-sheet! true))
-                                    false))))
+                                    false)))))
       ;; a field that completes among more than it holds, typed into: the store is
       ;; asked for what of its source fits the text, and the field's datalist is
       ;; drawn again with the answer — by its difference, the field untouched
@@ -773,26 +773,10 @@
   "Every field of a sheet that accepts only what it offers (data-strict) holds
   one of its choices — what was typed is replaced by the value it names — or is
   empty -> a promise of true. One that holds something else is marked
-  (aria-invalid), given the focus, and the answer is false. What a field offers
-  is its datalist's options; one that holds only some of them (data-complete-q)
-  is settled by the store, among all of them."
+  (aria-invalid), given the focus, and the answer is false (`choice-of`)."
   [sheet]
   (let [fields (if sheet (vec ($$ sheet "input[data-strict]")) [])
-        local  (fn [el typed]
-                 (interact/resolve-option
-                  (for [o (some-> (.-list el) (.-options) array-seq)]
-                    {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
-                  typed))
-        found  (fn [el]
-                 (let [typed (.-value el)]
-                   (cond
-                     (str/blank? typed) (js/Promise.resolve nil)
-                     (dom/data el "complete-q")
-                     (-> (field-options el {"text" typed "limit" 1 "resolve" true})
-                         (.then (fn [out] (get out "value")))
-                         ;; (not answered: among what it holds)
-                         (.catch (fn [_] (local el typed))))
-                     :else (js/Promise.resolve (local el typed)))))]
+        found  choice-of]
     (-> (js/Promise.all (clj->js (mapv found fields)))
         (.then (fn [values]
                  (let [bad (vec (for [[el value] (map vector fields (array-seq values))
@@ -1644,6 +1628,8 @@
                      ;; a value edited in place (:edit): when the element that holds it
                      ;; under the live name the wrapper says changes, the wrapper's command
                      ;; is issued with what it now holds last, a plain value
+                     ;; (a field that accepts only what it offers — an object chosen — is
+                     ;; settled first: the value what was typed names, or nothing is run)
                      (when-let [edit (dom/closest target "[data-edit-command]")]
                        (when-let [held (dom/closest target "[data-live]")]
                          (when (and (.contains edit held) (= (dom/data edit "edit-live") (dom/data held "live")))

@@ -554,7 +554,7 @@ try {
       click(sheet().querySelector(".ui-sheet-ok"));
       await until(() => slot("taken") === "star:57" && !bar());
       return [problems, made, slot("taken")]`),
-    [0, [true, 60], "star:57"]);
+    [0, [true, true, true, 50, true], "star:57"]);
 
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
