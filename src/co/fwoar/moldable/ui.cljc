@@ -1337,6 +1337,23 @@
           (update :sources (fn [m] (into {} (for [[k src] m]
                                              [k (cond-> src (= from (:from src)) (assoc :from as))]))))))))
 
+(declare editing live-name)
+
+(defn- edit-in-place
+  "An `[:edit {:is kind :value v :command c}]` node made whole: its child is the
+  view that :edits that kind of value — named, so the value it holds is read under
+  a name of its own — or, where no view edits the kind (or it says none), a
+  `:field`; and the node says the live name that value is read under (`:live`).
+  `as` is the name: the node's own `:as`, else one made for it. -> the node."
+  [props defs as]
+  (let [value   (:value props)
+        [tag d] (when (and (string? (:is props)) (seq (:is props))) (editing defs (:is props)))
+        relation (when d (:relation (get (:sources d) (:value d))))
+        child   (if (and d relation)
+                  [tag (cond-> {:as as} (and (contains? (:props d) :value) (some? value)) (assoc :value value))]
+                  [:field (cond-> {:as as} (some? value) (assoc :value value))])]
+    [:edit (-> props (dissoc :as) (assoc :live (live-name as (or relation :value)))) child]))
+
 (defn expand
   "Replace every composite instance in a document's layout with what it is made
   of -> {:doc (only code components left; the instances' sources added to
@@ -1403,6 +1420,14 @@
                     (if (and scoped? (vector? out))
                       (vary-meta out update :ui/scope (fnil conj []) (name tag))
                       out)))
+
+                ;; a value edited in place: the node is made whole here, where the views
+                ;; are at hand — its child the view that edits that kind of value
+                (and (= :edit tag) (empty? kids) (not (:live props)))
+                (let [as (if (keyword? (:as props)) (:as props) (keyword (str "edit-" (vswap! counter inc))))]
+                  (-> (edit-in-place props defs as)
+                      (walk (pop path) depth nil epath)
+                      mark))
 
                 :else
                 (let [kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
@@ -4271,6 +4296,33 @@
                   ;; a row to copy when one is added
                   "<template>" (row []) "</template>"
                   "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button></div>")))})
+
+(register! :edit
+  {:kind :container
+   :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded"
+   :props {:is      {:type :string :doc "the kind of value it is: what the view that :edits it is found by (as a property's :is, a command argument's kind)"}
+           :value   {:type :string :doc "the value as it stands, as written — or [:state slot] for what a slot holds"}
+           :command {:type :command :required true :doc "the command run when the value changes, the new value its last argument: [:set-slot :routes]"}
+           :label   {:type :string :doc "a label before it"}
+           :live    {:type :string :doc "the live name the edited value is read under: the framework's own, set when the document is expanded (name the node with :as to choose it: \"<as>/value\")"}}
+   ;; a wrapper that names the live value and the command: the one listener issues
+   ;; the command when the element holding that value changes
+   :render (fn [{:keys [draw]} {:keys [command label live]} children]
+             (str "<div class=\"ui-edit\""
+                  (when live (str " data-edit-live=\"" (esc live) "\""))
+                  (when (vector? command) (str " data-edit-command=\"" (attr-json (plain command)) "\""))
+                  ">"
+                  (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                  (apply str (map draw children))
+                  "</div>"))
+   ;; for a port: the name its child holds the value under (\"edits\"), the command
+   ;; a new value runs (\"changed\") and the value as drawn (to tell a new one by)
+   :pane (fn [_ {:keys [command label live value]} _]
+           (cond-> {}
+             live              (assoc "edits" live)
+             (vector? command) (assoc "changed" (plain command))
+             (string? value)   (assoc "value" value)
+             label             (assoc "label" label)))})
 
 (defn- option-value
   "What a row's first column is as an option's value: an entity its ref, anything

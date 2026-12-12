@@ -1540,6 +1540,15 @@
                        (when-not (dom/closest mem "dialog.ui-accepting-values")
                          (try (.setItem js/localStorage (dom/data mem "remember") (.-value mem))
                               (catch :default _ nil))))
+                     ;; a value edited in place (:edit): when the element that holds it
+                     ;; under the live name the wrapper says changes, the wrapper's command
+                     ;; is issued with what it now holds last, a plain value
+                     (when-let [edit (dom/closest target "[data-edit-command]")]
+                       (when-let [held (dom/closest target "[data-live]")]
+                         (when (and (.contains edit held) (= (dom/data edit "edit-live") (dom/data held "live")))
+                           (run-command! (conj (js->clj (js/JSON.parse (dom/data edit "edit-command")))
+                                               {"value" (.-value held)})
+                                         {} edit))))
                      (when-let [control (dom/closest target "[data-value-command]")]
                        (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
                                            ;; text typed into a field is a plain value, tagged as one

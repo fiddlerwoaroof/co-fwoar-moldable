@@ -862,6 +862,68 @@
         (is (= "option-pane" (get menu "class")))
         (is (= ["junior" "retired" "senior"] (map #(get % "value") (get menu "options"))))))))
 
+(deftest a-value-is-edited-in-place-through-the-view-that-edits-its-kind
+  (adapt!)
+  (let [snap {:db db :schema {}}
+        lib  {:rows-editor {:doc "rows" :edits "rows" :title "Rows"
+                            :props {:value {:type :string}}
+                            :value :edited
+                            :sources {:edited {:from :table :relation :value}}
+                            :layout [:grid {:as :table :rows [:prop :value] :columns ["a" "b"]}]}}
+        doc  {:ui/title "t"
+              :ui/state {:rows "=[[\"x\" \"y\"]]" :word "=hello" :other nil}
+              :ui/layout [:stack
+                          [:edit {:is "rows" :value [:state :rows] :command [:set-slot :rows] :label "Rows"}]
+                          [:edit {:value [:state :word] :command [:set-slot :word]}]
+                          [:edit {:is "no-such" :as :mine :value "as written" :command [:set-slot :other]}]]}
+        opts {:library lib :state (:ui/state doc)}
+        html (:html (ui/render snap doc opts))
+        edits (fn [node] (->> (tree-seq coll? seq node) (filter #(and (map? %) (= "edit" (get % "tag"))))))]
+    (testing "the node is made whole when the document is expanded: the view that edits the kind, named, in it"
+      (is (empty? (ui/check doc lib)))
+      (let [[_ a b c] (:ui/layout (:doc (ui/expand doc lib)))]
+        (is (= "edit-1/value" (:live (second a))))
+        (is (= [:grid {:as :edit-1 :rows [:state :rows] :columns ["a" "b"]}] (nth a 2)) "the view's own node holds the value, under the name")
+        (is (= [:field {:as :edit-3 :value [:state :word]}] (nth b 2)) "no kind said: a field")
+        (is (= [:edit {:is "no-such" :value "as written" :command [:set-slot :other] :live "mine/value"}
+                [:field {:as :mine :value "as written"}]]
+               c)
+            "a kind no view edits: a field; a name of the document's own")
+        (is (= (:doc (ui/expand doc lib)) (:doc (ui/expand (:doc (ui/expand doc lib)) lib))) "expanded again, it stays as it is")))
+    (testing "the browser is told the live value and the command a new one runs"
+      (is (str/includes? html (str "<div class=\"ui-edit\" data-edit-live=\"edit-1/value\" data-edit-command=\"[&quot;set-slot&quot;,&quot;rows&quot;]\">"
+                                   "<span class=\"ui-label\">Rows</span><div class=\"ui-grid\">"
+                                   "<input type=\"hidden\" class=\"ui-grid-value\" data-live=\"edit-1/value\" value=\"[[&quot;x&quot; &quot;y&quot;]]\"")))
+      (is (str/includes? html (str "<div class=\"ui-edit\" data-edit-live=\"edit-3/value\" data-edit-command=\"[&quot;set-slot&quot;,&quot;word&quot;]\">"
+                                   "<label class=\"ui-input ui-field\"><input type=\"text\" data-live=\"edit-3/value\" value=\"hello\"")))
+      (is (str/includes? html "data-edit-live=\"mine/value\" data-edit-command=\"[&quot;set-slot&quot;,&quot;other&quot;]\"")))
+    (testing "what the slot holds is what is shown: drawn again, the view begins on the new value"
+      (is (str/includes? (:html (ui/render snap doc (assoc-in opts [:state :word] "=goodbye")))
+                         "<input type=\"text\" data-live=\"edit-3/value\" value=\"goodbye\"")))
+    (testing "a port is told the same: the name the value is held under, the command, the value as drawn"
+      (let [tree (ui/panes snap doc opts)
+            [a b c] (edits (get tree "root"))]
+        (is (empty? (get tree "problems")))
+        (is (= ["edit-1/value" ["set-slot" "rows"] "[[\"x\" \"y\"]]" "Rows"] (map a ["edits" "changed" "value" "label"])))
+        (is (= {"class" "grid" "live" "edit-1/value" "value" "[[\"x\" \"y\"]]" "columns" [{"name" "a"} {"name" "b"}] "rows" [["x" "y"]]}
+               (get-in a ["children" 0 "gadget"])))
+        (is (= ["edit-3/value" ["set-slot" "word"] "hello"] (map b ["edits" "changed" "value"])))
+        (is (= ["text-field" "edit-3/value" "hello"] (map (get-in b ["children" 0 "gadget"]) ["class" "live" "value"])))
+        (is (= "mine/value" (get c "edits")))))
+    (testing "its command is one of the table's, and it takes no kind that is not a string"
+      (is (seq (ui/check (assoc doc :ui/layout [:edit {:value "x" :command [:no-such-command]}]) lib)))
+      (is (seq (ui/check (assoc doc :ui/layout [:edit {:value "x"}]) lib)) "a command is required")
+      (is (seq (ui/check (assoc doc :ui/layout [:edit {:is :rows :command [:set-slot :rows]}]) lib))))
+    (testing "in a composite: each instance's own name"
+      (let [lib (assoc lib :two {:doc "two" :props {} :layout [:stack [:edit {:command [:set-slot :word]}] [:edit {:command [:set-slot :word]}]]})
+            doc (assoc doc :ui/layout [:stack [:two] [:two]])
+            h   (:html (ui/render snap doc {:library lib :state (:ui/state doc)}))]
+        (is (empty? (ui/check doc lib)))
+        (is (= 4 (count (distinct (map second (re-seq #"data-edit-live=\"([^\"]+)\"" h)))))))))
+  (testing "the component is one a port draws, and says what it is for"
+    (is (not-any? #(= [:edit] (:path %)) (ui/check-components)))
+    (is (= :container (:kind (@ui/registry :edit))))))
+
 (deftest a-command-no-view-accepts-is-asked-for-by-its-signature
   (adapt!)
   (let [typed (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])
