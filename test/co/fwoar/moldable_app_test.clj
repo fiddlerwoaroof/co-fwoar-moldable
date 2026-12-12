@@ -132,7 +132,7 @@
             (is (contains? file ":object/id") "the framework's own attributes are kept with it"))
           (let [html (draw "schema" {})]
             (is (str/includes? html ":book/pages"))
-            (is (str/includes? html "data-command=\"[&quot;schema-remove&quot;,&quot;:book\\/pages&quot;]\"") "its own attribute can be taken away")
+            (is (str/includes? html "data-command=\"[&quot;schema-remove&quot;,&quot;:book/pages&quot;]\"") "its own attribute can be taken away")
             (is (not (str/includes? html "[&quot;schema-remove&quot;,&quot;:object/id&quot;]")) "the framework's cannot"))
           (is (re-matches #"\d{4}-assert\.json" (get (body (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":book/pages" "value" "657"}})) "file")))
           (post "/api/facts" {"assert" {"ref" "book:sicp" "attr" ":object/title" "value" "SICP"}})
@@ -142,7 +142,7 @@
               "a number where it reads as one; an object where the attribute holds one")
           (let [html (draw "facts" {"object" "=book:sicp"})]
             (is (str/includes? html "<td class=\"mono\">:book/pages</td><td>657</td>"))
-            (is (str/includes? html "[&quot;fact-retract&quot;,&quot;book:sicp&quot;,&quot;:book\\/pages&quot;,&quot;657&quot;]"))
+            (is (str/includes? html "[&quot;fact-retract&quot;,&quot;book:sicp&quot;,&quot;:book/pages&quot;,&quot;657&quot;]"))
             (is (str/includes? html "<option value=\":book/pages\">")))
           (post "/api/facts" {"retract" {"ref" "book:sicp" "attr" ":book/pages" "json" "657"}})
           (post "/api/facts" {"retract" {"ref" "book:sicp" "attr" ":book/author" "json" "[\":object/id\",\"ada\"]"}})

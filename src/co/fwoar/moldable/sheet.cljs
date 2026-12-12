@@ -11,6 +11,7 @@
   protocol: each is a live source of a component (data-live), read here when
   the sheet is accepted."
   (:require [clojure.string :as str]
+            [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc]]))
 
 (defn live-value
@@ -29,8 +30,8 @@
   it in the UI's tree, where the one listener hears it as it hears anything."
   [{:keys [title html ok describing? class]}]
   (let [sheet  (.createElement js/document "dialog")
-        cancel (esc (js/JSON.stringify #js ["sheet-cancel"]))
-        accept (esc (js/JSON.stringify #js ["sheet-accept"]))]
+        cancel (esc (json/write ["sheet-cancel"]))
+        accept (esc (json/write ["sheet-accept"]))]
     ;; a sheet that shows (an entity described) and asks nothing: closed, not accepted
     (set! (.-className sheet) (str (if describing? "ui-sheet ui-describing" "ui-sheet ui-accepting-values")
                                    (when class (str " " class))))
@@ -95,7 +96,7 @@
     (str/join
      (for [{:strs [command doc key]} entries]
        (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"" (esc command) "\""
-            " data-command=\"" (esc (js/JSON.stringify (clj->js ["palette-run" {"value" command}]))) "\">"
+            " data-command=\"" (esc (json/write ["palette-run" {"value" command}])) "\">"
             "<span class=\"ui-palette-doc\">" (esc doc) "</span>"
             "<span class=\"ui-palette-name mono\">" (esc command) "</span>"
             (when key (str "<kbd class=\"ui-palette-key mono\">" (esc key) "</kbd>"))
@@ -107,7 +108,7 @@
   [entries]
   (str "<label class=\"ui-input ui-field ui-palette-field\"><span class=\"ui-label\">command</span>"
        "<input type=\"text\" data-live=\"palette\" placeholder=\"its name, or what it does\""
-       " data-typing-command=\"" (esc (js/JSON.stringify #js ["palette-filter"])) "\""
+       " data-typing-command=\"" (esc (json/write ["palette-filter"])) "\""
        " spellcheck=\"false\" autocomplete=\"off\" /></label>"
        "<div class=\"ui-palette-list\">" (palette-items entries) "</div>"))
 

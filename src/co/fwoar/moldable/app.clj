@@ -40,6 +40,7 @@
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.store :as store]
+            [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.db :as d])
   (:import (java.io File)
@@ -246,7 +247,7 @@
       (let [m (try (json/read-str text) (catch Exception _ (throw (ex-info "that reads as neither JSON nor a list of attributes" {:status 400}))))]
         (when (map? m)
           (table (for [[k v] m, x (if (sequential? v) (if (seq v) v [""]) [v])]
-                   [(str k) (cond (nil? x) "" (coll? x) (json/write-str x) :else (str x))]))))
+                   [(str k) (cond (nil? x) "" (coll? x) (mjson/write x) :else (str x))]))))
 
       (and (seq lines) (every? #(re-matches #"[A-Za-z][A-Za-z0-9-]*(;[^:]*)?:.*" %) lines))
       (table (for [line lines
@@ -325,9 +326,9 @@
   [db ref? v]
   (if ref?
     (let [id (:object/id (d/entity db v))]
-      {"value" (or id (str "#" v)) "json" (json/write-str (if id [":object/id" id] v) :escape-slash false)})
+      {"value" (or id (str "#" v)) "json" (mjson/write (if id [":object/id" id] v))})
     {"value" (if (keyword? v) (str v) (str v))
-     "json"  (json/write-str (if (keyword? v) (str v) v) :escape-slash false :escape-unicode false)}))
+     "json"  (mjson/write (if (keyword? v) (str v) v))}))
 
 (defn facts-view
   "What the graph says of an object, for the :facts-of component, and what can be
