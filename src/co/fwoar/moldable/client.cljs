@@ -467,16 +467,27 @@
     (.scrollTo cols #js {:left (.-scrollWidth cols) :behavior "smooth"}))
   (load-applicable! root))
 
+(defonce ^{:private true
+           :doc "How many drawings have been asked for: an answer is drawn only if no
+  drawing was asked for after it."}
+  asked (atom 0))
+
 (defn redraw!
   "Draw the UI again in the current state, changing on the page what differs
   between the last drawing and this one (`dom/draw!`): what the state did not
   change is left as it is — a view's sort order, a dragged graph, a field being
   typed in. -> a promise. The state is put in the address as a step of the
-  history unless `push?` is false (the UI brought back as it was: `return!`)."
+  history unless `push?` is false (the UI brought back as it was: `return!`).
+
+  Only the drawing last asked for is drawn. The answers to two requests may come
+  in either order, and an answer carries the state it was drawn in: one that
+  arrived after the state had changed again would put the earlier state back —
+  for good, if it was the later to arrive."
   ([] (redraw! true))
   ([push?]
   (let [{:keys [name draw] hist :history} @rt
-        given (into {} (remove (comp nil? val) (:state @rt)))]
+        given (into {} (remove (comp nil? val) (:state @rt)))
+        turn  (swap! asked inc)]
     (if draw
       (draw given) ; a designer's working copy: it draws itself
       (do
@@ -497,7 +508,7 @@
               (.then
                (fn [ui]
                  (let [root (dom/mount ".ui-root")]
-                   (when (and root (showing? name))
+                   (when (and root (showing? name) (= turn @asked))
                      (apply-ui! root ui)))))
               (.catch (fn [e] (pointer-doc! (.-message e)))))))))))
 
@@ -1938,6 +1949,7 @@
   (dom/showing! {:kind "ui" :name name :label "moldable ui"})
   (route/current! "ui" nil)
   (swap! rt assoc :draw nil :source nil)
+  (swap! asked inc) ; a drawing asked for before this is not drawn over what this shows
   (leave!) ; whatever was showing is not, from now
   (if (and design? (not (str/blank? name)))
     (@designer name nil)
