@@ -300,6 +300,9 @@
     [:tab name]       show one of an inspector's views
     [:sort column]    sort a table by a column (again: the other way)
     [:explain]        have a model say what the view's query finds
+    [:design view object]
+                      open the designer on a view, over what is shown, with the
+                      object it is showing in hand (molding in place)
   and those that only move what is on the screen (no state):
     [:fold what]        fold away, or unfold, the list the gadget heads (it stays
                         so on the next page: `what` names the list)
@@ -322,6 +325,7 @@
    :tab              {:doc "show a view" :arity 1}
    :sort             {:doc "sort by a column" :arity 1}
    :explain          {:doc "explain the query" :arity 0}
+   :design           {:doc "open the designer on a view, with an object in hand" :arity 2}
    :import-data      {:doc "import a file's rows as it is mapped" :arity 2}
    :schema-set       {:doc "add or change an attribute of the graph" :arity 1}
    :schema-remove    {:doc "take an attribute away" :arity 1}
@@ -396,6 +400,10 @@
     :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     ;; (a model is asked: only for a session that may)
     :explain-view {:unlisted true :doc "Explain this view's query" :args [] :do [[:explain]] :ops ["ask"]}
+    ;; molding in place: the designer on the view an inspector shows, over the UI
+    ;; it is in (only for a session that may design)
+    :design-view  {:unlisted true :doc "Design this view" :args [[:view :any] [:object :any]]
+                   :do [[:design :view :object]] :ops ["design"]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
     :import-data  {:unlisted true :doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
                    :do [[:import-data :file :mapping]]}
@@ -1982,7 +1990,7 @@
      :cells    (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv #(views/esc (str %)) r)) (rows))})
      :entities (fn [] [])
      :records  (fn [] {:columns (:columns (data)) :rows (rows)})
-     :data     (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
+     :data     (fn [_ & _] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
      :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))
      :strings  (fn [] (mapv str (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows)))))))}))
 
@@ -2006,7 +2014,7 @@
      :cells     (fn [types] (views/cells snapshot text inputs types))
      :entities  (fn [] (:entities @col))
      :records   (fn [] (views/records snapshot text inputs))
-     :data      (fn [types] (views/data-cells snapshot text inputs types))
+     :data      (fn [types & [order]] (views/data-cells snapshot text inputs types order))
      :view-data (fn [view opts] (views/view-data snapshot text inputs view opts))
      :values    (fn [] (:values @col))
      :strings   (fn [] (:strings @col))})))
@@ -2035,9 +2043,12 @@
 (defn data-cells
   "A source's result as data for a port -> {:columns [...] :rows [[cell ...] ...]}:
   an entity as its presentation, a plain value as itself (see
-  co.fwoar.moldable.views/data-cells). `types` as for `cells`."
+  co.fwoar.moldable.views/data-cells). `types` as for `cells`; with `order`
+  ({:sort :desc :limit}) the rows a table so sorted shows, and :order, how it
+  stands (a component's own data is not sorted: it answers no :order)."
   ([source] (data-cells source nil))
-  ([source types] ((:data source) types)))
+  ([source types] ((:data source) types))
+  ([source types order] ((:data source) types order)))
 
 (defn first-values
   "The plain values in a source's first column, each once."
@@ -3697,57 +3708,93 @@
   (fn [env] (fn [file] (if-let [f (:import (:given env))] (f file) {"unsupported" true}))))
 
 (register! :import
-  {:kind :island
+  {:kind :control
    :doc "import data: takes a file — CSV, JSON, or a kind a plugin reads — and, for the file its slot holds, shows the mapping of its columns to attributes — a value, or a link to a thing of a type of its own; one or several — to correct and import. The mapping is the schema: what it names is declared with it"
    :props {:slot {:type :slot :required true :doc "the slot that holds the file being mapped (its name, as it was kept)"}}
    :needs #{:import}
-   :render (fn [{:keys [import]} {:keys [slot]} _]
-             (let [slot-name (name (:name slot))
-                   held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                   answer (import (or held ""))
-                   unsupported? (get answer "unsupported")
-                   {:strs [file count columns sample suggest] :as found} (when (and (seq held) (not unsupported?)) answer)
-                   option (fn [value label chosen]
-                            (str "<option value=\"" (esc value) "\"" (when (= value chosen) " selected") ">" (esc label) "</option>"))]
-               ;; (ui-part: drawn again when the slot changes — a file chosen)
-               (if unsupported?
-                 "<p class=\"g-empty\">data is not imported this way here</p>"
+   ;; what it draws, as gadgets: the one that takes a file (class \"file-chooser\":
+   ;; the file is given to the store to keep, and its command run with the name it
+   ;; was kept under last), and for a file held the mapping as a form — what each
+   ;; row is and is named and called by (\"head\"), then a row of fields for each
+   ;; column (\"columns\"), sent by one button (\"send\")
+   :prepare (fn [{:keys [import]} {:keys [slot]} _]
+              (let [slot-name (name (:name slot))
+                    held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
+                    answer (import (or held ""))
+                    unsupported? (get answer "unsupported")
+                    {:strs [file count columns sample suggest] :as found} (when (and (seq held) (not unsupported?)) answer)
+                    options (fn [& pairs] (vec (for [[value text] pairs] {"value" value "text" text})))]
+                (if unsupported?
+                  {"unsupported" true}
+                  (cond->
+                   {"slot" slot-name
+                    "choose" (gadget "file-chooser"
+                                     :label (if found "Another file…" "Choose a file: CSV, JSON, or a kind a plugin reads…")
+                                     :file ["set-slot" slot-name])}
+                    (and (seq held) (not found)) (assoc "missing" held)
+                    found
+                    (merge
+                     (let [mapped (get suggest "columns")
+                           {:strs [fields send]}
+                           (form "import" ["import-data" file] "Import"
+                                 (into [["type" "text-field" :label "each row is a" :value (get suggest "type") :code true]
+                                        ["id" "option-pane" :label "named by" :value (get suggest "id")
+                                         :options (conj (apply options (for [c columns] [c c])) {"value" "#" "text" "(its row number)"})]
+                                        ["title" "option-pane" :label "called by" :value (get suggest "title")
+                                         :options (into (options ["" "(nothing)"]) (apply options (for [c columns] [c c])))]]
+                                       (mapcat (fn [{:strs [column attr as use of many]}]
+                                                 [[(str "use:" column) "toggle-button" :label "keep" :value (boolean use)]
+                                                  [(str "attr:" column) "text-field" :label "attribute" :value attr :code true]
+                                                  [(str "as:" column) "option-pane" :label "read as" :value as
+                                                   :options (conj (apply options (for [k ["string" "long" "double" "bool" "date" "datetime"]] [k k]))
+                                                                  ;; not a value but a thing: an object of the type beside it, named by the cell
+                                                                  {"value" "ref" "text" "a link"})]
+                                                  [(str "of:" column) "text-field" :label "a link to a" :value (or of "") :code true]
+                                                  [(str "many:" column) "toggle-button" :label "several" :value (boolean many)]])
+                                               mapped)))]
+                       {"file" file "count" count
+                        "head" (subvec fields 0 3)
+                        "columns" (vec (map (fn [{:strs [column]} gadgets]
+                                              {"column" column "sample" (get sample column "") "fields" (vec gadgets)})
+                                            mapped (partition 5 (subvec fields 3))))
+                        "send" send}))))))
+   :html (fn [{:strs [unsupported choose missing file count head columns send]} _ _ _]
+           (let [option (fn [chosen {:strs [value text]}]
+                          (str "<option value=\"" (esc value) "\"" (when (= value chosen) " selected") ">" (esc text) "</option>"))
+                 select (fn [{:strs [field value options]}]
+                          (str "<select data-field=\"" (esc field) "\">" (apply str (map #(option value %) options)) "</select>"))
+                 check  (fn [{:strs [field value]} more]
+                          (str "<input type=\"checkbox\" data-field=\"" (esc field) "\"" (when value " checked") more ">"))]
+             ;; (ui-part: drawn again when the slot changes — a file chosen)
+             (if unsupported
+               "<p class=\"g-empty\">data is not imported this way here</p>"
                (str "<div class=\"ui-import ui-part\">"
-                    "<label class=\"ui-import-file\"><span>" (if found "Another file…" "Choose a file: CSV, JSON, or a kind a plugin reads…") "</span>"
+                    "<label class=\"ui-import-file\"><span>" (get choose "label") "</span>"
                     "<input type=\"file\" data-file-command=\""
-                    (attr-json ["set-slot" slot-name]) "\"></label>"
+                    (attr-json (get choose "file")) "\"></label>"
                     (cond
-                      found
-                      (str "<div class=\"ui-form ui-import-form\">"
-                           "<p class=\"ui-import-what mono\">" (esc file) " · " count " row" (when (not= 1 count) "s") "</p>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">each row is a</span>"
-                           "<input type=\"text\" data-field=\"type\" value=\"" (esc (get suggest "type")) "\" spellcheck=\"false\" autocomplete=\"off\"></label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">named by</span><select data-field=\"id\">"
-                           (apply str (for [c columns] (option c c (get suggest "id"))))
-                           (option "#" "(its row number)" (get suggest "id"))
-                           "</select></label>"
-                           "<label class=\"ui-input\"><span class=\"ui-label\">called by</span><select data-field=\"title\">"
-                           (option "" "(nothing)" (get suggest "title"))
-                           (apply str (for [c columns] (option c c (get suggest "title"))))
-                           "</select></label>"
-                           "<table class=\"ui-import-columns\"><thead><tr><th>keep</th><th>column</th><th>for example</th><th>attribute</th><th>read as</th><th>a link to a</th><th>several</th></tr></thead><tbody>"
-                           (apply str
-                                  (for [{:strs [column attr as use of many]} (get suggest "columns")]
-                                    (str "<tr><td><input type=\"checkbox\" data-field=\"use:" (esc column) "\"" (when use " checked") "></td>"
-                                         "<td>" (esc column) "</td>"
-                                         "<td class=\"mono\">" (esc (get sample column "")) "</td>"
-                                         "<td><input type=\"text\" data-field=\"attr:" (esc column) "\" value=\"" (esc attr) "\" spellcheck=\"false\" autocomplete=\"off\"></td>"
-                                         "<td><select data-field=\"as:" (esc column) "\">"
-                                         (apply str (for [k ["string" "long" "double" "bool" "date" "datetime"]] (option k k as)))
-                                         ;; not a value but a thing: an object of the type beside it, named by the cell
-                                         (option "ref" "a link" as)
-                                         "</select></td>"
-                                         "<td><input type=\"text\" class=\"ui-import-of\" data-field=\"of:" (esc column) "\" value=\"" (esc (or of "")) "\" spellcheck=\"false\" autocomplete=\"off\" title=\"the type of thing a link names (used when it is read as a link)\"></td>"
-                                         "<td><input type=\"checkbox\" data-field=\"many:" (esc column) "\"" (when many " checked") " title=\"the cell holds several values\"></td></tr>")))
-                           "</tbody></table>"
-                           "<button class=\"ui-button\" data-form-command=\"" (attr-json ["import-data" file]) "\">Import</button>"
-                           "</div>")
-                      (seq held) (str "<p class=\"g-empty\">" (esc held) " is not here to import</p>"))
+                      file
+                      (let [[type id title] head]
+                        (str "<div class=\"ui-form ui-import-form\">"
+                             "<p class=\"ui-import-what mono\">" (esc file) " · " count " row" (when (not= 1 count) "s") "</p>"
+                             "<label class=\"ui-input\"><span class=\"ui-label\">each row is a</span>"
+                             "<input type=\"text\" data-field=\"type\" value=\"" (esc (get type "value")) "\" spellcheck=\"false\" autocomplete=\"off\"></label>"
+                             "<label class=\"ui-input\"><span class=\"ui-label\">named by</span>" (select id) "</label>"
+                             "<label class=\"ui-input\"><span class=\"ui-label\">called by</span>" (select title) "</label>"
+                             "<table class=\"ui-import-columns\"><thead><tr><th>keep</th><th>column</th><th>for example</th><th>attribute</th><th>read as</th><th>a link to a</th><th>several</th></tr></thead><tbody>"
+                             (apply str
+                                    (for [{:strs [column sample] [use attr as of many] "fields"} columns]
+                                      (str "<tr><td>" (check use "") "</td>"
+                                           "<td>" (esc column) "</td>"
+                                           "<td class=\"mono\">" (esc sample) "</td>"
+                                           "<td><input type=\"text\" data-field=\"" (esc (get attr "field")) "\" value=\"" (esc (get attr "value")) "\" spellcheck=\"false\" autocomplete=\"off\"></td>"
+                                           "<td>" (select as) "</td>"
+                                           "<td><input type=\"text\" class=\"ui-import-of\" data-field=\"" (esc (get of "field")) "\" value=\"" (esc (get of "value")) "\" spellcheck=\"false\" autocomplete=\"off\" title=\"the type of thing a link names (used when it is read as a link)\"></td>"
+                                           "<td>" (check many " title=\"the cell holds several values\"") "</td></tr>")))
+                             "</tbody></table>"
+                             "<button class=\"ui-button\" data-form-command=\"" (attr-json (get send "activate")) "\">Import</button>"
+                             "</div>"))
+                      missing (str "<p class=\"g-empty\">" (esc missing) " is not here to import</p>"))
                     "</div>"))))})
 
 (declare element)
@@ -4100,30 +4147,70 @@
   (let [v (try (edn/read-string {:readers {}} (str text)) (catch #?(:clj Exception :cljs :default) _ nil))]
     (if (and (sequential? v) (every? sequential? v)) (mapv vec v) [])))
 
+(defn grid-value
+  "A grid's rows as they stand, as written (EDN: a vector of rows) — what the
+  :grid component provides, made of what its cells hold. `columns` are the
+  gadget's ([{\"name\" \"edn\"} ...]) and `rows` each row's cells as text: a cell
+  of a column of data is what its text reads as (the text itself where it does not
+  read), any other its text; a row's empty cells at its end are left out, and a
+  row with nothing in it is no row. (What the browser's script makes of the page:
+  co.fwoar.moldable.grid.)"
+  [columns rows]
+  (let [cell (fn [i text]
+               (let [text (str text)]
+                 (if (and (get (nth columns i nil) "edn") (seq (str/trim text)))
+                   (try (edn/read-string {:readers {}} text)
+                        (catch #?(:clj Exception :cljs :default) _ text))
+                   text)))]
+    (g/print-form
+     (vec (for [row rows
+                :let [kept (loop [cells (vec (map-indexed cell row))]
+                             (if (and (seq cells) (let [c (peek cells)] (or (nil? c) (= "" c))))
+                               (recur (pop cells))
+                               cells))]
+                :when (seq kept)]
+            kept)))))
+
 (register! :grid
-  {:kind :island
+  {:kind :control
    :doc "rows to edit: a table with a box in every cell, a ✕ to take a row out and a button to add one. Its rows stay in the browser: it provides them as written (:value, EDN: a vector of rows) to whatever reads it — a view that :edits a kind of value. A column is a name, or [name :edn] for one whose cells hold data and not text; a row's empty cells at its end are left out"
    :props {:columns {:type :value :required true :doc "the columns: [name ...], a column whose cells are data as [name :edn]"}
            :rows    {:type :string :doc "the rows to begin with, as written: [[cell ...] ...]"}}
    :provides {:value {:doc "the rows as they now stand, as written (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [rows]} _] (if (seq rows) [[rows]] []))}}
-   :render (fn [_ {:keys [columns rows as]} _]
-             (let [cols  (vec (for [c columns] (if (sequential? c) {:name (str (first c)) :edn (= :edn (second c))} {:name (str c)})))
-                   rows  (read-rows rows)
-                   cell  (fn [{:keys [edn]} v]
-                           (str "<td><input type=\"text\" spellcheck=\"false\" autocomplete=\"off\"" (when edn " data-edn")
-                                " value=\"" (esc (cond (nil? v) "" edn (g/print-form v) :else (str v))) "\" /></td>"))
-                   row   (fn [r] (str "<tr>" (apply str (map-indexed (fn [i c] (cell c (nth r i nil))) cols))
-                                      "<td><button type=\"button\" class=\"ui-grid-remove\" data-grid-remove title=\"take this row out\">✕</button></td></tr>"))]
-               (str "<div class=\"ui-grid\">"
-                    ;; the rows as written: what the script keeps up to date and a reader takes
-                    "<input type=\"hidden\" class=\"ui-grid-value\"" (when as (str " data-live=\"" (esc (live-name as :value)) "\""))
-                    " value=\"" (esc (g/print-form rows)) "\" />"
-                    "<table><thead><tr>" (apply str (for [c cols] (str "<th>" (esc (:name c)) "</th>"))) "<th></th></tr></thead>"
-                    "<tbody>" (apply str (map row rows)) "</tbody></table>"
-                    ;; a row to copy when one is added
-                    "<template>" (row []) "</template>"
-                    "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button></div>")))})
+   ;; a gadget of a class of its own: its columns, each row's cells as the text in
+   ;; their boxes, and the rows as written — what it holds, under its live name,
+   ;; until a cell is changed (a port then makes them again: `grid-value`)
+   :prepare (fn [_ {:keys [columns rows as]} _]
+              (let [cols (vec (for [c columns]
+                                (if (sequential? c)
+                                  (cond-> {"name" (str (first c))} (= :edn (second c)) (assoc "edn" true))
+                                  {"name" (str c)})))
+                    rows (read-rows rows)]
+                {"gadget" (gadget "grid"
+                                  :columns cols
+                                  :rows (vec (for [r rows]
+                                               (vec (map-indexed (fn [i {:strs [edn]}]
+                                                                   (let [v (nth r i nil)]
+                                                                     (cond (nil? v) "" edn (g/print-form v) :else (str v))))
+                                                                 cols))))
+                                  :value (g/print-form rows)
+                                  :live (when as (live-name as :value)))}))
+   :html (fn [{{:strs [columns rows value live]} "gadget"} _ _ _]
+           (let [cell (fn [{:strs [edn]} text]
+                        (str "<td><input type=\"text\" spellcheck=\"false\" autocomplete=\"off\"" (when edn " data-edn")
+                             " value=\"" (esc text) "\" /></td>"))
+                 row  (fn [r] (str "<tr>" (apply str (map-indexed (fn [i c] (cell c (nth r i ""))) columns))
+                                   "<td><button type=\"button\" class=\"ui-grid-remove\" data-grid-remove title=\"take this row out\">✕</button></td></tr>"))]
+             (str "<div class=\"ui-grid\">"
+                  ;; the rows as written: what the script keeps up to date and a reader takes
+                  "<input type=\"hidden\" class=\"ui-grid-value\"" (when live (str " data-live=\"" (esc live) "\""))
+                  " value=\"" (esc value) "\" />"
+                  "<table><thead><tr>" (apply str (for [c columns] (str "<th>" (esc (get c "name")) "</th>"))) "<th></th></tr></thead>"
+                  "<tbody>" (apply str (map row rows)) "</tbody></table>"
+                  ;; a row to copy when one is added
+                  "<template>" (row []) "</template>"
+                  "<button type=\"button\" class=\"ui-button ui-grid-add\" data-grid-add>+ row</button></div>")))})
 
 (defn- option-value
   "What a row's first column is as an option's value: an entity its ref, anything
@@ -4452,11 +4539,20 @@
                                                                               "</p>"))})}))
                                     {:keys [html rows]} (render-view source "table" opts)]
                                 (if (zero? rows) no-results html))))))
-   :pane (fn [ctx {:keys [source title presents columns views]} _]
+   :pane (fn [ctx {:keys [source title presents columns views sort]} _]
            (let [types (when presents (mapv #(when % (name %)) presents))
-                 per   (column-views views)]
+                 per   (column-views views)
+                 ;; held in a slot, how the table stands is the document's: the pane
+                 ;; carries the rows the drawing shows, in its order, and the gadgets
+                 ;; that change it (its headings, "more") — a port sorts nothing itself
+                 slot  (when (and per sort) (name (:name sort)))]
              (cond-> (view-pane source (fn [source]
-                                         (let [{:keys [rows] cols :columns} (data-cells source types)]
+                                         (let [{:keys [rows order] cols :columns}
+                                               (if slot
+                                                 (data-cells source types (merge {:limit view-rows} (table-order sort)))
+                                                 (data-cells source types))
+                                               {:keys [col desc shown total]} order]
+                                          (cond->
                                            {"columns" (vec (map-indexed (fn [i c] (if-let [h (when (sequential? columns) (nth columns i nil))]
                                                                                     (str h) c))
                                                                         cols))
@@ -4472,7 +4568,17 @@
                                                                        (cond-> cell
                                                                          found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
                                                                    row)))
-                                                           rows))})))
+                                                           rows))}
+                                            ;; (a component's own data answers no order: it is as it was)
+                                            (and slot order)
+                                            (assoc "order" (cond-> {"column" col "desc" desc "shown" shown "total" total
+                                                                    ;; a heading: sorted by its column (the other way if it is already)
+                                                                    "heads" (vec (for [i (range (count cols))]
+                                                                                   (gadget "push-button"
+                                                                                           :activate ["set-slot" slot (order-value i (and (= i col) (not desc)) nil)])))}
+                                                             (> total shown)
+                                                             (assoc "more" (gadget "push-button" :label "more"
+                                                                                   :activate ["set-slot" slot (order-value col desc (+ shown view-rows))]))))))))
                title (assoc "title" title))))})
 
 (defn- render-as
@@ -4809,11 +4915,13 @@
   object, and then \"problem\" says so as data ({\"kind\" \"missing\" \"ref\" \"message\"}).
   A plain value is inspected as a presentation of `as` (its slot's type). Where
   a slot holds which view is shown (`tab`), only that view has a \"pane\", and
-  \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. (The
-  designer's links are the web's: a port leaves them out.)"
+  \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. A
+  view that can be molded where it is has \"design\", a gadget whose command opens
+  the designer on it with this object in hand — what the web's \"✎ design this
+  view\" link does. (The link to a new view is the web's still.)"
   ([inspect ref as] (inspect-pane inspect ref as nil))
   ([inspect ref as tab]
-  (let [{:keys [type presentation views problem]} (inspect ref as)
+  (let [{:keys [type presentation views problem designable?]} (inspect ref as)
         shown (when tab (view-shown views tab))]
     (cond-> {"ref" ref
              ;; where a slot says which is shown, only that one's pane is made
@@ -4821,6 +4929,8 @@
                            (fn [i {:keys [tag title doc] make :pane}]
                              (cond-> {"tag" (name tag) "title" (str title)}
                                (or (nil? tab) (= i shown)) (assoc "pane" (make))
+                               designable? (assoc "design" (gadget "push-button" :label "design this view"
+                                                                   :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
                                doc (assoc "doc" doc)))
                            views))}
       type    (assoc "type" (name type) "object" presentation)

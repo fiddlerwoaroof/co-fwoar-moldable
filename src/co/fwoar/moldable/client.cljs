@@ -523,6 +523,11 @@
       ;; commands are the application's)
       "show-ui"   (do (show (str (plain a))) (done false))
 
+      ;; molding in place: the designer on a view, with the object in hand — the
+      ;; address the inspector's "✎ design this view" link has, so it opens over the
+      ;; UI that is showing (`set-aside!`)
+      "design"   (do (dom/navigate! (str (dom/ui-href (str "view:" (plain a))) "?design=1&object=" (enc (str (plain b)))))
+                     (done false))
       ;; a link that presents the object goes where it links (a section of the page)
       "navigate" (do (when-let [o (object a)]
                        (let [href (or (when (and at (= "A" (.-tagName at)) (= o (dom/data at "pobj")))
