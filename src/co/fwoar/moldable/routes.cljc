@@ -67,6 +67,16 @@
             (recur (rest parts) end (assoc caught (:param part) (subs path at end))))))
       (when (= at (count path)) caught))))
 
+(defn- own-key
+  "What a route at a fixed address is called among what is being shown: for a
+  pattern that catches nothing (no {…} part), \"route:<its last segment>\" —
+  \"/m/ingest\" is \"route:ingest\" — and nil for any other, and for one with no
+  segment to be called by (\"/\")."
+  [parts]
+  (when (every? string? parts)
+    (let [segment (last (remove #(= "" %) (str/split (apply str parts) #"/")))]
+      (when (seq segment) (str "route:" segment)))))
+
 (defn match
   "The route an address's path fits -> {:command :params {name text}}, or nil."
   [table path]
@@ -74,6 +84,15 @@
           (when-let [caught (fits parts path)]
             {:command command :params (merge fixed caught)}))
         table))
+
+(defn own
+  "What the route an address's path fits is itself called, among what is being
+  shown, where its address is fixed (`own-key`: \"route:ingest\" for a row
+  \"/m/ingest\"); nil where the route catches part of the path, has no segment
+  to be called by, or no route fits."
+  [table path]
+  ;; the first route that fits is the one taken, whether or not it has a name
+  (first (some (fn [{:keys [parts]}] (when (fits parts path) [(own-key parts)])) table)))
 
 (defn- encode-component
   "A piece of an address, percent-encoded as a browser's encodeURIComponent does."
@@ -111,18 +130,25 @@
 
 (defn current-rows
   "The router's live data — what is being shown — as rows [key kind path]: given
-  {\"ref\" (the page shown) \"part\" (the part of the application it belongs to)
-  \"kind\" \"name\" (a UI's, where kind is \"ui\") \"path\"}, any of them nil,
-  a row keyed by the page's ref, one keyed \"ui:<name>\" where a UI is shown (the
-  list of UIs is \"ui:\"), and one keyed \"route:<part>\" — in that order, the most
-  particular first. Whatever follows the router marks its own row by these keys:
-  the browser's router publishes them (co.fwoar.moldable.route/current!), and a
-  native port's core says the same (co.fwoar.moldable-native.loop/current)."
-  [{:strs [ref part kind name path]}]
-  (cond-> []
-    (seq ref)     (conj [ref kind path])
-    (= "ui" kind) (conj [(str "ui:" name) "ui" nil])
-    (seq part)    (conj [(str "route:" part) kind path])))
+  {\"route\" (what the route the address fits is called, where its address is
+  fixed: `own`) \"ref\" (the page shown) \"part\" (the part of the
+  application it belongs to) \"kind\" \"name\" (a UI's, where kind is \"ui\")
+  \"path\"}, any of them nil, a row keyed by the route's own name, one by the
+  page's ref, one keyed \"ui:<name>\" where a UI is shown (the list of UIs is
+  \"ui:\"), and one keyed \"route:<part>\" — in that order, the most particular
+  first, each key once. Whatever follows the router marks its own row by these
+  keys — where it has several of them, the first: the browser's router publishes
+  them (co.fwoar.moldable.route/current!), and a native port's core says the same
+  (co.fwoar.moldable-native.loop/current)."
+  [{:strs [route ref part kind name path]}]
+  (let [rows (cond-> []
+               (seq route)   (conj [route kind path])
+               (seq ref)     (conj [ref kind path])
+               (= "ui" kind) (conj [(str "ui:" name) "ui" nil])
+               (seq part)    (conj [(str "route:" part) kind path]))]
+    (first (reduce (fn [[out seen] [k :as row]]
+                     (if (seen k) [out seen] [(conj out row) (conj seen k)]))
+                   [[] #{}] rows))))
 
 ;; ------------------------------------------------- the table of a document
 

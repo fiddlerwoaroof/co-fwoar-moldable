@@ -3766,17 +3766,18 @@
 
 (register! :links
   {:kind :control
-   :doc "a row of links between screens (a navigation), as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked"
+   :doc "a row of links between screens (a navigation), as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked: of the links the source names, the one its rows name first (the most particular)"
    :props {:items   {:type :value :required true :doc "the links: [[label address key] ...]; a key is what the followed source calls it (\"route:index\")"}
            :follows {:type :source :doc "a live source of what is being shown: the :router's :current"}}
    ;; its items are in its props: a port draws each as a link it follows
    :prepare (fn [_ {:keys [follows]} _]
               (cond-> {} (:live follows) (assoc "follows" (:live follows))))
    :html (fn [{:strs [follows]} _ {:keys [items]} _]
-           (element "nav" nil false
+           ;; the row of links is the follower, each link a row of it: of the links the
+           ;; followed source names, only the most particular is marked
+           (element "nav" (when follows {"data-follows" follows}) false
             (apply str (for [[label address k] items]
                         (str "<a href=\"" (esc address) "\""
-                             (when follows (str " data-follows=\"" (esc follows) "\""))
                              (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>")))))})
 
 ;; The toolbar. What is in a bar is not written in the document that places it:
