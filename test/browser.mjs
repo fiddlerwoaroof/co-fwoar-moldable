@@ -209,9 +209,9 @@ try {
   check("the designer opened from a screen is over it; left with changes unsaved, a sheet asks first — not the browser — and the screen is there again",
     await page(`const link = await until(() => document.querySelector("h1 a.ui-design-link")); window.confirm = () => { window.__confirmed = true; return true; };
       click(link); await until(() => document.querySelector("#ud-canvas .ui-node") && document.querySelector("#ud-status").textContent === "saved");
-      const over = [!!document.querySelector("#article > .ui-over > .ud"), document.querySelector("#ud-close").getAttribute("href")];
+      const over = [!!document.querySelector("#article > .ui-over > .ud"), udTestState().close];
       click(document.querySelector("[data-add=text]")); await until(() => document.querySelector("#ud-status").textContent === "unsaved changes");
-      click(document.querySelector("#ud-close")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
+      click(document.querySelector(".ud-bar [data-key=designer-close]")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
       if (!sheet) return ["no sheet asked"];
       click(sheet.querySelector(".ui-sheet-ok")); await until(() => !document.querySelector(".ud") && document.querySelector(".ui-root"));
       return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-over")]`),
