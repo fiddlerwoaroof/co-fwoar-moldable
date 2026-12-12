@@ -602,6 +602,28 @@
                             r)))
                     rows)}))
 
+(defn row-options
+  "What a field or a menu offers, from a result's rows as `records` gives them
+  -> [{\"value\" \"text\"} ...]: the first column is the value (an entity gives
+  its ref), the second what it is called (an entity's title where there is none).
+  In the order of what they are called: found as they are read."
+  [rows]
+  (vec (sort-by (juxt #(str/lower-case (get % "text")) #(get % "value"))
+                (for [[v shown] rows
+                      :let [value (if (map? v) (:ref v) v)]
+                      :when (some? value)]
+                  {"value" (str value)
+                   "text"  (str (cond (some? shown) (if (map? shown) (or (:title shown) (:ref shown)) shown)
+                                      (map? v)      (or (:title v) (:ref v))
+                                      :else         v))}))))
+
+(defn options
+  "What a query's result offers a field that completes to it (`row-options` of
+  its `records`) — none where the query cannot run."
+  [snapshot src inputs]
+  (row-options (try (:rows (records snapshot src inputs))
+                    (catch #?(:clj Exception :cljs :default) _ nil))))
+
 (defn- entity-presentation
   "An entity as a port draws and points at it: the presentation the browser's
   command loop knows (\"object\" \"type\" \"eid\", \"also\" its computed types), with

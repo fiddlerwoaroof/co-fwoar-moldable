@@ -676,7 +676,9 @@
                           @snap (get q "command") (json-map (get q "args"))
                           ;; the command's signature, where the port sends it: with
                           ;; it a command no view accepts still has a sheet
-                          {:specs (store/arg-specs (get q "specs")) :doc (not-empty (get q "doc"))})]
+                          {:specs (store/arg-specs (get q "specs")) :doc (not-empty (get q "doc"))
+                           ;; the document it is run in: its own types are read from it
+                           :ui (not-empty (get q "ui"))})]
               (respond-json 200 out)
               (respond-json 404 {"error" "no view accepts that command"}))
             (= uri "/api/ui-editor")

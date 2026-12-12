@@ -299,22 +299,35 @@
                        v))
       (mapv vec v))))
 
+(defn- asked-in
+  "What a sheet's types are read from: the types the UI document called `name`
+  declares for itself ({:ui/types …}), or nil where there is no such document or
+  it declares none."
+  [name]
+  (when-let [types (some-> (not-empty (str name)) source
+                           (as-> text (try (ui/parse text) (catch Exception _ nil)))
+                           :ui/types)]
+    (when (map? types) {:ui/types types})))
+
 (defn accept
   "The view that gathers `command`'s arguments, drawn for a sheet -> {\"title\"
   \"html\" \"args\" {argument live-source-name}}, or nil when no view accepts the
   command. `supplied` is the arguments it already has ({\"argument\" value}).
   `asked` may give the command's arguments (:specs [[name type] ...]) and what it
   is called (:doc): then a command no view accepts is asked for in the sheet its
-  signature makes (`co.fwoar.moldable.ui/signature-view`), and the answer is not nil."
+  signature makes (`co.fwoar.moldable.ui/signature-view`), and the answer is not nil.
+  It may also name the UI document the command is run in (:ui): an argument whose
+  type only that document declares (`:ui/types`) is then asked for as its
+  supertypes there are — by the view that accepts one of them."
   ([snapshot command supplied] (accept snapshot command supplied nil))
-  ([snapshot command supplied {:keys [specs] cmd-doc :doc}]
+  ([snapshot command supplied {:keys [specs ui] cmd-doc :doc}]
   (let [{:keys [components]} (library)]
     (when-let [{:keys [title doc args]}
                (if-let [[tag d] (ui/accepting components command)]
                  (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  ;; no view accepts it: the sheet its signature makes
                  (when (seq specs)
-                   (ui/signature-view (:db snapshot) nil specs
+                   (ui/signature-view (:db snapshot) (asked-in ui) specs
                                       (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                       (or cmd-doc (str command))
                                       ;; a value that says its kind: through the view that edits it
@@ -330,7 +343,9 @@
   ([snapshot command supplied] (accept-panes snapshot command supplied nil))
   ([snapshot command supplied asked]
   (let [{:keys [components]} (library)]
-    (ui/accept-panes snapshot components command supplied (merge *given* (select-keys asked [:specs :doc]))))))
+    (ui/accept-panes snapshot components command supplied
+                     (cond-> (merge *given* (select-keys asked [:specs :doc]))
+                       (asked-in (:ui asked)) (assoc :types (asked-in (:ui asked))))))))
 
 (defn editor
   "The view that edits a kind of value, drawn with the value as it stands (as

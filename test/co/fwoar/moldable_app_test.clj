@@ -569,6 +569,35 @@
         (is (str/includes? html "data-pt=\"item\""))
         (is (str/includes? html "data-pobj=\"item:2\""))
         (is (not (str/includes? html ":item/secret"))))
+      ;; ticket:c425d2f6 — what a completing field asks as it is typed, and a sheet
+      ;; told the document its command is run in
+      (testing "the graph function `options` answers what of a query's result fits what was typed, and settles it"
+        (let [ask (fn [opts] (get (body (get* "/api/graph" (str "fn=options&args=" (java.net.URLEncoder/encode
+                                                                                   (json/write-str ["[:find ?e :where [?e :object/type \"item\"]]" [] opts]) "UTF-8"))))
+                                  "result"))]
+          (is (= {"options" [{"value" "item:2" "text" "Crate"}] "total" 1} (ask {"text" "cra"})))
+          (is (= 2 (get (ask {}) "total")))
+          (is (= "item:1" (get (ask {"text" "bottle" "resolve" true}) "value")))
+          (is (nil? (get (ask {"text" "bott" "resolve" true}) "value")))))
+      (testing "a sheet told the document its command is run in knows the types only that document declares"
+        (spit (io/file root "ui" "components" "an-item.edn")
+              (pr-str '{:accepts {:type :item}
+                        :props   {:label {:type :string}}
+                        :sources {:items {:query [:find ?e :where [?e :object/type "item"]]}
+                                  :picked {:from :chosen :relation :value}}
+                        :value   :picked
+                        :layout  [:menu {:as :chosen :source :items :label [:prop :label]}]}))
+        (spit (io/file root "ui" "crates.edn")
+              (pr-str '{:ui/types {:crate {:isa :item}}
+                        :ui/commands {:ship {:doc "Ship it" :args [[:what :crate]] :do [[:describe :what]]}}
+                        :ui/layout [:stack]}))
+        (let [sheet (fn [more] (body (get* "/api/ui-accept" (str "command=&args=%7B%7D&doc=Ship&specs="
+                                                                 (java.net.URLEncoder/encode (json/write-str [["what" "crate"]]) "UTF-8") more))))]
+          (is (str/includes? (get (sheet "") "html") "<input type=\"text\" data-live=\"arg-0/value\"") "not told: a field")
+          (is (str/includes? (get (sheet "&ui=crates") "html") "<select") "told: the view that accepts an item")
+          (is (= {"what" "arg-0.chosen/value"} (get (sheet "&ui=crates") "args")))
+          (is (= "option-pane" (get-in (sheet "&ui=crates&format=panes") ["root" "children" 0 "gadget" "class"])))
+          (is (str/includes? (get (sheet "&ui=no-such-document") "html") "<input type=\"text\"") "a document there is not: as untold")))
       (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
             draw (fn [name state] (get (body (get* (str "/api/ui/" name) (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html"))
             txid (ffirst (q "[:find ?id :where [?t :object/id ?id] [?t :object/type \"transaction\"]]"))]
