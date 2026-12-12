@@ -1704,11 +1704,13 @@
     (is (empty? (ui/check doc lib)))
     (testing "what a bar holds is found in the table: the commands that name a group, by group then order, the frame's own last"
       (is (= ["ask-it" "sweep" "tidy" "command-palette"] (names rows)))
-      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false]
+      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false "⇧⌘T" "Ctrl+Shift+T"]
              (first (filter #(= "tidy" (first %)) rows)))
-          "its short label, what it does and its chord both ways, its symbol")
-      (is (true? (last (first (filter #(= "sweep" (first %)) rows)))) "operations it needs: gated")
-      (is (true? (last (first (filter #(= "ask-it" (first %)) rows)))) "a :when: gated")
+          "its short label, what it does and its chord both ways, its symbol; its key as each keyboard writes it (ticket:2fd723d8)")
+      (is (= ["" ""] (subvec (first (filter #(= "sweep" (first %)) rows)) 6)) "no key: none said")
+      (is (= (count toolbar/columns) (count (first rows))))
+      (is (true? (nth (first (filter #(= "sweep" (first %)) rows)) 5)) "operations it needs: gated")
+      (is (true? (nth (first (filter #(= "ask-it" (first %)) rows)) 5)) "a :when: gated")
       (is (= ["Commands" "Run a command by name (⇧⌘P, or Ctrl+Shift+P)"]
              (subvec (last rows) 2 4))))
     (testing "a view's own command takes no place in it — the test the palette leaves it out by"
@@ -1741,7 +1743,11 @@
         (is (str/includes? bar (str "<button type=\"button\" class=\"ui-toolbar-item\" data-key=\"sweep\" data-group=\"desk\""
                                     " data-symbol=\"wind\" hidden data-when-command=\"sweep\" title=\"Sweep up\""
                                     " data-command=\"[&quot;sweep&quot;]\">Sweep</button>")))
-        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\"")))
+        (is (str/includes? bar (str "data-key=\"tidy\" data-group=\"desk\" data-symbol=\"tray\" data-when-command=\"tidy\""
+                                    " data-chord-apple=\"⇧⌘T\" data-chord=\"Ctrl+Shift+T\" title="))
+            "an item is drawn with its command's key, as each keyboard writes it: a stylesheet shows the reader's (ticket:2fd723d8)")
+        (is (not (str/includes? (subs bar (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")) "data-chord"))
+            "one whose command has no key says none")
         (is (not (str/includes? bar "ask-it")))
         (is (< (str/index-of bar "data-key=\"sweep\"") (str/index-of bar "data-key=\"tidy\"")
                (str/index-of bar "data-key=\"command-palette\"")))

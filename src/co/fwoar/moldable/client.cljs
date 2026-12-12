@@ -2135,6 +2135,11 @@
 (defonce ^{:doc "The document-wide listeners (closing the menu, Esc, keystroke
   accelerators), installed once."} global-listeners
   (do
+    ;; which keyboard the page is read at, said once on the document's root now
+    ;; that keys are heard: a stylesheet draws a command's key, where an item
+    ;; says it both ways (a toolbar's: data-chord-apple, data-chord), as this
+    ;; keyboard writes it
+    (.setAttribute (.-documentElement js/document) "data-keys" (if (apple?) "apple" "other"))
     ;; in the capture phase: the click of a finger lifting from a long press is
     ;; stopped before anything acts on it
     (.addEventListener js/document "click"
