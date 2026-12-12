@@ -478,11 +478,12 @@
   (when inspector
     (let [mine (fn [sel] (filter #(= inspector (dom/closest % ".ui-inspector")) ($$ inspector sel)))]
       (when (some #(= name (dom/data % "tab")) (mine ".ui-tabs [data-tab]"))
-        (let [bar    (when remember? (first (mine ".ui-tabs")))
-              top    (fn [] (.-top (.getBoundingClientRect bar)))
-              before (when bar (top))
-              stood  (when bar (doall (scrolled inspector)))]
-          (set! (.. inspector -style -minHeight) "")
+        (let [bar   (when remember? (first (mine ".ui-tabs")))
+              stood (when bar (doall (scrolled inspector)))
+              was   (when bar (.-height (.getBoundingClientRect inspector)))]
+          ;; (held at the height it had while the views change places, so nothing
+          ;; that scrolls is ever too short for where it stands)
+          (set! (.. inspector -style -minHeight) (if bar (str was "px") ""))
           (doseq [b (mine ".ui-tabs [data-tab]")]
             (dom/class! b "active" (= name (dom/data b "tab"))))
           (doseq [panel (mine ".ui-tab-panel")]
@@ -496,15 +497,15 @@
                 (not (dom/data panel "hydrated"))
                 (do (dom/data! panel "hydrated" "1")
                     (hydrate! panel true)))))
+          ;; (and then let go of as much of that height as every scroller can spare:
+          ;; a view that is still to come is a line high, and a short one stays short
+          ;; wherever the page is not scrolled past it)
           (when bar
-            (let [moved (- (top) before)]
-              (when (> moved 1)
-                (set! (.. inspector -style -minHeight)
-                      (str (+ (.-height (.getBoundingClientRect inspector)) moved) "px"))
-                (doseq [[scroller at] stood]
-                  (if (= scroller js/window)
-                    (.scrollTo js/window (.-scrollX js/window) at)
-                    (set! (.-scrollTop scroller) at)))))))
+            (let [spare (apply min (for [[scroller at] stood
+                                         :let [box (if (= scroller js/window) (.-documentElement js/document) scroller)]]
+                                     (- (.-scrollHeight box) (+ at (.-clientHeight box)))))]
+              (set! (.. inspector -style -minHeight)
+                    (if (>= spare was) "" (str (- was (max 0 spare)) "px"))))))
         (when remember?
           (swap! tabs assoc (dom/data inspector "type") name))))))
 
