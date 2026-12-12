@@ -23,6 +23,7 @@
   (:require [clojure.string :as str]
             [shadow.cljs.modern :refer [js-await]]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
+            [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.live :as live]
@@ -754,7 +755,7 @@
   point at what is not on the screen."
   [prompt type default]
   (let [bar     (.createElement js/document "div")
-        command (fn [name] (esc (js/JSON.stringify #js [name])))]
+        command (fn [name] (esc (mjson/write [name])))]
     (set! (.-className bar) "ui-accept-bar")
     (.setAttribute bar "role" "group")
     (dom/html! bar (str "<span class=\"ui-accept-prompt\">" (esc prompt) " — a " (esc type) "</span>"

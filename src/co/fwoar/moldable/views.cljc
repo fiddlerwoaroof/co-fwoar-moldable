@@ -11,7 +11,7 @@
   What an entity is called, where it lives and what kind of thing it is are the
   application's to say (co.fwoar.moldable.graph's host: :describe, :href,
   :primary-type, :colors). Portable."
-  (:require #?(:clj [clojure.data.json :as json])
+  (:require [co.fwoar.moldable.json :as json]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.db :as d])
@@ -141,7 +141,7 @@
     (cond
       eid (entity-link ctx eid)
       (nil? v) "<span class=\"g-nil\">nil</span>"
-      (coll? v) (str "<pre class=\"g-json\">" (esc #?(:clj (json/write-str v) :cljs (js/JSON.stringify (clj->js v)))) "</pre>")
+      (coll? v) (str "<pre class=\"g-json\">" (esc (json/write v)) "</pre>")
       (and (string? v) (re-matches #"^:[\w.-]+/[\w*+!?<>=.-]+$" v))
       (str "<code class=\"g-attr\" title=\"" (esc (get-in (:schema ctx) [v ":graph/doc"] "")) "\">" (esc v) "</code>")
       (number? v) (esc (fmt-num v))

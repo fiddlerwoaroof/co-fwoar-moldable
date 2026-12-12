@@ -5,4 +5,10 @@
  {:moldable {:target :browser
              :output-dir "target/moldable"
              :modules {:moldable {:entries [co.fwoar.moldable.client co.fwoar.moldable.designer
-                                            co.fwoar.moldable.plugins co.fwoar.moldable.boot]}}}}}
+                                            co.fwoar.moldable.plugins co.fwoar.moldable.boot]}}}
+  ;; the portable tests (test/**/*_test.cljc), in JavaScript: what they expect on the JVM
+  ;; they expect here.  clojure -M:cljs:test -m shadow.cljs.devtools.cli compile test
+  ;;                    && node target/test/test.cjs
+  :test {:target :node-test
+         :output-to "target/test/test.cjs"
+         :ns-regexp "-test$"}}}

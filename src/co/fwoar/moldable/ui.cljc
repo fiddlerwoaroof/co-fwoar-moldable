@@ -67,7 +67,7 @@
   a share's cut-down snapshot — draws the same UI. Portable for that reason:
   keep JVM-only calls inside reader conditionals."
   (:require #?(:clj [clojure.edn :as edn] :cljs [cljs.reader :as edn])
-            #?(:clj [clojure.data.json :as json])
+            [co.fwoar.moldable.json :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
             [co.fwoar.markdown :as md]
@@ -1863,13 +1863,10 @@
 (def esc "HTML-escape text." views/esc)
 
 (defn attr-json
-  "A value as JSON, escaped for an attribute. Written as JavaScript's
-  JSON.stringify writes it — a slash and a letter outside ASCII as themselves —
-  so the server's attribute and the browser's are the same bytes (a view given
-  \"gruyère\" as its input, a command given an address)."
+  "A value as JSON, escaped for an attribute: the same bytes wherever it is drawn
+  (co.fwoar.moldable.json), so every attribute that holds JSON is written by this."
   [v]
-  (esc #?(:clj (json/write-str v :escape-unicode false :escape-slash false :escape-js-separators false)
-          :cljs (js/JSON.stringify (clj->js v)))))
+  (esc (json/write v)))
 
 (def ^:private object-ref? (fn [x] (and (vector? x) (= 2 (count x)) (= :object (first x)))))
 

@@ -241,6 +241,8 @@ clojure -M:run DIR                 # serve a project from this checkout
 ./build.sh                         # compile the page's script (needs shadow-cljs: the :cljs alias)
 clojure -M:test -e "(require 'co.fwoar.moldable-test) (clojure.test/run-tests 'co.fwoar.moldable-test)"
 clojure -M:test -e "(require 'co.fwoar.moldable-app-test) (clojure.test/run-tests 'co.fwoar.moldable-app-test)"
+clojure -M:test -e "(require 'co.fwoar.moldable.json-test) (clojure.test/run-tests 'co.fwoar.moldable.json-test)"
+clojure -M:cljs:test -m shadow.cljs.devtools.cli compile test && node target/test/test.cjs   # the portable tests, in JavaScript
 test/run-browser.sh                # the application driven in headless Chrome
 ```
 
