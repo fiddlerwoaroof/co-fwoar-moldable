@@ -542,7 +542,7 @@
            ["read" nil])
     :post (case uri
             "/api/session" nil
-            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes") ["read" nil]
+            ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes" "/api/ui-view") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ;; a view's change to its object: `edit`, asked of the token narrowed to
@@ -807,6 +807,16 @@
               (if-let [out (store/page-records @snap name given nil known)]
                 (respond-json 200 out)
                 (respond-json 404 {"error" (str "no UI called " name)})))
+            ;; one view of an object, apart from its UI (what an :inspector did not
+            ;; work out): its data, for the asker to draw — or, asked to, its drawing
+            "/api/ui-view"
+            (if-let [out (store/view @snap (str (get @req "name" "")) (str (get @req "source" ""))
+                                     (let [st (get @req "state")] (if (map? st) st {})) nil
+                                     {:object (str (get @req "object" "")) :view (str (get @req "view" ""))
+                                      :type (str (get @req "type" "")) :draw? (true? (get @req "draw"))
+                                      :have (let [h (get @req "have")] (when (string? h) h))})]
+              (respond-json 200 out)
+              (respond-json 404 {"error" "no such view"}))
             "/api/ui-applicable"
             (if-let [out (store/applicable @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                            (filter string? (get @req "objects")) nil

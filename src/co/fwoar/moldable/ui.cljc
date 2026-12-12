@@ -5663,25 +5663,42 @@
   (let [held (str (slot-value (:value tab)))]
     (or (first (keep-indexed (fn [i v] (when (= held (name (:tag v))) i)) views)) 0)))
 
+(defn- design-link
+  "The link that opens a view in the designer with an object in hand."
+  [tag ref label title extra]
+  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
+       "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))
+
+(defn- panel-html
+  "What an inspector's panel holds for one view of an object: the way to mold it,
+  where it may be molded, and the view drawn."
+  [ref designable? {:keys [tag draw]}]
+  (str (when designable?
+         (design-link tag ref "✎ design this view" "Open this view in the designer, on this object" ""))
+       (draw)))
+
 (defn- inspect-object
   "One object's inspector: what it is, and a tab per view that presents its type.
-  `inspect` is the :inspect capability; it is all this can reach."
+  `inspect` is the :inspect capability; it is all this can reach. **Only the view
+  shown is worked out and drawn.** Where a slot says which (`tab`), a tab is a
+  command that puts its view there; otherwise the first is shown, the others'
+  panels come empty and marked (`data-pending`), and whoever shows the drawing
+  draws one when it is chosen, from its data (`view-drawing`)."
   ([inspect ref as] (inspect-object inspect ref as nil))
   ([inspect ref as tab]
   (let [{:keys [type present views new-view designable?]} (inspect ref as)
-        shown  (when tab (view-shown views tab))
-        design (fn [tag label title extra]
-                 (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
-                      "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))]
-    (str "<div class=\"ui-inspector\" data-type=\"" (esc (if type (name type) "")) "\">"
+        shown  (when tab (view-shown views tab))]
+    (str "<div class=\"ui-inspector\" data-type=\"" (esc (if type (name type) "")) "\""
+         ;; which object, for whoever draws another of its views
+         (when (and type (nil? tab)) (str " data-ref=\"" (esc ref) "\"")) ">"
          "<div class=\"ui-inspector-head\">"
          (if type
            (str present " <span class=\"ui-type mono\">" (esc (name type)) "</span>"
                 ;; molding from within: a new view of this kind of thing, started on this one
                 (when new-view
-                  (design new-view "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
-                          ;; prompt first: say what the view should show
-                          (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
+                  (design-link new-view ref "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
+                               ;; prompt first: say what the view should show
+                               (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
            (str "<span class=\"g-empty\">nothing called " (esc ref) "</span>"))
          "</div>"
          (cond
@@ -5697,11 +5714,9 @@
                                    " title=\"" (esc (or doc "")) "\">" (esc title) "</button>"))
                             views))
                 "</div>"
-                (let [{:keys [tag draw]} (nth views shown)]
+                (let [{:keys [tag] :as view} (nth views shown)]
                   (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\">"
-                       (when designable?
-                         (design tag "✎ design this view" "Open this view in the designer, on this object" ""))
-                       (draw)
+                       (panel-html ref designable? view)
                        "</div>")))
            (seq views)
            (str "<div class=\"ui-tabs\" role=\"tablist\">"
@@ -5713,12 +5728,13 @@
                             views))
                 "</div>"
                 (apply str (map-indexed
-                            (fn [i {:keys [tag draw]}]
-                              (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\"" (when (pos? i) " hidden") ">"
-                                   (when designable?
-                                     (design tag "✎ design this view" "Open this view in the designer, on this object" ""))
-                                   (draw)
-                                   "</div>"))
+                            (fn [i {:keys [tag] :as view}]
+                              (if (zero? i)
+                                (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\">"
+                                     (panel-html ref designable? view)
+                                     "</div>")
+                                ;; not worked out until it is chosen
+                                (str "<div class=\"ui-tab-panel\" role=\"tabpanel\" data-tab=\"" (esc (name tag)) "\" hidden data-pending=\"1\"></div>")))
                             views))))
          "</div>"))))
 
@@ -5880,6 +5896,53 @@
                                                                          ["set-slot" slot-name (interact/path-text (take i refs))]))))
                                     refs))}
                (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
+
+;; ------------------------------------------------- one view, drawn apart
+;;
+;; An inspector works out only the view it shows. Another is drawn when it is
+;; chosen, by whoever shows the drawing and on whichever side it likes: the
+;; server (this, over the graph), or the browser or a native core (this, over what
+;; the server's drawing of it read: co.fwoar.moldable.cut). It is the same code
+;; over the same answers, so the two cannot differ.
+
+(defn view-drawing
+  "One view of an object — `view`, the tag of one that presents its type — drawn
+  apart from the rest of its document, as an :inspector draws it: -> {:html (what
+  the inspector's panel holds: the way to mold it, and the view)}, or with :form
+  :pane in `opts` {:pane (the view as the inspector's pane lists it: {\"tag\"
+  \"title\" \"pane\" …})}. nil where the object has no such view, the document has
+  problems or there is no graph. `ref` is the object (a plain value marked, and
+  then `as` its presentation type); `opts` are `render`'s (:library, :state and
+  what the capabilities are given). Nothing is kept of it (no :cache): each asking
+  is worked out."
+  [snapshot doc {:keys [library cap-version authority form] given :state :as opts} ref view as]
+  (let [state (state doc given)
+        {expanded :doc problems :problems} (expand doc library)]
+    (when (and snapshot (empty? problems))
+      (let [env {:snapshot    snapshot
+                 :given       (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :form)
+                 :layout      (:ui/layout expanded)
+                 :provided    (volatile! {})
+                 :once        (volatile! {})
+                 :regions     (volatile! {})
+                 :pages       (volatile! {})
+                 :state       state
+                 :design?     false
+                 :doc         doc
+                 :doc-key     [(hash doc) (db-identity library)]
+                 :cap-version cap-version
+                 :authority   (if (contains? opts :authority) authority g/*granted*)
+                 :library     (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
+                 :sources     (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+            {:keys [views designable?]} ((grant env :inspect) ref as)]
+        (when-let [{:keys [tag title doc] make :pane :as found}
+                   (first (filter #(= (str view) (name (:tag %))) views))]
+          (if (= :pane form)
+            {:pane (cond-> {"tag" (name tag) "title" (str title) "pane" (make)}
+                     designable? (assoc "design" (gadget "push-button" :label "design this view"
+                                                         :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
+                     doc (assoc "doc" doc))}
+            {:html (panel-html ref designable? found)}))))))
 
 ;; ------------------------------------------------------------------- editing
 ;;

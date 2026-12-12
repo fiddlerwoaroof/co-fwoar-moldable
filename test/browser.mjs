@@ -785,6 +785,29 @@ try {
   failed++;
   stopped = e.unanswered ? 3 : 1;
   console.log(`FAIL - the run stopped: ${e.message}${waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("")}`);
+
+  // ticket:c9519085 — an inspector works out only the view it shows; the page draws another
+  // from its data when its tab is chosen (co.fwoar.moldable.local)
+  await page(`await fetch("/api/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assert: { ref: "person:1", attr: ":object/text", value: "# Ada\\n\\nAn *analyst*." } }) });`);
+  await goto("/ui/inspect?path=person%3A1");
+  check("an inspector's other view is drawn in the page from its data when its tab is chosen: one request for the data, no new address, no history entry, the drawing the server would have made",
+    await page(`const pane = await until(() => document.querySelector(".ui-columns .ui-pane .ui-tabs") && document.querySelector(".ui-columns .ui-pane"));
+      const panels = () => $$(".ui-tab-panel", pane).map((p) => p.dataset.tab + (p.dataset.pending ? "?" : "") + (p.hidden ? "" : "*"));
+      const before = panels();
+      const href = location.href, entries = history.length;
+      const answers = []; const realFetch = window.fetch;
+      window.fetch = async (u, o) => { const r = await realFetch(u, o); if (String(u).includes("ui-view")) answers.push(Object.keys(await r.clone().json()).sort()); return r; };
+      click($$('[role="tab"]', pane).find((t) => t.textContent === "Facts"));
+      const panel = pane.querySelector(".ui-tab-panel[data-tab=object-facts]");
+      await until(() => !panel.dataset.pending && panel.querySelector(".ui-facts .ui-form"));
+      window.fetch = realFetch;
+      const state = { path: "person:1" };
+      const server = await (await fetch("/api/ui-view", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "inspect", state, object: "person:1", view: "object-facts", draw: true }) })).json();
+      const rows = (root) => $$(".ui-facts tbody tr", root).map((r) => r.children[0].textContent);
+      const drawn = document.createElement("div"); drawn.innerHTML = server.html;
+      return [before, panels(), location.href === href, history.length === entries, answers.length, answers[0].includes("answers") && !answers[0].includes("html"),
+              JSON.stringify(rows(panel)) === JSON.stringify(rows(drawn)), rows(panel).includes(":object/text"), !!panel.querySelector("a.ui-design-link")]`),
+    [["object-text*", "person-hail?", "object-facts?"], ["object-text", "person-hail?", "object-facts*"], true, true, 1, true, true, true, true]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   await close();

@@ -1,7 +1,11 @@
 ;; The framework's own script: what the page of an application that is only its UIs loads
 ;; (co.fwoar.moldable.app). ./build.sh compiles it and installs it, with the stylesheet,
 ;; under resources/co/fwoar/moldable/public/ (committed).
-{:builds
+{;; Datascript reads datom fields by name: with its externs a release build does not
+ ;; rename them (the page's script draws a view from its data — co.fwoar.moldable.local —
+ ;; over a datascript value).
+ :build-defaults {:compiler-options {:externs ["datascript/externs.js"]}}
+ :builds
  {:moldable {:target :browser
              :output-dir "target/moldable"
              :modules {:moldable {:entries [co.fwoar.moldable.client co.fwoar.moldable.designer

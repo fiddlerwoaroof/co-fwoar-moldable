@@ -247,7 +247,22 @@
             (is (str/includes? html "data-tab=\"object-text\"") "the Text view applies")
             (is (str/includes? html "<em>book</em>")))
           (let [html (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode "{\"path\":\"scientist:1\"}" "UTF-8")))) "html")]
-            (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))))
+            (is (not (str/includes? html "data-tab=\"object-text\"")) "and not where there is no text"))
+          (testing "an inspector works out the view it shows; another is asked for when its tab is chosen — its data, or its drawing (ticket:c9519085)"
+            (let [state  {"path" "book:sicp"}
+                  html   (get (body (get* "/api/ui/inspect" (str "state=" (java.net.URLEncoder/encode (json/write-str state) "UTF-8")))) "html")
+                  later  (map second (re-seq #"data-tab=\"([^\"]+)\" hidden data-pending=\"1\"></div>" html))
+                  asking {"name" "inspect" "state" state "object" "book:sicp" "view" (first later)}
+                  data   (body (post "/api/ui-view" asking))
+                  drawn  (body (post "/api/ui-view" (assoc asking "draw" true)))]
+              (is (seq later) "the views it did not work out")
+              (is (str/includes? html "data-ref=\"book:sicp\""))
+              (is (= #{"snapshot" "answers" "calls" "given" "source" "stamp" "frame"} (set (keys data))))
+              (is (not (contains? (body (post "/api/ui-view" (assoc asking "have" (get data "stamp")))) "frame"))
+                  "the library and the schema come once")
+              (is (= ["html"] (keys drawn)))
+              (is (str/includes? (get drawn "html") "ui-design-link"))
+              (is (= 404 (:status (post "/api/ui-view" (assoc asking "view" "no-such-view")))))))))
       (testing "a project's own frame takes the framework's place"
         (spit (io/file root "ui" "shell.edn")
               "{:ui/title \"Shell\" :ui/layout [:region {:name \"shell\"} [:place {:name \"mine\"}] [:place {:name \"article\" :role \"main\"}]]}")
