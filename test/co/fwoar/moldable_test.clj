@@ -1137,6 +1137,22 @@
         (is (nil? (ui/accepting-type {} supers :entity "person")))
         (is (= :near (first (ui/accepting-type (assoc lib :near (assoc a-person :accepts {:type :poet})) supers :entity "poet"))))
         (is (nil? (ui/accepting lib "person")) "it accepts no command of that name")
+        (testing "a view that accepts a document's own command is found for that document, before one that accepts the name alone, and for no other (ticket:6c3b73bb)"
+          (let [v    (fn [accepts] {:accepts accepts :args {:who :w} :sources {:w {:from :f :relation :value}}
+                                    :layout [:field {:as :f}]})
+                lib' {:start-here (v {:command :start :ui :tickets})
+                      :start-any  (v :start)
+                      :done-here  (v {:command :done :ui :tickets})}]
+            (is (= :start-here (first (ui/accepting lib' "start" "tickets"))))
+            (is (= :start-here (first (ui/accepting lib' :start :tickets))))
+            (is (= :start-any (first (ui/accepting lib' "start" "review"))))
+            (is (= :start-any (first (ui/accepting lib' "start"))))
+            (is (= :done-here (first (ui/accepting lib' "done" "tickets"))))
+            (is (nil? (ui/accepting lib' "done" "review")) "another document's done is another command")
+            (is (nil? (ui/accepting lib' "done")))
+            (is (empty? (ui/check-composite [:start-here] :start-here (:start-here lib'))))
+            (is (seq (ui/check-composite [:x] :x (v {:command :start :of :tickets}))))
+            (is (seq (ui/check-composite [:x] :x (v {:command "start"}))))))
         (is (nil? (ui/accepting lib nil)))
         (is (nil? (ui/accepting lib "")))))
     (let [{:keys [doc args]} (ui/signature-view typed nil specs {"from" "grace" "word" "hi"} "Send it" {:library lib})

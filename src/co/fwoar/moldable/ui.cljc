@@ -1759,6 +1759,20 @@
     (when (and (map? a) (= [:type] (keys a)) (keyword? (:type a)))
       (:type a))))
 
+(defn accepted-command
+  "The command a composite gathers the arguments of (it `:accepts` it) ->
+  {:command name [:ui document]}, or nil: one that accepts a type, or nothing. A
+  command of the global table is named alone (`:accepts :refine-page`); a
+  document's own is named with its document (`:accepts {:command :start :ui
+  :tickets}`), since another document's `start` is another command."
+  [d]
+  (let [a (:accepts d)]
+    (cond
+      (keyword? a) {:command a}
+      (and (map? a) (keyword? (:command a)) (every? #{:command :ui} (keys a))
+           (or (not (contains? a :ui)) (keyword? (:ui a))))
+      a)))
+
 (defn check-composite
   "Every problem with a composite component's definition, found at `path`."
   [path tag d]
@@ -1783,9 +1797,9 @@
        [{:path (conj path :title) :message "must be a string"}])
      ;; a view that gathers a command's arguments: which command, and for each
      ;; argument the view supplies, the source of the view whose value it is
-     (when (and (contains? d :accepts) (not (or (keyword? (:accepts d)) (accepted-type d))))
-       [{:path (conj path :accepts) :message "must be a command's name (a keyword), or {:type <presentation type>} for a view that accepts an argument of that type"}])
-     (when (and (contains? d :args) (not (keyword? (:accepts d))))
+     (when (and (contains? d :accepts) (not (or (accepted-command d) (accepted-type d))))
+       [{:path (conj path :accepts) :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own command), or {:type <presentation type>} for a view that accepts an argument of that type"}])
+     (when (and (contains? d :args) (not (accepted-command d)))
        [{:path (conj path :args) :message "only a view that :accepts a command has :args"}])
      ;; a view that accepts an argument of a type says where the object chosen is read
      (when (and (accepted-type d) (not (let [{:keys [from relation]} (get (:sources d) (:value d))] (and from relation))))
@@ -1906,9 +1920,9 @@
            [{:path [:ui/view :presents] :message "must be a presentation type (a keyword)"}])
          (when (and (:when view) (not (:presents view)))
            [{:path [:ui/view :when] :message "only a view that :presents a type has a :when"}])
-         (when (and (contains? view :accepts) (not (or (keyword? (:accepts view)) (accepted-type view))))
-           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword), or {:type <presentation type>}"}])
-         (when (and (contains? view :args) (not (keyword? (:accepts view))))
+         (when (and (contains? view :accepts) (not (or (accepted-command view) (accepted-type view))))
+           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own), or {:type <presentation type>}"}])
+         (when (and (contains? view :args) (not (accepted-command view)))
            [{:path [:ui/view :args] :message "only a view that :accepts a command has :args"}])
          (for [[arg src] (when (map? (:args view)) (:args view))
                :when (not (contains? (:ui/sources doc) src))]
@@ -4594,10 +4608,22 @@
 
 (defn accepting
   "The composite that gathers a command's arguments (it :accepts the command) ->
-  [tag definition], or nil."
-  [library command]
-  (when (seq (some-> command name))
-    (first (filter (fn [[_ d]] (= (keyword (name command)) (:accepts d))) (sort-by key library)))))
+  [tag definition], or nil. `ui`: the document the command is run in, where the
+  port says — a view that accepts that document's own command (`:accepts
+  {:command <name> :ui <document>}`) comes before one that accepts the name
+  alone, and is found for no other document. Of two, the first by tag."
+  ([library command] (accepting library command nil))
+  ([library command ui]
+   (when (seq (some-> command name))
+     (let [command (keyword (name command))
+           ui      (some-> ui name not-empty keyword)
+           views   (for [[tag d] (sort-by key library)
+                         :let [a (accepted-command d)]
+                         :when (= command (:command a))]
+                     [tag d (:ui a)])
+           found   (or (when ui (first (filter (fn [[_ _ of]] (= ui of)) views)))
+                       (first (filter (fn [[_ _ of]] (nil? of)) views)))]
+       (when found (vec (take 2 found)))))))
 
 (defn accepting-type
   "The composite that accepts an argument of a presentation type (it `:accepts
@@ -4742,14 +4768,15 @@
   marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state),
   and :specs — the command's arguments ([[name type] ...]) with :doc, what it is
   called: given them, a command no view accepts is asked for in the sheet its
-  signature makes (`signature-view`) and the answer is never nil; and :types — the
+  signature makes (`signature-view`) and the answer is never nil; :types — the
   types of the document the command is run in ({:ui/types …}), which an argument's
-  accepting view is found through."
+  accepting view is found through; and :ui — that document's name, by which a
+  view that accepts its own command is found (`accepting`)."
   [snapshot library command supplied opts]
-  (let [{:keys [specs types] cmd-doc :doc} opts
-        opts (dissoc opts :specs :doc :types)]
+  (let [{:keys [specs types ui] cmd-doc :doc} opts
+        opts (dissoc opts :specs :doc :types :ui)]
     (when-let [{:keys [title doc args]}
-               (if-let [[tag d] (accepting library command)]
+               (if-let [[tag d] (accepting library command ui)]
                  (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  (when (seq specs)
                    (signature-view (:db snapshot) types specs

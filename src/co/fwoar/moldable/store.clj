@@ -318,14 +318,15 @@
   `asked` may give the command's arguments (:specs [[name type] ...]) and what it
   is called (:doc): then a command no view accepts is asked for in the sheet its
   signature makes (`co.fwoar.moldable.ui/signature-view`), and the answer is not nil.
-  It may also name the UI document the command is run in (:ui): an argument whose
-  type only that document declares (`:ui/types`) is then asked for as its
-  supertypes there are — by the view that accepts one of them."
+  It may also name the UI document the command is run in (:ui): a view that
+  accepts that document's own command (`:accepts {:command … :ui …}`) is then
+  found, and an argument whose type only that document declares (`:ui/types`) is
+  asked for as its supertypes there are — by the view that accepts one of them."
   ([snapshot command supplied] (accept snapshot command supplied nil))
   ([snapshot command supplied {:keys [specs ui] cmd-doc :doc}]
   (let [{:keys [components]} (library)]
     (when-let [{:keys [title doc args]}
-               (if-let [[tag d] (ui/accepting components command)]
+               (if-let [[tag d] (ui/accepting components command ui)]
                  (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  ;; no view accepts it: the sheet its signature makes
                  (when (seq specs)
@@ -346,7 +347,7 @@
   ([snapshot command supplied asked]
   (let [{:keys [components]} (library)]
     (ui/accept-panes snapshot components command supplied
-                     (cond-> (merge *given* (select-keys asked [:specs :doc]))
+                     (cond-> (merge *given* (select-keys asked [:specs :doc :ui]))
                        (asked-in (:ui asked)) (assoc :types (asked-in (:ui asked))))))))
 
 (defn editor
