@@ -285,12 +285,18 @@
 
 (defn arg-specs
   "A command's arguments as a port sends them with a request for its sheet — JSON
-  text, [[name type] ...], a value that says its kind as [name \"any\" kind] — or
+  text, [[name type] ...], a value that says its kind as [name \"any\" kind], one
+  of the attribute another argument names as [name \"any\" {\"of\" argument}] — or
   nil where it sent none or something else."
   [text]
   (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
     (when (and (sequential? v) (seq v)
-               (every? #(and (sequential? %) (<= 2 (count %) 3) (every? string? %)) v))
+               (every? #(and (sequential? %) (<= 2 (count %) 3) (every? string? (take 2 %))
+                             (or (= 2 (count %))
+                                 (string? (nth % 2))
+                                 (let [kind (nth % 2)]
+                                   (and (map? kind) (= ["of"] (keys kind)) (string? (get kind "of"))))))
+                       v))
       (mapv vec v))))
 
 (defn accept

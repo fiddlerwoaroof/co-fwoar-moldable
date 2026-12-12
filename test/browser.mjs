@@ -491,6 +491,53 @@ try {
       return [first, answered, pointed, unasked, byEnter, fromPalette, again, slot("picked")]`),
     [[false, ["name it…", "cancel"]], "use Ada Lovelace", ["use Grace Hopper", "person:1"], [true, "person:1"], "person:2",
      "use Ada Lovelace", "use Grace Hopper", "person:2"]);
+
+  // ------------------------------- a value edited in place, through the view that edits its kind
+  const rowsEditor = `{:ui/title "Rows"
+ :ui/view {:edits "rows" :value :edited :props {:value {:type :string}}}
+ :ui/state {:value nil}
+ :ui/sources {:edited {:from :table :relation :value}}
+ :ui/layout [:grid {:as :table :rows [:state :value] :columns ["a" "b"]}]}`;
+  const editing = `{:ui/title "Editing"
+ :ui/state {:rows "=[[\\"x\\" \\"y\\"]]" :word "=hello"}
+ :ui/layout [:stack
+             [:edit {:is "rows" :value [:state :rows] :command [:set-slot :rows] :label "Rows"}]
+             [:edit {:value [:state :word] :command [:set-slot :word] :label "Word"}]
+             [:value {:slot :word :label "word"}]]}`;
+  check("a view that edits a kind of value and a document that edits a slot's value in place are saved",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      return [await save("view:rows-editor", ${JSON.stringify(rowsEditor)}), await save("editing", ${JSON.stringify(editing)})]`),
+    [0, 0]);
+  await goto("/ui/editing");
+  check("a value edited in place: the slot's value shown in the view found for its kind (a field where none is said); a change there runs the command with the new value, and the UI is drawn again from the slot — the field kept, a row added kept once",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const edits = () => $$(".ui-root .ui-edit");
+      await until(() => edits().length === 2);
+      const [rows, word] = edits();
+      const shown = [!!rows.querySelector(".ui-grid"), rows.querySelector(".ui-grid-value").value, word.querySelector("input").value,
+                     rows.dataset.editLive === rows.querySelector(".ui-grid-value").dataset.live];
+      const field = word.querySelector("input");
+      field.focus();
+      field.value = "goodbye";
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => slot("word") === "=goodbye");
+      const typed = [slot("word"), document.querySelector('.ui-root .ui-value[data-slot="word"]').textContent.includes("goodbye"),
+                     edits()[1].querySelector("input") === field];
+      const cell = edits()[0].querySelector("tbody td input");
+      cell.value = "z";
+      cell.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => slot("rows") === '=[["z" "y"]]');
+      const celled = slot("rows");
+      click(edits()[0].querySelector("[data-grid-add]"));
+      await until(() => edits()[0].querySelectorAll("tbody tr").length === 2);
+      const added = edits()[0].querySelectorAll("tbody tr")[1].querySelector("td input");
+      added.value = "w";
+      added.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => slot("rows") === '=[["z" "y"] ["w"]]');
+      await wait(200);
+      return [shown, typed, celled, slot("rows"), edits()[0].querySelectorAll("tbody tr").length,
+              $$("tbody td input", edits()[0]).map((i) => i.value)]`),
+    [[true, '[["x" "y"]]', "hello", true], ["=goodbye", true, true], '=[["z" "y"]]', '=[["z" "y"] ["w"]]', 2, ["z", "y", "w", ""]]);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
   ws.close();
