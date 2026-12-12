@@ -439,23 +439,29 @@
     :design-view  {:unlisted true :doc "Design this view" :args [[:view :any] [:object :any]]
                    :do [[:design :view :object]] :ops ["design"]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
+    ;; (it and the five after it write the graph: only for a session that may edit)
     :import-data  {:unlisted true :doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
-                   :do [[:import-data :file :mapping]]}
+                   :do [[:import-data :file :mapping]] :ops ["edit"]}
     ;; the graph edited (the :schema and :facts components' gadgets)
-    :schema-set    {:unlisted true :doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]}
-    :schema-remove {:unlisted true :doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]}
-    :schema-declare {:unlisted true :doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]}
+    :schema-set    {:unlisted true :doc "Add or change an attribute" :args [[:attribute :any]] :do [[:schema-set :attribute]]
+                    :ops ["edit"]}
+    :schema-remove {:unlisted true :doc "Take an attribute away" :args [[:attribute :any]] :do [[:schema-remove :attribute]]
+                    :ops ["edit"]}
+    :schema-declare {:unlisted true :doc "Declare a kind of object: all its attributes at once" :args [[:kind :any]] :do [[:schema-declare :kind]]
+                     :ops ["edit"]}
     :fact-assert   {:unlisted true :doc "Assert a fact about an object" :args [[:object :any] [:fact :any]]
-                    :do [[:fact-assert :object :fact]]}
+                    :do [[:fact-assert :object :fact]] :ops ["edit"]}
     :fact-retract  {:unlisted true :doc "Retract a fact about an object" :args [[:object :any] [:attribute :any] [:value :any]]
-                    :do [[:fact-retract :object :attribute :value]]}
+                    :do [[:fact-retract :object :attribute :value]] :ops ["edit"]}
     ;; one attribute of the object a view presents, from the value the view saw to
     ;; another: refused if the object no longer holds the first (co.fwoar.moldable.change).
     ;; A button gives all four — [:change [:prop :object] ":ticket/status" "open" "doing"];
     ;; one that leaves the new value out has it asked for as a value of that attribute
     ;; ({:of :attribute}: the view that edits what the attribute holds, else a menu of the
     ;; values its schema lists, else a field — `signature-view`; :on :object: beginning on
-    ;; what that object holds)
+    ;; what that object holds). It names no operation: which one a change needs is the
+    ;; application's keeper's, asked of the token narrowed to the object
+    ;; (co.fwoar.moldable.change), not of the session
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute :on :object}]]
                     :do [[:change :object :attribute :from :to]]}
@@ -1399,7 +1405,10 @@
            uid
            (:authority env)
            (when (or gated? finds?) (:cap-version env))
-           (mapv (fn [s] [s (get (:state env) s)]) (sort slots))])))))
+           (mapv (fn [s] [s (get (:state env) s)]) (sort slots))
+           ;; a gadget is drawn as its command stands: the commands that are not
+           ;; enabled for this session, in this state
+           (some-> (:disabled env) deref)])))))
 
 (defn- named-editor
   "A view that :edits a kind of value, for an instance of it named `as` (its :as):
@@ -2471,15 +2480,140 @@
                   ia       (str (subs html 0 ia) (esc id) (subs html ib))
                   :else    (str (subs html 0 at) " id=\"" (esc id) "\"" (subs html at)))))))))
 
+(def ^:private void-elements
+  "The elements that hold nothing, and so are never closed."
+  #{"area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "source" "track" "wbr"})
+
+(defn- top-tags
+  "The opening tags of the elements at the top of a piece of HTML — those inside
+  no other element of it — as `open-tags` gives them, in order. An element is
+  inside the last one opened and not yet closed; a void element, one closed in its
+  own tag (`/>`) and a script or a style hold none. Plain string code."
+  [html]
+  (let [closings (fn [from to]
+                   (loop [i from n 0]
+                     (let [at (str/index-of html "</" i)]
+                       (if (and at (< at to)) (recur (+ at 2) (inc n)) n))))]
+    (loop [tags (open-tags html) from 0 depth 0 out []]
+      (if-let [{:keys [name at end] :as tag} (first tags)]
+        (let [depth (max 0 (- depth (closings from (- at (count name) 1))))
+              raw?  (contains? #{"script" "style"} name)
+              leaf? (or raw? (contains? void-elements name)
+                        (and (> end at) (= \/ (.charAt html (dec end)))))]
+          (recur (rest tags)
+                 ;; (a script's text is not markup: read on from after its end)
+                 (if raw?
+                   (if-let [c (str/index-of html (str "</" name) end)] (+ c 2) (count html))
+                   end)
+                 (if leaf? depth (inc depth))
+                 (cond-> out (zero? depth) (conj tag))))
+        out))))
+
 (defn- scoped-html
-  "What a node drew, its first element saying the views with a table of their own
-  it is the drawing of (`scope`: innermost first): `data-scope=\"inner outer\"`.
-  A presentation's views are read off the elements it is inside. Nothing drawn,
-  or no scope, nothing changed."
+  "What a node drew, saying the views with a table of their own it is the drawing
+  of (`scope`: innermost first): `data-scope=\"inner outer\"` on every element at
+  the top of it — one, for a component that draws one element; each of them where
+  it drew several side by side, so none is left outside the view. A presentation's
+  views are read off the elements it is inside. An element that says views already
+  (what an inner view drew, put elsewhere) says these after its own, each once.
+  Nothing drawn, or no scope, nothing changed."
   [html scope]
-  (if-let [{:keys [at]} (and (seq scope) (string? html) (first (open-tags html)))]
-    (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))
-    html))
+  (if-not (and (seq scope) (string? html))
+    html
+    ;; (from the last to the first: what is put in moves nothing before it)
+    (reduce (fn [html {:keys [at end]}]
+              (if-let [[a b] (attr-span html at end "data-scope")]
+                (let [has  (set (str/split (subs html a b) #" "))
+                      more (remove has (map esc scope))]
+                  (str (subs html 0 b) (apply str (map #(str " " %) more)) (subs html b)))
+                (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))))
+            html
+            (reverse (top-tags html)))))
+
+(def ^:private gadget-attributes
+  "The attributes by which an element names the command it runs (as the browser's
+  command loop reads them: co.fwoar.moldable.client/enablement!)."
+  ["data-command" "data-value-command" "data-form-command" "data-submit-command"])
+
+(defn- attr-names
+  "The names of a tag's attributes (`html` from `at` to `end`) -> a set. What is
+  between quotes is a value, whatever it says. Plain string code."
+  [html at end]
+  (loop [i at quoted nil from nil acc #{}]
+    (let [c    (when (< i end) (.charAt html i))
+          done (fn [] (if (and from (< from i)) (conj acc (subs html from i)) acc))]
+      (cond
+        (nil? c)                         (done)
+        quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil acc)
+        (or (= c \") (= c \'))           (recur (inc i) c nil acc)
+        (or (= c \space) (= c \newline) (= c \tab) (= c \/))
+        (recur (inc i) nil nil (done))
+        (= c \=)                         (recur (inc i) nil nil (done))
+        :else                            (recur (inc i) nil (or from i) acc)))))
+
+(defn- named-command
+  "The command a gadget's attribute names — the first of the JSON array it holds,
+  as `attr-json` wrote it — or nil."
+  [value]
+  (let [open "[&quot;"]
+    (when (str/starts-with? value open)
+      (when-let [close (str/index-of value "&quot;" (count open))]
+        (subs value (count open) close)))))
+
+(defn disabled-html
+  "What a node drew, every gadget in it that names a command of `off` (the names
+  of the commands that are not enabled: co.fwoar.moldable.interact/disabled)
+  drawn disabled — exactly the marks the browser's command loop puts on one
+  (co.fwoar.moldable.client/enablement!), so the loop takes them away again when
+  the command comes to apply: `data-command-disabled`, `aria-disabled=\"true\"`,
+  the class `ui-disabled` and, on a control, `disabled`. An element drawn only for
+  a command's sake (`data-when-command`) is left to be shown or hidden; one a
+  component drew disabled, or that is marked already, is left as it is. Nothing
+  drawn, or nothing disabled, nothing changed."
+  [html off]
+  (if-not (and (seq off) (string? html)
+               ;; (most of what is drawn names no disabled command: do not walk it)
+               (some #(str/includes? html (str "-command=\"[&quot;" % "&quot;")) off))
+    html
+    (let [off   (set off)
+          parts (reduce
+                 (fn [{:keys [from out] :as acc} {:keys [name at end]}]
+                   (let [names (attr-names html at end)]
+                     (if-not (and (not (names "data-when-command"))
+                                  (not (names "data-command-disabled"))
+                                  (not (names "disabled"))
+                                  (some (fn [attr]
+                                          (when-let [[a b] (attr-span html at end attr)]
+                                            (off (named-command (subs html a b)))))
+                                        gadget-attributes))
+                       acc
+                       (let [close (if (and (> end at) (= \/ (.charAt html (dec end)))) (dec end) end)
+                             cls   (attr-span html at end "class")
+                             marks (str " data-command-disabled=\"\""
+                                        (when-not (names "aria-disabled") " aria-disabled=\"true\"")
+                                        (when-not cls " class=\"ui-disabled\"")
+                                        (when (#{"button" "input" "select" "textarea"} name) " disabled"))]
+                         {:from close
+                          :out  (if cls
+                                  (-> out
+                                      (conj (subs html from (second cls)))
+                                      (conj (if (= (first cls) (second cls)) "ui-disabled" " ui-disabled"))
+                                      (conj (subs html (second cls) close))
+                                      (conj marks))
+                                  (-> out (conj (subs html from close)) (conj marks)))}))))
+                 {:from 0 :out []}
+                 (open-tags html))]
+      (apply str (conj (:out parts) (subs html (:from parts)))))))
+
+(defn- disabled-commands
+  "The commands of a document that may not be run in a state by the session it is
+  drawn for (co.fwoar.moldable.interact/disabled over its table, the session's
+  operations — `*operations*` — and its commands' :when answered for the state),
+  by name, sorted: what a drawing draws disabled, and so part of what a kept
+  drawing is the drawing of (`cache-key`)."
+  [snapshot doc state library]
+  (interact/disabled {:table  (table doc (:db snapshot) library)
+                      :tested {"commands" (enabled-commands snapshot doc state library)}}))
 
 (defn- scoped-pane
   "A node's pane, every presentation in it ({\"object\" \"type\" …}: a cell, an
@@ -2490,8 +2624,13 @@
   (if (empty? scope)
     pane
     (walk/postwalk (fn [x]
-                     (if (and (map? x) (contains? x "object") (contains? x "type"))
-                       (assoc x "views" (into (vec (get x "views")) scope))
+                     (if (and (map? x)
+                              (or (and (contains? x "object") (contains? x "type"))
+                                  ;; an HTML island: its presentations are in its
+                                  ;; markup, where no key can be put on them, so the
+                                  ;; pane says the views for them all
+                                  (and (contains? x "tag") (string? (get x "html")))))
+                       (assoc x "views" (into (vec (get x "views")) (remove (set (get x "views"))) scope))
                        x))
                    pane)))
 
@@ -2596,8 +2735,12 @@
    (fn []
      (let [[tag props children] (node-parts node)
            {:keys [render kind main]} (@registry tag)
+           ;; the views with a table of their own this is drawn inside, innermost
+           ;; first: what it draws elsewhere (a :region) says them
+           env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
-                      (scoped-html (record-scope node)))
+                      (scoped-html (record-scope node))
+                      (disabled-html (some-> (:disabled env) deref)))
            ;; an invisible component can still be seen, picked and moved where a UI is designed
            html   (if (and (:design? env) (= :behaviour kind))
                     (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)
@@ -2677,6 +2820,8 @@
                                          :state    state
                                          :design?  design?
                                          :doc      doc
+                                         ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                         :disabled (delay (disabled-commands snapshot doc state library))
                                          :doc-key  dkey
                                          :cap-version cap-version
                                          :authority auth
@@ -2816,6 +2961,8 @@
                                       :state        state
                                       :design?      design?
                                       :doc          doc
+                                      ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                      :disabled (delay (disabled-commands snapshot doc state library))
                                       :doc-key      dkey
                                       :cap-version  cap-version
                                       :authority    auth
@@ -3023,6 +3170,8 @@
                                 :design?  false
                                 :known-tokens known-tokens
                                 :doc      doc
+                                ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
+                                :disabled (delay (disabled-commands snapshot doc state library))
                                 :doc-key  dkey
                                 :cap-version cap-version
                                 :authority auth
@@ -3104,7 +3253,9 @@
 
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
-  (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
+  ;; (what is put elsewhere is no longer inside the elements of the views it was
+  ;; drawn in, so it says them itself: their own translators apply there too)
+  (fn [env] (fn [name html] (vswap! (:regions env) assoc name (scoped-html html (:views env))) nil)))
 
 (capability! :commands
   "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
@@ -5350,9 +5501,18 @@
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
-           :label   {:type :string :doc "the button's text (default: the command's name)"}}
-   :prepare (fn [_ {:keys [command label]} _]
-              {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})
+           :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}}
+   :needs #{:commands}
+   :prepare (fn [{:keys [commands]} {:keys [command label]} _]
+              (let [n   (name (first command))
+                    cmd (get (commands) n)]
+                {"gadget" (gadget "push-button"
+                                  :label (or label
+                                             ;; a view's own: in the table it is <view>.<name>
+                                             (when-let [v (get cmd "view")]
+                                               (when (str/starts-with? n (str v ".")) (subs n (inc (count v)))))
+                                             n)
+                                  :activate (plain command))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose

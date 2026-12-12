@@ -3019,6 +3019,127 @@
           (is (nil? (interact/keyed-command (env ["read"] {}) "r" [] false)))
           (is (= "rename" (interact/keyed-command table "r" [] false)) "a bare table, as before"))))))
 
+(deftest a-views-scope-leaves-nothing-out
+  ;; ticket:5b66bfa3: what cce80df5 left — several elements at the root, what is drawn
+  ;; elsewhere, an island's presentations, a drop, a button's label
+  (adapt!)
+  (ui/register! :test-pair {:kind :island :doc "two elements side by side, and a void one" :props {}
+                            :render (fn [_ _ _] "<p>a <b>b</b></p><br><script>if (a </b) {}</script><p class=\"x\">c</p>")})
+  (try
+    (let [cmd     {:hail {:doc "Hail them" :args [[:who :person]] :do [[:describe :who]]}}
+          pair    {:presents :person :props {:object {:type :object}} :commands cmd :layout [:test-pair]}
+          around  {:presents :person :props {:object {:type :object}}
+                   :commands cmd
+                   :translators [{:from :person :gesture :drop :onto :person :command [:hail :object]}]
+                   :layout [:stack
+                            [:test-pair]
+                            [:button {:command [:hail [:prop :object]]}]
+                            [:button {:command [:open [:prop :object]]}]
+                            [:region {:name "aside"} [:heading {:level 3} "beside"] [:person-pair {:object [:prop :object]}]]]}
+          library {:person-pair pair :person-around around}
+          doc     {:ui/title "People" :ui/layout [:person-around {:object "ada"}]}
+          snap    {:db db :schema {}}
+          drawn   (ui/render snap doc {:library library})
+          tree    (ui/panes snap doc {:library library})
+          kids    (get-in tree ["root" "children"])]
+      (is (empty? (ui/check doc library)))
+      (testing "every element at the top of what a view's root drew says the view"
+        (is (str/includes? (:html drawn)
+                           (str "<p data-scope=\"person-pair\">a <b>b</b></p><br data-scope=\"person-pair\">"
+                                "<script data-scope=\"person-pair\">if (a </b) {}</script><p data-scope=\"person-pair\" class=\"x\">c</p>"))
+            "in a :region, where the inner view is the root of its own drawing")
+        (is (str/includes? (:html drawn) "<div data-scope=\"person-around\" class=\"ui-stack\"><p>a <b>b</b></p><br><script>")
+            "one element: as before, and nothing inside it is marked"))
+      (testing "what a view draws elsewhere says the views it was drawn in"
+        (is (= (str "<h3 data-scope=\"person-around\">beside</h3>"
+                    "<p data-scope=\"person-pair person-around\">a <b>b</b></p><br data-scope=\"person-pair person-around\">"
+                    "<script data-scope=\"person-pair person-around\">if (a </b) {}</script>"
+                    "<p data-scope=\"person-pair person-around\" class=\"x\">c</p>")
+               (get (:regions drawn) "aside"))))
+      (testing "an island's pane says the views its presentations are in"
+        (is (string? (get (nth kids 0) "html")))
+        (is (= ["person-around"] (get (nth kids 0) "views")))
+        (is (= ["person-pair" "person-around"] (get-in (nth kids 3) ["children" 1 "views"]))
+            "innermost first, each once")
+        (is (not (contains? (get-in (ui/panes snap {:ui/layout [:test-pair]} {}) ["root"]) "views"))
+            "in no view: no key"))
+      (testing "a button for a view's command is labelled by the name the view gives it"
+        (is (= "hail" (get-in (nth kids 1) ["gadget" "label"])))
+        (is (= ["person-around.hail" "ada"] (get-in (nth kids 1) ["gadget" "activate"])))
+        (is (= "open" (get-in (nth kids 2) ["gadget" "label"])) "any other by its name")
+        (is (str/includes? (:html drawn) ">hail</button>")))
+      (testing "a view's :drop translator applies to a drop made inside the view"
+        (let [table  (ui/table doc db library)
+              env    {:table table :context "command" :tested {}}
+              ada    {:type "person" :object "ada"}
+              grace  {:type "person" :object "grace"}
+              in     #(assoc % :views ["person-around"])
+              runs   (fn [dragged target] (map #(get-in % [:t "command"]) (interact/drops env dragged target)))]
+          (is (= [["person-around.hail" "object"]] (runs (in ada) (in grace))))
+          (is (empty? (runs (in ada) grace)) "let go outside the view")
+          (is (empty? (runs ada (in grace))) "dragged from outside it")
+          (is (interact/drop-target? table (in grace)))
+          (is (not (interact/drop-target? table grace)) "outside the view nothing offers a drop")
+          (is (not (interact/drop-target? table (assoc grace :views ["person-pair"]))) "nor inside another view")
+          (is (interact/drop-target? (update table "translators" conj {"gesture" "drop" "onto" "person" "from" "person"}) grace)
+              "a document's is as it was"))))
+    (finally (swap! ui/registry dissoc :test-pair))))
+
+(deftest a-disabled-gadget-is-drawn-disabled
+  ;; ticket:91b3073d: the first paint shows it, with no script — the marks are the
+  ;; ones the browser's command loop makes, so it takes them away again
+  (adapt!)
+  (let [doc  {:ui/title "People"
+              :ui/state {:who nil}
+              :ui/commands {:rename {:doc "Rename" :args [] :do [[:clear :who]] :ops ["edit"]}
+                            :visit  {:doc "Visit" :args [] :do [[:clear :who]]
+                                     :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                            :inputs [[:state :who]]}}
+                            :pick   {:doc "Choose" :args [] :do [[:clear :who]]}}
+              :ui/layout [:stack
+                          [:button {:command [:rename] :label "Rename"}]
+                          [:button {:command [:visit] :label "Visit"}]
+                          [:button {:command [:pick] :label "Pick"}]]}
+        snap {:db db :schema {}}
+        html (fn [ops state] (binding [ui/*operations* ops] (:html (ui/render snap doc {:state state}))))
+        button (fn [h label] (let [end (str/index-of h (str ">" label "<"))]
+                               (subs h (str/last-index-of h "<button" end) end)))
+        off? (fn [h label] (str/includes? (button h label) " data-command-disabled=\"\" aria-disabled=\"true\" disabled"))]
+    (testing "by the session's operations and by the state"
+      (let [h (html ["read"] {})]
+        (is (off? h "Rename")) (is (off? h "Visit")) (is (not (off? h "Pick")))
+        (is (str/includes? (button h "Rename") "class=\"ui-button ui-disabled\"") "the class follows its own"))
+      (let [h (html ["read" "edit"] {:who "ada"})]
+        (is (not (off? h "Rename"))) (is (not (off? h "Visit")))
+        (is (not (str/includes? h "ui-disabled"))))
+      (is (not (off? (html nil {}) "Rename")) "where the session's operations are not said, nothing is held back")
+      (is (off? (html nil {}) "Visit")))
+    (testing "the marks, on what a component drew"
+      (let [mark #(ui/disabled-html % ["go" "v.w"])]
+        (is (= "<a data-command=\"[&quot;go&quot;,1]\" data-command-disabled=\"\" aria-disabled=\"true\" class=\"ui-disabled\">x</a>"
+               (mark "<a data-command=\"[&quot;go&quot;,1]\">x</a>")) "not a control: no `disabled`")
+        (is (= "<input class=\"ui-disabled\" data-value-command=\"[&quot;v.w&quot;]\" data-command-disabled=\"\" aria-disabled=\"true\" disabled/>"
+               (mark "<input class=\"\" data-value-command=\"[&quot;v.w&quot;]\"/>")))
+        (doseq [same ["<button data-command=\"[&quot;gone&quot;]\">x</button>"
+                      "<button hidden data-when-command=\"go\" data-command=\"[&quot;go&quot;]\">x</button>"
+                      "<button disabled data-command=\"[&quot;go&quot;]\">x</button>"
+                      "<p title=\"data-command=&quot;[&amp;quot;go&amp;quot;]&quot;\">x</p>"]]
+          (is (= same (mark same))))
+        (is (= (mark "<i><b data-command=\"[&quot;go&quot;]\">x</b></i>")
+               (mark (mark "<i><b data-command=\"[&quot;go&quot;]\">x</b></i>"))) "marked once")
+        (is (str/includes? (mark "<button title=\"is disabled now\" data-form-command=\"[&quot;go&quot;]\">x</button>")
+                           " disabled>") "a value is not an attribute")))
+    (testing "a kept drawing is the drawing of what was enabled"
+      (let [cache (ui/make-output-cache)
+            draw  (fn [ops] (binding [ui/*operations* ops] (:html (ui/render snap doc {:state {} :cache cache :doc-key "d"}))))]
+        (is (off? (draw ["read"]) "Rename"))
+        (is (not (off? (draw ["read" "edit"]) "Rename")) "not the record kept for another session")
+        (is (off? (draw ["read"]) "Rename"))))
+    (testing "the records and the panes' islands say it as the page does"
+      (binding [ui/*operations* ["read"]]
+        (is (= (:html (ui/render snap doc {}))
+               (str "<div class=\"ui-root\">" (ui/record->html (:records (ui/render-records snap doc {}))) "</div>")))))))
+
 (deftest a-document-as-of-a-moment-is-never-drawn-over-the-present
   (let [db   (d/db-with (d/empty-db) [{:thing/name "now"}])
         doc  {:ui/title "t" :ui/state {:when nil} :ui/as-of :when
