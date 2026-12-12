@@ -2771,6 +2771,29 @@
 
 ;; ticket:950f4105 — the cache is shared by every client of a document, so what it keeps
 ;; of a record says nothing of what one client held when it was drawn
+(deftest a-pane-kept-is-not-answered-with-the-nodes-html
+  ;; (ticket:4013b1a2) a component that makes its pane may take a child's pane and draw
+  ;; the same child: kept under one name, the HTML drawn last was given as the child's
+  ;; pane the next time the child was kept and what holds it was made again
+  (adapt!)
+  (try
+    (ui/register! :zz-both {:kind :container :doc "its children's panes, and what they draw"
+                            :props {:object {:type :object}}
+                            :render (fn [{:keys [draw]} _ children] (apply str (map draw children)))
+                            :pane (fn [{:keys [draw pane]} _ children]
+                                    {"children" (mapv pane children) "drawn" (mapv draw children)})})
+    (let [snap  {:db db :schema {}}
+          doc   {:ui/title "t" :ui/state {:who nil}
+                 :ui/layout [:zz-both {:object [:state :who]} [:text "one"] [:heading "two"]]}
+          tree  (fn [opts who] (get (ui/panes snap doc (assoc opts :state {:who who})) "root"))
+          cache (ui/make-output-cache)]
+      (is (every? map? (get (tree {} "ada") "children")))
+      (is (every? string? (get (tree {} "ada") "drawn")))
+      ;; (the slot the container reads changes each time: it is made again, its children kept)
+      (doseq [who ["ada" "grace" "ada" "alan"]]
+        (is (= (tree {} who) (tree {:cache cache} who)) (str "the tree kept is the tree made, for " who))))
+    (finally (swap! ui/registry dissoc :zz-both))))
+
 (deftest a-cached-record-holds-no-clients-stubs
   (adapt!)
   (let [doc   {:ui/title "Rec"

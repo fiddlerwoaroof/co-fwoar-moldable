@@ -2551,30 +2551,39 @@
 (defn- cached-eval
   "Evaluate `compute-fn` for expanded `node`, reusing its retained record in
   `env` when `cache-key` matches and replaying recorded side effects
-  (`:regions`)."
-  [env node compute-fn]
-  (if-not (:next-records env)
-    (compute-fn)
-    (let [k   (cache-key env node)
-          uid (:ui/uid (meta node))]
-      (if-not k
-        (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
-            (compute-fn))
-        (let [prev (get (:prev-records env) uid)]
-          (if (and prev (= k (:key prev)))
-            (do
-              (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
-              (when (seq (:regions prev))
-                (vswap! (:regions env) merge (:regions prev)))
-              (vswap! (:next-records env) assoc uid prev)
-              (carry-descendants! (:next-records env) (:prev-records env) uid)
-              (:value prev))
-            (let [r0  (when-let [r (:regions env)] @r)
-                  val (compute-fn)
-                  dr  (when-let [r (:regions env)] (diff-map r0 @r))]
-              (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
-              (vswap! (:next-records env) assoc uid {:uid uid :key k :value val :regions dr})
-              val)))))))
+  (`:regions`).
+
+  `as` says which drawing of the node this is, where a node has more than one in
+  a redisplay: its pane (\"#pane\") beside its HTML. A component that makes its
+  pane may take a child's pane and draw the same child too (`:standoff` reads the
+  text drawn before the document it marks); kept under one name, whichever was
+  made last answered for both the next time — a child's HTML where its pane was
+  asked for."
+  ([env node compute-fn] (cached-eval env node nil compute-fn))
+  ([env node as compute-fn]
+   (if-not (:next-records env)
+     (compute-fn)
+     (let [k   (cache-key env node)
+           uid (:ui/uid (meta node))
+           rid (if as (str uid as) uid)]
+       (if-not k
+         (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
+             (compute-fn))
+         (let [prev (get (:prev-records env) rid)]
+           (if (and prev (= k (:key prev)))
+             (do
+               (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
+               (when (seq (:regions prev))
+                 (vswap! (:regions env) merge (:regions prev)))
+               (vswap! (:next-records env) assoc rid prev)
+               (carry-descendants! (:next-records env) (:prev-records env) uid)
+               (:value prev))
+             (let [r0  (when-let [r (:regions env)] @r)
+                   val (compute-fn)
+                   dr  (when-let [r (:regions env)] (diff-map r0 @r))]
+               (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
+               (vswap! (:next-records env) assoc rid {:uid uid :key k :value val :regions dr})
+               val))))))))
 
 (defn- draw
   "Draw a node. `env` is the framework's own (the graph, the bound sources, the
@@ -2905,7 +2914,7 @@
   \"html\": what `draw` draws for this node."
   [env node]
   (cached-eval
-   env node
+   env node "#pane"
    (fn []
      (let [[tag props children] (node-parts node)
            {:keys [kind] make :pane} (@registry tag)

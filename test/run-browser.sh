@@ -18,4 +18,20 @@ clojure -M:run "$project" "$PORT" --no-auth >"$log" 2>&1 &
 pid=$!
 for _ in $(seq 1 300); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/ui" && break; sleep 0.2; done
 curl -s -o /dev/null "http://127.0.0.1:$PORT/api/ui" || { echo "the server did not start:"; tail -20 "$log"; exit 1; }
-node test/browser.mjs "http://127.0.0.1:$PORT"
+# The server's log of a run that failed is kept and named: it is the evidence. When the
+# browser gave no answer (the test's status 3; test/cdp.mjs bounds every wait) the
+# server's threads are written to it first; the test itself asks for them when a wait in
+# the page runs out.
+status=0
+node test/browser.mjs "http://127.0.0.1:$PORT" || status=$?
+if [ "$status" = 3 ]; then
+  # (the JVM that listens on the port: "$pid" may be a script that started it)
+  for jvm in $(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null); do kill -QUIT "$jvm" 2>/dev/null || true; done
+  sleep 2
+fi
+if [ "$status" != 0 ]; then
+  kept="$(mktemp "${TMPDIR:-/tmp}/moldable-e2e-server-log.XXXXXX")"
+  cp "$log" "$kept"
+  echo "the server's log is kept: $kept"
+fi
+exit "$status"

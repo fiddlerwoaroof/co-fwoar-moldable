@@ -1,55 +1,18 @@
 // The framework running by itself, exercised in headless Chrome (see test/run-browser.sh):
 //   node test/browser.mjs http://127.0.0.1:PORT
-// No dependencies: Chrome's DevTools protocol over node's own WebSocket.
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+// No dependencies: Chrome's DevTools protocol over node's own WebSocket (test/cdp.mjs,
+// which says what bounds every wait and how a slow machine is made on purpose).
+import { browser } from "./cdp.mjs";
 
 const base = process.argv[2];
-const chromePath = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const profile = mkdtempSync(join(tmpdir(), "moldable-e2e-"));
-const port = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", `--remote-debugging-port=${port}`,
-  "--window-size=1400,1000", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let target;
-for (let i = 0; i < 75 && !target; i++) {
-  await sleep(200);
-  try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { /* not up yet */ }
-}
-if (!target) { console.error(`could not start Chrome at ${chromePath} (set CHROME)`); process.exit(2); }
-const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((r) => (ws.onopen = r));
-let seq = 0;
-const pending = new Map();
-ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } };
-const send = (method, params = {}) => new Promise((r) => { pending.set(++seq, r); ws.send(JSON.stringify({ id: seq, method, params })); });
-await send("Page.enable");
-await send("Runtime.enable");
+const { page, goto, waitsRunOut, close } = await browser({ base, window: "1400,1000", profile: "moldable-e2e-" });
 
-const PRELUDE = `
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-  const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  const until = async (f, ms = 12000) => { const t = Date.now(); for (;;) { try { const v = await f(); if (v) return v; } catch {} if (Date.now() - t > ms) return null; await wait(60); } };
-`;
-async function goto(path) {
-  await send("Page.navigate", { url: base + path });
-  await sleep(300);
-  await page(`return until(() => document.readyState === "complete" && document.querySelector("#article").children.length > 0)`);
-}
-async function page(body) {
-  const r = await send("Runtime.evaluate", { expression: `(async () => { ${PRELUDE} ${body} })()`, awaitPromise: true, returnByValue: true });
-  if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "page error");
-  return r.result?.result?.value;
-}
-
-let passed = 0, failed = 0;
+let passed = 0, failed = 0, stopped = 0;
 function check(name, got, want) {
   const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (ok) { passed++; console.log(`ok   - ${name}`); }
-  else { failed++; console.log(`FAIL - ${name}\n         got  ${JSON.stringify(got)}\n         want ${JSON.stringify(want)}`); }
+  const ranOut = waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("");
+  if (ok) { passed++; console.log(`ok   - ${name}${ranOut}`); }
+  else { failed++; console.log(`FAIL - ${name}\n         got  ${JSON.stringify(got)}\n         want ${JSON.stringify(want)}${ranOut}`); }
 }
 
 try {
@@ -168,7 +131,7 @@ try {
       const attrOrderChanged = attrView.querySelector("tbody tr").textContent !== firstAttrText;
       const attrRowMovedSame = [...attrView.querySelectorAll("tbody tr")].some((tr) => tr === firstAttrRow);
       click(chip.querySelector(".ui-clear"));
-      await until(() => !new URLSearchParams(location.search).get("type"));
+      await until(() => !new URLSearchParams(location.search).get("type")); await idle();
       const attrViewKeptAfterClear = attrView === document.querySelector('.ui-view[data-source="attributes"]');
       return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]'), attrOrderChanged, attrRowMovedSame, attrViewKeptAfterClear]`),
     [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true, true, true, true]);
@@ -635,7 +598,7 @@ try {
       field.focus();
       field.value = "goodbye";
       field.dispatchEvent(new Event("change", { bubbles: true }));
-      await until(() => slot("word") === "=goodbye");
+      await until(() => slot("word") === "=goodbye"); await idle();
       const typed = [slot("word"), document.querySelector('.ui-root .ui-value[data-slot="word"]').textContent.includes("goodbye"),
                      edits()[1].querySelector("input") === field];
       const cell = edits()[0].querySelector("tbody td input");
@@ -746,11 +709,13 @@ try {
       return [came, followed, chooser, stayed, await holds(":person/nick")]`),
     [["person:1", "", "", "INPUT", true, false], ["Ada King", true, ":person/nick", true], [true, true, true],
      [true, "Ada King", "asked again by what was typed: accept it once more"], "Ada Lovelace"]);
+} catch (e) {
+  failed++;
+  stopped = e.unanswered ? 3 : 1;
+  console.log(`FAIL - the run stopped: ${e.message}${waitsRunOut().map((w) => `\n         a wait before it ran out — ${w}`).join("")}`);
 } finally {
   console.log(`\n${passed}/${passed + failed} checks passed`);
-  ws.close();
-  chrome.kill();
-  await sleep(300); // Chrome is still writing its profile as it goes
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* left for the system to clear */ }
+  await close();
 }
-process.exit(failed ? 1 : 0);
+// (3: the browser gave no answer — test/run-browser.sh then keeps the server's log)
+process.exit(stopped === 3 ? 3 : failed ? 1 : 0);
