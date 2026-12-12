@@ -76,17 +76,38 @@
 
 ;; --------------------------------------------------------------------------- reading
 
+;; (declared: an Answering reads its part through the functions below)
+#?(:clj (declare pull entity entid datoms))
+
+#?(:clj
+   (deftype Answering [inner f]
+     ;; a part of a graph in an engine whose values carry no metadata (Datahike's)
+     clojure.lang.ILookup
+     (valAt [this k] (.valAt this k nil))
+     (valAt [_ k not-found] (get inner k not-found))
+     Database
+     (-q [_ query inputs] (f query inputs))
+     (-pull [_ pattern eid] (pull inner pattern eid))
+     (-entity [_ eid] (entity inner eid))
+     (-entid [_ eid] (entid inner eid))
+     (-with [_ tx-data] (Answering. (db-with inner tx-data) f))
+     (-datoms [_ index components] (apply datoms inner index components))))
+
 (defn answering
   "A database value that answers queries by `f` — (fn [query inputs]) -> what `q` would
   give — in place of running them: one that holds only part of a graph (what a drawing
   read of it: co.fwoar.moldable.cut) and the answers the whole graph gave. Everything
   else asked of it (an entity, an index) it answers from the datoms it holds."
   [db f]
-  (vary-meta db assoc ::answers f))
+  #?(:clj  (if (instance? clojure.lang.IObj db)
+             (vary-meta db assoc ::answers f)
+             (Answering. db f))
+     :cljs (vary-meta db assoc ::answers f)))
 
 (defn- answers-of [x]
-  (when #?(:clj (instance? clojure.lang.IMeta x) :cljs (satisfies? IMeta x))
-    (::answers (meta x))))
+  #?(:clj  (cond (instance? Answering x)          (.-f ^Answering x)
+                 (instance? clojure.lang.IMeta x) (::answers (meta x)))
+     :cljs (when (satisfies? IMeta x) (::answers (meta x)))))
 
 (defn answering? "Is this a database value that answers queries from what it was given (`answering`)?" [x]
   (some? (answers-of x)))
