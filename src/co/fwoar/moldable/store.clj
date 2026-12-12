@@ -439,12 +439,47 @@
               *print-namespace-maps* false]
       (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
 
+(defn- property-editors
+  "The properties of a working copy's nodes that are edited by a view — those
+  whose component says what kind of value they hold (:is) where a composite
+  :edits that kind — each drawn in place through `:edit` -> {path (its indexes
+  apart by commas) {property html}}. The fragment is the `:edit` node alone: the
+  view found for the kind, given the value as it stands (as written), under a
+  wrapper that names the live value and the command a change of it runs —
+  `design-set-prop` with the property, the designer's own, which sets it on the
+  node selected. So the designer draws no editor and reads no change itself."
+  [snapshot outline components]
+  (let [kinds (into {} (for [{:keys [tag props]} (ui/vocabulary components)]
+                         [(name tag) (into {} (for [{:keys [is] prop :name} props
+                                                    :when (and (string? is) (ui/editing components is))]
+                                                [(name prop) is]))]))
+        draw  (fn [kind prop value]
+                (:html (ui/render snapshot
+                                  {:ui/title prop
+                                   ;; (the command is the designer's own, in force in the
+                                   ;; browser while the designer is shown — its mode's, which
+                                   ;; the command loop runs: here it is said so that the
+                                   ;; fragment is a document that names a command it has)
+                                   :ui/commands {:design-set-prop {:doc "Set a property of the selected component"
+                                                                   :args [[:property :any] [:value :any]]
+                                                                   :do [[:design-set-prop :property :value]]
+                                                                   :unlisted true}}
+                                   :ui/layout [:edit (cond-> {:is kind :as (keyword (str "property-" prop))
+                                                              :command [:design-set-prop prop]}
+                                                       (some? value) (assoc :value value))]}
+                                  (merge *given* {:library components}))))]
+    (into {} (for [{:strs [path tag props]} (tree-seq map? #(get % "children") outline)
+                   :let [edited (get kinds tag)]
+                   :when (seq edited)]
+               [(str/join "," path)
+                (into {} (for [[prop kind] edited] [prop (draw kind prop (get props prop))]))]))))
+
 (defn draft
   "A designer's working copy, edited and drawn without being saved: read
   `source` (EDN text), apply `commands` in order (co.fwoar.moldable.ui/edit), and draw the
   result in `state` -> {\"source\" (the new text) \"title\" \"html\" (each node of the
-  layout boxed with its path) \"problems\" \"state\" \"table\" \"outline\" \"sources\"
-  [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
+  layout boxed with its path) \"problems\" \"state\" \"table\" \"outline\" \"editors\" {path {property
+  html}} (`property-editors`) \"sources\" [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
   EDN-text}}. A command that cannot apply
   leaves the text as it was and says why in \"error\"."
   [snapshot source commands given grant]
@@ -465,6 +500,11 @@
              "table"    (ui/table doc (:db snapshot) components)
              "tested"   {"commands" (if (seq found) {} (ui/enabled-commands snapshot doc state components))}
              "outline"  (ui/outline doc components)
+             ;; the properties a view edits, each drawn through :edit
+             "editors"  (if-let [outline (ui/outline doc components)]
+                          (binding [mg/*granted* (merge mg/*granted* grant)]
+                            (property-editors snapshot outline components))
+                          {})
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)
                                 "query" (ui/format-query (:query src))
