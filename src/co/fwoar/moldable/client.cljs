@@ -503,7 +503,7 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
-         name-accepting! palette! table-in-force env-in-force)
+         name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force)
 
 (defn- apple?
   "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
@@ -689,9 +689,19 @@
       ;; field is typed in, and the one chosen run (the sheet's own gadgets issue
       ;; the last two)
       "palette"        (do (palette! at) (done false))
-      "palette-filter" (do (when-let [box (some-> (:sheet @rt) :el ($ ".ui-palette-list"))]
-                             (when-not (dom/drawn? box) (dom/remember! box))
-                             (dom/draw! box (sheet/palette-items (interact/palette (env-in-force) (value-text a) (apple?)))))
+      "palette-filter" (let [text (value-text a)]
+                         ;; (what is typed selects the first it finds: what Enter runs)
+                         (palette-draw! text (when-not (str/blank? text) 0))
+                         (done false))
+      ;; the arrow keys': the row selected moves down (1) or up (-1) the list
+      "palette-move"   (do (when-let [el (some-> (:sheet @rt) :el)]
+                             (when (dom/matches? el "dialog.ui-palette")
+                               (let [text (str (sheet/live-value el "palette"))
+                                     n    (count (interact/palette (env-in-force) text (apple?)))
+                                     by   (if (neg? (js/parseInt (value-text a) 10)) -1 1)]
+                                 (palette-draw! text (interact/palette-step n (palette-selected text) by))
+                                 (some-> ($ el ".ui-palette-item[aria-selected]")
+                                         (.scrollIntoView #js {:block "nearest"})))))
                            (done false))
       "palette-run"    (let [name (value-text a)]
                          (when (some-> (:sheet @rt) :el (dom/matches? "dialog.ui-palette"))
@@ -975,24 +985,52 @@
              (when-not (identical? (:table old) (:table new))
                (commands!))))
 
+(defonce ^{:doc "The row of the palette's list the arrow keys are on — {:text what
+  was typed when it was selected, :index its place in what that finds} — or nil:
+  none is. What Enter runs. (A selection made for other text than the field now
+  holds is no selection: the list it was in is not the one that text finds.)"}
+  palette-selection (atom nil))
+
+(defn- palette-selected
+  "The index selected in the palette's list for `text` as typed: the one the
+  arrow keys left it on; else, where something is typed, the first; else none."
+  [text]
+  (let [{was :text :keys [index]} @palette-selection]
+    (if (and index (= was text))
+      index
+      (when-not (str/blank? text) 0))))
+
+(defn- palette-draw!
+  "Draw the palette's list for what is typed, the row `selected` (an index, or
+  nil) marked: by its difference from the last drawing, so the field keeps the
+  focus and what was typed."
+  [text selected]
+  (reset! palette-selection (when selected {:text text :index selected}))
+  (when-let [box (some-> (:sheet @rt) :el ($ ".ui-palette-list"))]
+    (when-not (dom/drawn? box) (dom/remember! box))
+    (dom/draw! box (sheet/palette-items (interact/palette (env-in-force) text (apple?)) selected))))
+
 (defn- palette!
   "Every command by name: a sheet that lists the commands of the table in force
   (interact/palette) under a field — what is typed narrows the list — each a
-  gadget that runs it. Accepting the sheet (Enter in the field, its button) runs
-  the first of what the text finds; with nothing typed, nothing. The command
-  chosen is run by `run-command!` with nothing given, as a key would run it: what
-  it lacks is asked for as any command's is. Not while an object is being pointed
-  at, nor over a sheet that is asking."
+  gadget that runs it. Up and Down move a selection through the list
+  (`palette-move`); accepting the sheet (Enter in the field, its button) runs
+  the row selected — the first of what the text finds, until an arrow moves it;
+  with nothing typed and no arrow pressed, nothing. The command chosen is run by
+  `run-command!` with nothing given, as a key would run it: what it lacks is
+  asked for as any command's is. Not while an object is being pointed at, nor
+  over a sheet that is asking."
   [at]
   (when-not (or (:accepting @rt) (and (:sheet @rt) (not (:describing? (:sheet @rt)))))
     (let [table (env-in-force)]
+      (reset! palette-selection nil)
       (-> (ask-in-sheet! {:title "Commands" :class "ui-palette" :ok "run"
                           :html  (sheet/palette (interact/palette table "" (apple?)))}
                          at)
           (.then (fn [el]
                    (let [text (str (sheet/live-value el "palette"))]
-                     (when-not (str/blank? text)
-                       (when-let [{:strs [command]} (first (interact/palette table text false))]
+                     (when-let [index (palette-selected text)]
+                       (when-let [{:strs [command]} (nth (interact/palette table text false) index nil)]
                          (js/setTimeout (fn [] (run-command! [command] {} nil)) 0))))))
           (.catch (fn [_] nil)))))) ; closed, or one of its commands was chosen
 
@@ -1566,10 +1604,17 @@
                          ;; the word the right click selected is not the reader's: let it go
                          (when (and @down (not (:selected? @down)) (not (finger? @down)))
                            (some-> (.getSelection js/window) .empty))))))))
-      ;; Enter in a field of a sheet that is asking accepts it; in an enter-command
+      ;; Up and Down in the palette move its selection. Enter in a field of a sheet
+      ;; that is asking accepts it; in an enter-command
       ;; gadget (the search box), cancels any typing debounce and issues its command
       (dom/on! root "keydown"
                (fn [ev]
+                 (when (and (owned? (.-target ev) root) (#{"ArrowDown" "ArrowUp"} (.-key ev))
+                            (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (.-shiftKey ev))))
+                   ;; in the palette, Up and Down move the selection through its list
+                   (when-let [target (some-> (target-el (.-target ev)) (dom/closest "dialog.ui-palette"))]
+                     (.preventDefault ev)
+                     (run-command! ["palette-move" {"value" (if (= "ArrowUp" (.-key ev)) "-1" "1")}] {} target)))
                  (when (and (owned? (.-target ev) root) (= "Enter" (.-key ev)))
                    (let [target (target-el (.-target ev))]
                      (cond

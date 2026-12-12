@@ -319,6 +319,7 @@
     [:palette]              open it
     [:palette-filter text]  narrow its list to what was typed
     [:palette-run name]     close it and run the command of that name
+    [:palette-move by]      select the row after (1) or before (-1) the one selected
   An application adds its own with `extend-table!`."
   {:assign           {:doc "put a value in a slot" :arity 2}
    :unassign         {:doc "empty a slot" :arity 1}
@@ -341,6 +342,7 @@
    :palette          {:doc "list the commands there are, to run one by name" :arity 0}
    :palette-filter   {:doc "narrow the palette's list to what was typed" :arity 1}
    :palette-run      {:doc "close the palette and run the command chosen in it" :arity 1}
+   :palette-move     {:doc "move the palette's selection down (1) or up (-1) its list" :arity 1}
    :show-home        {:doc "show the home page" :arity 0}
    :show-page        {:doc "show a page" :arity 1}
    :show-ui          {:doc "show a UI" :arity 1}
@@ -438,11 +440,16 @@
     ;; would run it (its arguments asked for as any command's are). Its own gadgets'
     ;; commands follow.
     :command-palette {:doc "Run a command by name" :args [] :do [[:palette]] :unlisted true
-                      :label "Commands…" :short-label "Commands" :keys "cmd+shift+p"
+                      :label "Commands…" :short-label "Commands"
+                      ;; (the second chord is for where a browser keeps the first for
+                      ;; itself: Firefox opens a private window with it)
+                      :keys ["cmd+shift+p" "cmd+/"]
                       ;; a port's visible ways to it: its menu bar, and its toolbar
                       :menu "Go" :toolbar "primary" :symbol "command" :order 90}
     :palette-filter  {:unlisted true :doc "Narrow the commands listed" :args [[:text :any]] :do [[:palette-filter :text]]}
     :palette-run     {:unlisted true :doc "Run the command chosen" :args [[:command :any]] :do [[:palette-run :command]]}
+    ;; (the arrow keys': the row selected in its list, which Enter runs, moved by +1 or -1)
+    :palette-move    {:unlisted true :doc "Select the next or the previous command listed" :args [[:by :any]] :do [[:palette-move :by]]}
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
     :open-window {:doc "Open in a new window" :args [[:object :entity]] :do [[:open-window :object]]
                   :menu "Object" :label "Open in New Window"}
@@ -893,8 +900,12 @@
          [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"])"}])
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
-       (when (and (contains? c :keys) (nil? (normalize-keys (:keys c))))
-         [{:path (conj path :keys) :message "must be modifiers+key (e.g. \"cmd+shift+h\")"}])
+       (when (and (contains? c :keys)
+                  (let [ks (:keys c)]
+                    (not (if (sequential? ks)
+                           (and (seq ks) (every? normalize-keys ks))
+                           (normalize-keys ks)))))
+         [{:path (conj path :keys) :message "must be modifiers+key (e.g. \"cmd+shift+h\"), or a vector of such chords"}])
        (if-not (and (sequential? (:do c)) (seq (:do c)))
          [{:path (conj path :do) :message "required: a vector of effects, e.g. [[:set :slot :arg]]"}]
          (for [[i e] (map-indexed vector (:do c))
@@ -927,8 +938,7 @@
   entries whose command name is in `report-names`)."
   [path-prefix commands report-names]
   (let [by-chord (->> (for [[n c] commands :when (map? c)
-                            :let [chord (normalize-keys (:keys c))]
-                            :when chord]
+                            chord (distinct (interact/chords {"keys" (:keys c)}))]
                         [chord n])
                       (group-by first))
         by-key   (->> (for [[n c] commands :when (and (map? c) (string? (:key c)) (= 1 (count (:key c))))]

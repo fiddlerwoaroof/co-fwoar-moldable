@@ -1949,9 +1949,14 @@ dialog.ui-sheet.ui-palette {
 .ui-palette-item:last-child {
   border-bottom: 0;
 }
-/* the first is what Enter in the field runs */
-.ui-palette-item:first-child {
+/* the one selected is what Enter in the field runs: the first, until an arrow key
+   moves it (and before anything is typed the first is marked as it always was) */
+.ui-palette-list:not(:has([aria-selected="true"])) .ui-palette-item:first-child,
+.ui-palette-item[aria-selected="true"] {
   box-shadow: inset 3px 0 0 var(--oxblood);
+}
+.ui-palette-item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--oxblood) 10%, transparent);
 }
 .ui-palette-item:hover,
 .ui-palette-item:focus-visible {

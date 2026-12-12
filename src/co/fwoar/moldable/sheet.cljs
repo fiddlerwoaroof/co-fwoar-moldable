@@ -88,18 +88,21 @@
 (defn palette-items
   "The palette's list, for `entries` ([{\"command\" \"doc\" [\"key\"]} ...]): a
   gadget for each — what it does, its name, its key — or a line saying there is
-  none."
-  [entries]
-  (if (empty? entries)
-    "<p class=\"ui-palette-none\">no command is called that</p>"
-    (str/join
-     (for [{:strs [command doc key]} entries]
-       (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"" (esc command) "\""
-            " data-command=\"" (esc (js/JSON.stringify (clj->js ["palette-run" {"value" command}]))) "\">"
-            "<span class=\"ui-palette-doc\">" (esc doc) "</span>"
-            "<span class=\"ui-palette-name mono\">" (esc command) "</span>"
-            (when key (str "<kbd class=\"ui-palette-key mono\">" (esc key) "</kbd>"))
-            "</button>")))))
+  none. `selected`: the index of the row the arrow keys are on (what Enter
+  runs), which says so (aria-selected); nil, none is."
+  ([entries] (palette-items entries nil))
+  ([entries selected]
+   (if (empty? entries)
+     "<p class=\"ui-palette-none\">no command is called that</p>"
+     (str/join
+      (for [[i {:strs [command doc key]}] (map-indexed vector entries)]
+        (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"" (esc command) "\""
+             (when (= i selected) " aria-selected=\"true\"")
+             " data-command=\"" (esc (js/JSON.stringify (clj->js ["palette-run" {"value" command}]))) "\">"
+             "<span class=\"ui-palette-doc\">" (esc doc) "</span>"
+             "<span class=\"ui-palette-name mono\">" (esc command) "</span>"
+             (when key (str "<kbd class=\"ui-palette-key mono\">" (esc key) "</kbd>"))
+             "</button>"))))))
 
 (defn palette
   "What the palette's sheet holds: the field (the live source `palette`) and the

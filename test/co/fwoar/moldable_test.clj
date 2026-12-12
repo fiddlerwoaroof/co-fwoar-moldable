@@ -1007,7 +1007,32 @@
       (is (= "Ctrl+Shift+T" (get (first (interact/palette table "tidy")) "key"))))
     (testing "the palette's own command is in every table, on a chord of its own"
       (is (= "command-palette" (interact/keyed-command table "p" ["cmd" "shift"] true)))
-      (is (empty? (ui/check-global-table))))))
+      (is (empty? (ui/check-global-table))))
+    (testing "a command may be bound to several chords (ticket:c033c876): each runs it, the first is the one shown"
+      (is (= ["cmd+shift+p" "cmd+/"] (get-in table ["commands" "command-palette" "keys"])))
+      (is (= "command-palette" (interact/keyed-command table "/" ["cmd"] true))
+          "the chord a browser that keeps cmd+shift+p for itself lets through")
+      (is (nil? (interact/keyed-command table "/" [] false)) "not the bare key")
+      (is (= ["cmd+shift+t" "cmd+opt+t"] (interact/chords {"keys" ["Shift+Cmd+T" "opt+cmd+t" "t"]})))
+      (is (= ["cmd+shift+t"] (interact/chords {"keys" "Shift+Cmd+T"})))
+      (is (= [] (interact/chords {})))
+      (is (= "⇧⌘T" (interact/key-label {"keys" ["cmd+shift+t" "cmd+/"]} true)))
+      (let [two (assoc-in doc [:ui/commands :tidy :keys] ["cmd+shift+t" "cmd+opt+t"])]
+        (is (empty? (ui/check two)))
+        (is (some #(= [:ui/commands :tidy :keys] (:path %))
+                  (ui/check (assoc-in doc [:ui/commands :tidy :keys] ["cmd+shift+t" "t"]))))
+        (is (some #(= [:ui/commands :tidy :keys] (:path %))
+                  (ui/check (assoc-in doc [:ui/commands :tidy :keys] []))))
+        (is (seq (ui/check (assoc-in two [:ui/commands :pick :keys] "cmd+opt+t")))
+            "two commands on one chord, though it is the second of one of them")))
+    (testing "the arrow keys' selection (ticket:c033c876): from none, down is the first and up the last; round the ends"
+      (is (= 0 (interact/palette-step 3 nil 1)))
+      (is (= 2 (interact/palette-step 3 nil -1)))
+      (is (= 1 (interact/palette-step 3 0 1)))
+      (is (= 0 (interact/palette-step 3 2 1)))
+      (is (= 2 (interact/palette-step 3 0 -1)))
+      (is (nil? (interact/palette-step 0 nil 1)))
+      (is (not (interact/listed? (get-in table ["commands" "palette-move"])))))))
 
 (deftest the-history-of-presentations
   (let [table {"root" "entity" "value-root" "value"

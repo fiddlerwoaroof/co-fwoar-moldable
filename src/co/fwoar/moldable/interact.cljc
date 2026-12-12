@@ -386,6 +386,14 @@
           (when (= (count canon) (count mods))
             (str (str/join "+" canon) "+" k)))))))
 
+(defn chords
+  "The chords a command is bound to, each as `normalize-keys` writes it: its
+  \"keys\" is one chord or several (a vector — the first is the one a menu or the
+  palette shows; another is for where a browser keeps the first for itself)."
+  [cmd]
+  (let [k (get cmd "keys")]
+    (vec (keep normalize-keys (if (sequential? k) k [k])))))
+
 (defn key-chord
   "A key pressed, as a chord: `key` the character and `mods` the modifiers held
   (of \"cmd\" \"shift\" \"opt\" \"ctrl\") -> \"cmd+shift+h\", or nil where no
@@ -411,12 +419,12 @@
         named    (fn [pred] (some (fn [[n c]] (when (and (map? c) (pred c)) n)) commands))]
     (cond
       (some mods ["cmd" "opt" "ctrl"])
-      (when chord (named #(= chord (normalize-keys (get % "keys")))))
+      (when chord (named #(some #{chord} (chords %))))
 
       typing? nil
 
       (seq mods) ; Shift alone
-      (when chord (named #(= chord (normalize-keys (get % "keys")))))
+      (when chord (named #(some #{chord} (chords %))))
 
       :else
       (when (and (string? key) (= 1 (count key)))
@@ -429,9 +437,10 @@
 (defn key-label
   "How a command's binding reads beside its name: its chord (`:keys`) in the
   platform's own signs — ⌃⌥⇧⌘ on Apple's (`apple?`), Ctrl+Alt+Shift elsewhere,
-  where \"cmd\" is Ctrl — else its bare `:key`; nil where it has neither."
+  where \"cmd\" is Ctrl — else its bare `:key`; nil where it has neither. Of
+  several chords (`chords`), the first."
   [cmd apple?]
-  (if-let [chord (normalize-keys (get cmd "keys"))]
+  (if-let [chord (first (chords cmd))]
     (let [parts (str/split chord #"\+" -1)
           held  (set (butlast parts))
           k     (str/upper-case (last parts))]
@@ -487,6 +496,17 @@
                  k (assoc "key" k)))])
           (sort-by first)
           (mapv second)))))
+
+(defn palette-step
+  "The row of the palette's list that is selected after a step through it: `n`
+  rows, `selected` the one selected now (an index, or nil: none yet), `by` +1
+  (down) or -1 (up) -> an index, or nil where there are no rows. From none, down
+  selects the first and up the last; past either end it goes round."
+  [n selected by]
+  (when (pos? n)
+    (cond
+      (nil? selected) (if (neg? by) (dec n) 0)
+      :else           (mod (+ selected by) n))))
 
 ;; The history of presentations. What was last pointed at — a presentation a
 ;; gesture ran a command on, or one that answered an argument — is kept by the

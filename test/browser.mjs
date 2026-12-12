@@ -442,6 +442,42 @@ try {
       await until(() => location.pathname === "/ui/schema" && document.querySelector(".ui-schema"));
       return [nothing, title, location.pathname]`),
     [["/ui/naming", false, false], "Show a UI", "/ui/schema"]);
+  // (ticket:c033c876) the list walked with the arrow keys, and a chord a browser that keeps the first lets through
+  await goto("/ui/naming");
+  check("a second chord opens the palette (cmd+/: Firefox keeps the first for itself); no row is selected before anything is typed or an arrow pressed; Down selects the first and then the next, Up from the first goes round to the last — the field keeping the focus; what is typed selects the first it finds; Enter runs the row the arrows left it on, not the first",
+    await page(`${PALETTE}
+      await until(() => pick());
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }));
+      await until(() => palette());
+      const field = palette().querySelector('input[data-live="palette"]');
+      const selected = () => [...palette().querySelectorAll(".ui-palette-item")].findIndex((b) => b.getAttribute("aria-selected") === "true");
+      const arrow = (k) => { const ev = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }); field.dispatchEvent(ev); return ev.defaultPrevented; };
+      const n = listed().length;
+      const walked = [selected()];
+      const prevented = arrow("ArrowDown"); await until(() => selected() === 0); walked.push(selected());
+      arrow("ArrowDown"); await until(() => selected() === 1); walked.push(selected());
+      arrow("ArrowUp"); await until(() => selected() === 0);
+      arrow("ArrowUp"); await until(() => selected() === n - 1); walked.push(selected() === n - 1);
+      const one = palette().querySelectorAll('.ui-palette-item[aria-selected="true"]').length;
+      const focus = document.activeElement === field;
+      // typed: the first of what it finds is selected; then the arrows go on from there
+      type("show");
+      await until(() => listed().length < n && selected() === 0);
+      const found = listed();
+      arrow("ArrowDown"); await until(() => selected() === 1);
+      const kept = [field.value, document.activeElement === field];
+      // … down to the document's own command, which Enter then runs though it is not the first
+      type("");
+      await until(() => listed().length === n && selected() === -1);
+      const at = listed().indexOf("pick");
+      for (let i = 0; i <= at; i++) { arrow("ArrowDown"); await until(() => selected() === i); }
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => bar() && !palette());
+      const wanted = bar().querySelector(".ui-accept-prompt").textContent;
+      click(bar().querySelector(".ui-accept-cancel"));
+      await until(() => !bar());
+      return [walked, prevented, one, focus, found.length > 1, kept, at > 0, wanted]`),
+    [[-1, 0, 1, true], true, 1, true, true, ["show", true], true, "Pick them: who — a person"]);
 
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
