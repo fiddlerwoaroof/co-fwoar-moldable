@@ -655,6 +655,69 @@
             "a slot it sets is the document's it is drawn in")
         (is (= [[:ui/types]] (map :path (ui/check (assoc as-doc :ui/types {:x {:isa :entity}}) library))))))))
 
+(deftest a-view-is-handed-a-source-of-what-places-it
+  (adapt!)
+  (let [typed (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])
+        snap  {:db typed :schema {}}
+        ada   {:query '[:find ?e :where [?e :person/id "ada"]]}
+        grace {:query '[:find ?e :where [?e :person/id "grace"]]}
+        lib   {:names {:doc "the objects of a source it is handed, listed"
+                       :props {:rows {:type :source :required true :doc "the objects"}}
+                       :example {:rows ada}
+                       :layout [:list {:source [:prop :rows]}]}
+               :both  {:doc "its own people, and those it is handed"
+                       :props {:rows {:type :source :doc "more people"}}
+                       :sources {:mine grace}
+                       :layout [:stack [:names {:rows :mine}] [:names {:rows [:prop :rows]}]]}}
+        doc   {:ui/sources {:mine ada}
+               :ui/layout [:stack [:both {:rows :mine}] [:names {:rows :mine}]]}
+        {expanded :doc problems :problems} (ui/expand doc lib)
+        names (fn [html] (map second (re-seq #">(Ada|Grace)<" html)))]
+    (testing "a view's own source handed to a view inside it is the instance's copy, not the document's of the same name"
+      (is (empty? problems))
+      (is (empty? (ui/check doc lib)))
+      (is (= [:stack
+              [:stack [:list {:source :both.mine.1}] [:list {:source :mine}]]
+              [:list {:source :mine}]]
+             (:ui/layout expanded)))
+      (is (= grace (get-in expanded [:ui/sources :both.mine.1])))
+      (is (= ["Grace" "Ada" "Ada"] (names (:html (ui/render snap doc {:library lib}))))))
+    (testing "handed a source there is none of, it is the document that is wrong"
+      (is (= ["no source :nobody in :ui/sources"]
+             (map :message (ui/check (assoc doc :ui/layout [:names {:rows :nobody}]) lib)))))
+    (testing "designed as a document, the source it is handed is a source: its example"
+      (let [as-doc (ui/view->doc :names (:names lib))]
+        (is (= {:rows ada} (:ui/sources as-doc)))
+        (is (= {} (:ui/state as-doc)))
+        (is (= [:list {:source :rows}] (:ui/layout as-doc)))
+        (is (empty? (ui/check as-doc lib)))
+        (is (= ["Ada"] (names (:html (ui/render snap as-doc {:library lib})))))
+        (is (= (:names lib) (dissoc (ui/doc->view as-doc) :title)) "saved, the prop again and its example")
+        (is (= [[:ui/view :props :rows] [:ui/layout :list :source]]
+               (map :path (ui/check (update as-doc :ui/sources dissoc :rows) lib)))
+            "with no example it says what it lacks")))
+    (testing "a view that hands it on keeps the prop, and its own sources"
+      (let [both   (assoc (:both lib) :example {:rows ada})
+            as-doc (ui/view->doc :both both)]
+        (is (= [:stack [:names {:rows :mine}] [:names {:rows :rows}]] (:ui/layout as-doc)))
+        (is (empty? (ui/check as-doc lib)))
+        (is (= both (dissoc (ui/doc->view as-doc) :title)))))
+    (testing "a view that :edits a kind of value, placed by name in another view, is handed one of that view's"
+      (let [lib {:pick  {:doc "one of those it is handed" :edits "choice" :value :chosen
+                         :props {:among {:type :source :required true}}
+                         :sources {:chosen {:from :box :relation :value}}
+                         :layout [:menu {:as :box :source [:prop :among]}]}
+                 :sheet {:doc "a choice among its own people"
+                         :sources {:people grace :got {:from :cover :relation :value}}
+                         :layout [:stack [:pick {:as :cover :among :people}] [:list {:source :got}]]}}
+            doc {:ui/layout [:sheet]}]
+        (is (empty? (ui/check doc lib)))
+        (is (= [:stack [:menu {:as :cover :source :sheet.people.1}] [:list {:source :sheet.got.1}]]
+               (:ui/layout (:doc (ui/expand doc lib)))))))
+    (testing "a source it is handed is not called what one of its own is"
+      (is (= [[:both :props :mine]]
+             (map :path (ui/check-composite [:both] :both (assoc-in (:both lib) [:props :mine] {:type :source}))))))))
+
 (deftest plain-values-are-inspected-and-problems-are-data
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}

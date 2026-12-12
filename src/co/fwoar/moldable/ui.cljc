@@ -1109,19 +1109,22 @@
 
 (defn- local-sources
   "Point a composite's props that name one of its own sources (`:source :local`, and
-  any other prop its component says is a source) at its instance's copies."
-  [node renames]
+  any other prop its component says is a source) at its instance's copies. `defs`
+  is the composites: an instance of one placed in the layout says which of its
+  props are sources in its definition, so a view is handed a source of the view
+  that places it as a code component is."
+  [node renames defs]
   (if-not (and (vector? node) (keyword? (first node)))
     node
     (let [[tag props kids] (node-parts node)
-          spec  (props-of tag)
+          spec  (if (contains? defs tag) (:props (defs tag) {}) (props-of tag))
           props (reduce-kv (fn [m k v]
                              (if (and (keyword? v) (renames v)
                                       (or (= :source k) (= :source (:type (get spec k)))))
                                (assoc m k (renames v))
                                m))
                            props props)]
-      (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames) kids)))))
+      (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames defs) kids)))))
 
 (defn- with-common
   "A composite's layout with its instance's common props (:id, :class) on its root."
@@ -1438,7 +1441,7 @@
                                 (and named (contains? inner (:from src))) (update :from #(instance-name named %))))))
                   (let [scoped? (own-table? d)
                         out     (-> (cond-> (:layout d) scoped? (scope-commands tag d defs))
-                                    (local-sources rename)
+                                    (local-sources rename defs)
                                     (substitute values)
                                     (cond-> named (name-nodes named))
                                     (splice-children kids)
@@ -1685,6 +1688,12 @@
     (when (and (map? a) (= [:type] (keys a)) (keyword? (:type a)))
       (:type a))))
 
+(defn- source-props
+  "The props a composite's `:props` say are sources (`{:type :source}`), in a set:
+  what a view is handed by the view or document that places it."
+  [props]
+  (into #{} (for [[k p] (when (map? props) props) :when (= :source (:type p))] k)))
+
 (defn check-composite
   "Every problem with a composite component's definition, found at `path`."
   [path tag d]
@@ -1742,6 +1751,10 @@
      ;; what can be done inside it: its own commands and translators, written as a
      ;; document's. A translator of its names one of its own commands, or one every
      ;; UI has; a slot a command sets is the document's the view is drawn in
+     ;; a source it is handed is not one of its own: designed as a document, the
+     ;; two would be one source
+     (for [k (sort (source-props (:props d))) :when (and (map? (:sources d)) (contains? (:sources d) k))]
+       {:path (conj path :props k) :message "a source the view is handed has the name of one of its own (:sources): call one of them something else"})
      (when (contains? d :commands)
        (if-not (map? (:commands d))
          [{:path (conj path :commands) :message "must be a map of name -> {:doc :args :do}"}]
@@ -1773,16 +1786,45 @@
   "What of a composite rides along in a view document's :ui/view as it is."
   [:presents :when :order :accepts :args :edits :value])
 
+(defn- handed->prop
+  "A view document's layout with each source the view is handed read as the prop
+  again: a node's prop that names one of `handed` — one its component says is a
+  source, or any but its name (:as) where the node is not a code component (a
+  view, whose props are not at hand here) — becomes `[:prop k]`."
+  [node handed]
+  (if-not (and (vector? node) (keyword? (first node)))
+    node
+    (let [[tag props kids] (node-parts node)
+          code? (contains? @registry tag)
+          spec  (props-of tag)
+          props (reduce-kv (fn [m k v]
+                             (if (and (keyword? v) (handed v)
+                                      (if code?
+                                        (or (= :source k) (= :source (:type (get spec k))))
+                                        (not= :as k)))
+                               (assoc m k [:prop v])
+                               m))
+                           props props)]
+      (into (if (seq props) [tag props] [tag]) (map #(handed->prop % handed) kids)))))
+
 (defn view->doc
   "A composite component as a document to design: `[:prop k]` becomes `[:state
-  k]`, each prop a slot holding the composite's :example of it."
+  k]`, each prop a slot holding the composite's :example of it. A prop that is a
+  source (`{:type :source}`) is no slot: it is a source of the document by the
+  prop's name, the composite's :example of it (a source, `{:query …}`) — so the
+  view is drawn on rows as it is on an object."
   [tag d]
-  (let [->state (fn [x] (walk/postwalk #(if (prop-ref? %) [:state (second %)] %) x))
-        props   (if (map? (:props d)) (:props d) {})]
+  (let [props   (if (map? (:props d)) (:props d) {})
+        handed  (source-props props)
+        ->state (fn [x] (walk/postwalk #(cond (not (prop-ref? %)) %
+                                              (handed (second %)) (second %)
+                                              :else [:state (second %)])
+                                       x))
+        given   (into {} (for [k handed :let [src (get (:example d) k)] :when (map? src)] [k src]))]
     (cond-> {:ui/title   (or (:title d) (name tag))
              :ui/view    (merge {:props props} (select-keys d view-carried))
-             :ui/state   (into {} (for [k (keys props)] [k (get (:example d) k)]))
-             :ui/sources (->state (if (map? (:sources d)) (:sources d) {}))
+             :ui/state   (into {} (for [k (keys props) :when (not (handed k))] [k (get (:example d) k)]))
+             :ui/sources (merge (->state (if (map? (:sources d)) (:sources d) {})) given)
              :ui/layout  (->state (:layout d [:stack]))}
       (string? (:doc d)) (assoc :ui/doc (:doc d))
       (contains? d :commands)    (assoc :ui/commands (:commands d))
@@ -1792,18 +1834,25 @@
   "The composite a view document stands for: its slots are the props (declared
   as :ui/view's :props say, a new one as a plain value; the object of a view
   that presents a type is always there), their values the example, `[:state k]`
-  becomes `[:prop k]`."
+  becomes `[:prop k]`. A prop :ui/view says is a source is the document's source
+  of that name: the source is the example, and what names it in the layout names
+  the prop."
   [doc]
   (let [view   (if (map? (:ui/view doc)) (:ui/view doc) {})
+        handed (source-props (:props view))
         ->prop (fn [x] (walk/postwalk #(if (state-ref? %) [:prop (second %)] %) x))
         slots  (if (map? (:ui/state doc)) (:ui/state doc) {})
-        names  (cond-> (vec (keys slots))
+        slots  (apply dissoc slots handed)
+        names  (cond-> (into (vec (keys slots)) (sort handed))
                  (and (:presents view) (not (contains? slots :object))) (conj :object))
         props  (into {} (for [k names]
                           [k (or (get-in view [:props k])
                                  (if (= k :object) {:type :object :required true} {:type :value}))]))
-        example (into {} (for [[k v] slots :when (some? v)] [k v]))]
-    (cond-> {:props props :layout (->prop (:ui/layout doc [:stack]))}
+        sources (if (map? (:ui/sources doc)) (:ui/sources doc) {})
+        example (into (into {} (for [[k v] slots :when (some? v)] [k v]))
+                      (for [k handed :when (map? (get sources k))] [k (get sources k)]))
+        sources (apply dissoc sources handed)]
+    (cond-> {:props props :layout (handed->prop (->prop (:ui/layout doc [:stack])) handed)}
       (string? (:ui/doc doc))    (assoc :doc (:ui/doc doc))
       (string? (:ui/title doc))  (assoc :title (:ui/title doc))
       (:presents view)           (assoc :presents (:presents view))
@@ -1814,7 +1863,7 @@
       (:edits view)              (assoc :edits (:edits view))
       (:value view)              (assoc :value (:value view))
       (seq example)              (assoc :example example)
-      (seq (:ui/sources doc))    (assoc :sources (->prop (:ui/sources doc)))
+      (seq sources)              (assoc :sources (->prop sources))
       (seq (:ui/commands doc))   (assoc :commands (:ui/commands doc))
       (seq (:ui/translators doc)) (assoc :translators (:ui/translators doc)))))
 
@@ -1839,6 +1888,11 @@
          (for [[arg src] (when (map? (:args view)) (:args view))
                :when (not (contains? (:ui/sources doc) src))]
            {:path [:ui/view :args arg] :message (str "names no source of the view: " (pr-str src))})
+         ;; a source the view is handed is drawn, here, on an example of it
+         (for [k (sort (source-props (:props view)))
+               :when (not (map? (get (:ui/sources doc) k)))]
+           {:path [:ui/view :props k]
+            :message (str "a source the view is handed: to design the view give an example of it — a source named " k " in :ui/sources (saved as the view's :example)")})
          ;; what can be done inside a view is its own (:ui/commands and
          ;; :ui/translators here, its :commands and :translators as a composite);
          ;; types and components belong to the documents that use it
