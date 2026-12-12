@@ -145,7 +145,7 @@
 ;; given — so a view's button is enabled by the object the view presents, and a
 ;; translator applies by the presentation the gesture is on.
 
-(declare presentation object-key)
+(declare presentation)
 
 (defn- given-key
   "An argument as supplied (a name in `given`, an object or value given as

@@ -139,12 +139,12 @@
 ;; Enablement. A command says when it applies (its operations, its :when:
 ;; co.fwoar.moldable.interact/enabled?), and what names a command that does not
 ;; is drawn so: a gadget (`data-command`, `data-value-command`,
-;; `data-form-command`, `data-submit-command`) is disabled, and what is drawn for
+;; `data-form-command`, `data-submit-command`, `data-accept-command`) is disabled, and what is drawn for
 ;; a command's sake alone (`data-when-command`: the command's name) is not there
 ;; at all (hidden) — wherever on the page it is, the frame's included. Nothing
 ;; else shows or hides a control by what the session may do.
 
-(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command"])
+(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command" "accept-command"])
 
 (defn command-enabled?
   "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?
@@ -1195,12 +1195,26 @@
            (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
-(defn run-accepted!
-  "Run a command whose values the reader has already given, where they were asked
-  for in a particular way (a note edited where it is, a page in its editor): it
-  is run with them as they are, and asks in no sheet. -> a promise."
-  [command at]
-  (run-command! command {::accepted true} at))
+(defn- accept-in-place!
+  "A view drawn in the page accepts a command, as a sheet's does: `gadget` names
+  the command with what it already has (`data-accept-command`: [name arg ...]),
+  and each argument it lacks is read where the view holds it — the element that
+  carries the live source of that name (`data-live`; `data-accept-args` on the
+  gadget, {argument live-name}, where the two differ), looked for in the view
+  (the element around the gadget that says `data-accepts`; the listening root
+  where none does). The command is run with those values as they are, and asks
+  in no sheet: the view is how it asked. -> a promise."
+  [gadget root]
+  (let [[name & supplied] (js->clj (js/JSON.parse (dom/data gadget "accept-command")))
+        specs  (vec (get (command-named name) "args"))
+        box    (or (dom/closest gadget "[data-accepts]") root)
+        reads  (or (some-> (dom/data gadget "accept-args") js/JSON.parse js->clj) {})
+        values (into {} (for [[i [arg _]] (map-indexed vector specs)
+                              :when (nil? (nth supplied i nil))
+                              :let [v (sheet/live-value box (get reads arg arg))]
+                              :when (some? v)]
+                          [arg v]))]
+    (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -1596,6 +1610,15 @@
                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
                                                           {"value" (str (when area (.-value area)))})
                                                     {} send)))
+                                  true)))
+                       nil
+
+                       ;; a gadget that accepts a command where its values are: the view
+                       ;; it is in, drawn in the page, is what asked for them
+                       (when-let [send (dom/closest target "[data-accept-command]")]
+                         (and (.contains root send)
+                              (do (.preventDefault ev)
+                                  (when-not (:accepting @rt) (accept-in-place! send root))
                                   true)))
                        nil
 
