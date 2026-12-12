@@ -342,14 +342,14 @@ try {
       const asked = [sheet().querySelector(".ui-sheet-title").textContent, field.hasAttribute("data-strict"), sheet().querySelectorAll("datalist option").length > 1];
       click(sheet().querySelector(".ui-sheet-cancel"));
       await until(() => !sheet());
-      await wait(100);
+      await drawn();
       const still = [!sheet(), !!bar(), slot("picked")];
       click(bar().querySelector(".ui-accept-name"));
       await until(() => sheet());
       const again = sheet().querySelector('input[data-live="arg-0/value"]');
       again.value = "nobody";
       again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await wait(200);
+      await drawn();
       const refused = [!!sheet(), again.getAttribute("aria-invalid")];
       again.value = "person:2";
       again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -363,14 +363,14 @@ try {
       slash();
       await until(() => sheet());
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      await wait(50);
+      await drawn();
       const kept = !!bar() && !!sheet();
       sheet().dispatchEvent(new Event("cancel", { cancelable: true }));
       await until(() => !sheet());
       const still = !sheet() && !!bar();
       click(bar().querySelector(".ui-accept-cancel"));
       await until(() => !bar());
-      await wait(100);
+      await drawn();
       return [kept, still, !!bar(), slot("picked"), document.querySelectorAll(".ui-acceptable").length]`),
     [true, true, false, "person:2", 0]);
   check("a view that accepts a type is saved, and is then the field of an argument of that type",
@@ -452,7 +452,7 @@ try {
       await until(() => bar() && !palette());
       const wanted = bar().querySelector(".ui-accept-prompt").textContent;
       chord();
-      await wait(150);
+      await drawn();
       const notOver = !palette();
       click(document.querySelector('.ui-root .ui-view a[data-pobj="person:2"]'));
       await until(() => slot("picked") === "person:2" && !bar());
@@ -464,7 +464,7 @@ try {
       await until(() => palette());
       click(palette().querySelector(".ui-sheet-ok"));
       await until(() => !palette());
-      await wait(150);
+      await drawn();
       const nothing = [location.pathname, !!bar(), !!sheet()];
       chord();
       await until(() => palette());
@@ -554,7 +554,7 @@ try {
       // typed on before the answer comes: only what is typed last is drawn
       type(f, "star 2"); type(f, "star 60");
       await until(() => offered(f).length === 1 && offered(f)[0] === "star:60");
-      await wait(300);
+      await drawn();
       const last = offered(f);
       return [came, found, ten, last]`),
     [[true, true, 50, false, "Star 01"], [["star:57"], "Vega", true, "veg"], ["star:10", "star:11"], ["star:60"]]);
@@ -565,7 +565,7 @@ try {
       await until(() => f.getAttribute("aria-invalid") === "true");
       const part = [!!sheet(), sheet().querySelector(".ui-pointer-doc").textContent];
       f.value = "nothing at all"; enter(f);
-      await wait(300);
+      await drawn();
       const none = [!!sheet(), f.getAttribute("aria-invalid")];
       f.value = "vega"; enter(f);
       await until(() => slot("taken") === "star:57" && !bar() && !sheet());
@@ -593,6 +593,40 @@ try {
       return [problems, made, slot("taken")]`),
     [0, [true, true, true, 50, true], "star:57"]);
 
+  // ------------------- a drawing says when it is done: the promise of it (ticket:3d310ca7)
+  await goto("/ui/naming");
+  const DRAWN = `${NAMING}
+      const shown = () => { const a = document.querySelector('.ui-root .ui-value[data-slot="picked"] a[data-pobj]'); return a ? a.dataset.pobj : null; };`;
+  check("the page gives a promise of the drawing in flight: nothing in flight, it is resolved; a command issued, it resolves when the state it left is on the page — the slot in the address and the value drawn again, with nothing asked twice",
+    await page(`${DRAWN}
+      await until(() => pick());
+      await window.moldable.drawn();
+      let before = "pending";
+      Promise.race([window.moldable.drawn(), Promise.resolve("at once")]).then((v) => { before = v === "at once" ? "pending" : "resolved"; });
+      await null; await null;
+      window.uiRunCommand(["pick", "person:1"]);
+      let during = "pending";
+      const flying = window.moldable.drawn();
+      Promise.race([flying, new Promise((r) => setTimeout(() => r("later"), 0))]).then((v) => { during = v === "later" ? "pending" : "resolved"; });
+      const out = await flying;
+      return [before, during, slot("picked"), shown(), out.superseded]`),
+    ["resolved", "pending", "person:1", "person:1", 0]);
+  check("a command that stops to ask the person for something is not in flight while it waits: the promise resolves with the line that asks on the page, and again — after what is pointed at — with the answer drawn",
+    await page(`${DRAWN}
+      click(pick());
+      await drawn();
+      const asking = [!!bar(), slot("picked")];
+      click(document.querySelector('.ui-root .ui-view a[data-pobj="person:2"]'));
+      await drawn();
+      return [asking, !!bar(), slot("picked"), shown()]`),
+    [[true, "person:1"], false, "person:2", "person:2"]);
+  check("a drawing superseded does not leave its promise unanswered: two commands issued together, the promise resolves once, with the last one's state drawn, and says one drawing was superseded",
+    await page(`${DRAWN}
+      window.uiRunCommand(["pick", "person:1"]); window.uiRunCommand(["start-over"]);
+      const out = await drawn();
+      return [out && out.superseded, slot("picked"), shown()]`),
+    [1, null, null]);
+
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
   check("an object wanted is offered the last pointed at that fits: none before anything was pointed at; then the one a gesture was last made on, by what it was called — taken by its button or by Enter, never unasked",
@@ -617,7 +651,7 @@ try {
       click(pick());
       await until(() => bar());
       const pointed = [offer().textContent, slot("picked")];
-      await wait(100);
+      await drawn();
       const unasked = [!!bar(), slot("picked")];
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await until(() => slot("picked") === "person:2" && !bar());
@@ -684,7 +718,7 @@ try {
       added.value = "w";
       added.dispatchEvent(new Event("change", { bubbles: true }));
       await until(() => slot("rows") === '=[["z" "y"] ["w"]]');
-      await wait(200);
+      await drawn();
       return [shown, typed, celled, slot("rows"), edits()[0].querySelectorAll("tbody tr").length,
               $$("tbody td input", edits()[0]).map((i) => i.value)]`),
     [[true, '[["x" "y"]]', "hello", true], ["=goodbye", true, true], '=[["z" "y"]]', '=[["z" "y"] ["w"]]', 2, ["z", "y", "w", ""]]);

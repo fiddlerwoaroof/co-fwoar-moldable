@@ -17,6 +17,9 @@
 //               ("cpu=4,latency=400"). A wait on a condition passes however slow; a wait
 //               on a time does not.
 //
+// A wait on what the page itself is doing is a wait on its promise (`drawn` in the page:
+// window.moldable.drawn, resolved when the command issued and the drawing it asked for
+// are done): one event, awaited, where nothing need be asked twice.
 // A wait on a condition (`until` in the page) is not a wait of that length: it ends
 // when the condition holds. Its bound only turns "never" into a failure, so it is
 // long, and a bound written at a call is raised to it — a loaded machine answers
@@ -81,6 +84,22 @@ const PRELUDE = `
   const never = (f, ms) => __poll(f, ms);
   // wait until the page has drawn a frame, has nothing out with the server and has had nothing for a moment
   const idle = async (quiet = 100) => { await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30))); return __answered(quiet); };
+  // wait for the page to have done what it is doing — the command just issued, the
+  // drawing it asked for, what that drawing asked for in turn: the promise the page
+  // itself gives of it (window.moldable.drawn), an event and not a question asked over
+  // and over. -> what it resolves with ({superseded: n}: the drawings asked for
+  // meanwhile and not drawn, a later one having been asked for); null, and a note, if
+  // it never came. (What was just dispatched is given its turn first: a command a
+  // listener issues after a promise of its own has begun by then.)
+  const drawn = async () => {
+    await __sleep(0);
+    if (!(window.moldable && window.moldable.drawn)) { __ranOut.push("the page gives no promise of its drawing (window.moldable.drawn)"); return null; }
+    let timer;
+    const v = await Promise.race([window.moldable.drawn(), new Promise((r) => { timer = setTimeout(() => r(null), ${UNTIL}); })]);
+    clearTimeout(timer);
+    if (!v) { const asking = window.__e2eNet ? window.__e2eNet().urls : []; __ranOut.push("the drawing in flight was never done — the server then owed the page " + (asking.length ? asking.join(", ") : "nothing")); }
+    return v;
+  };
   // A time for what the page does by itself in a time (a timer of its own, an animation) —
   // and then, since what was done may have asked the server for something, for the
   // answer: so a time written in a check is never a guess at how quick the server is.
