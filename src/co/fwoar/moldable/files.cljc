@@ -47,8 +47,9 @@
                                 :said (when as (live-name as :said)))})
    :html (fn [{{:strs [label button live list said]} "gadget"} _ _ _]
            (str "<div class=\"ui-files\"" (when live (str " data-files=\"" (esc live) "\"")) ">"
-                ;; the drop target is the chooser's label: a click or a tap on it chooses
-                "<label class=\"ui-files-drop\"><input type=\"file\" multiple hidden"
+                ;; the drop target is the chooser's label: a click or a tap on it chooses,
+                ;; and the chooser (out of sight, not out of reach) takes the keyboard's focus
+                "<label class=\"ui-files-drop\"><input type=\"file\" multiple class=\"ui-files-input\""
                 (when live " data-files-choose") " />"
                 "<span class=\"ui-files-hint\">" (esc label) "</span>"
                 "<span class=\"ui-button ui-files-choose\">" (esc button) "</span></label>"

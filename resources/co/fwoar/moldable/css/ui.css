@@ -1241,6 +1241,7 @@ html:has(> body .ud) {
   gap: 0.4rem;
 }
 .ui-files-drop {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1254,6 +1255,18 @@ html:has(> body .ud) {
   color: var(--ink-soft);
   cursor: pointer;
   text-align: center;
+}
+/* the chooser is out of sight but takes the focus: the label shows it has it */
+.ui-files-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+.ui-files-drop:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 .ui-files.ui-files-over .ui-files-drop {
   border-color: var(--ink);
@@ -1280,23 +1293,6 @@ html:has(> body .ud) {
     font-size: 1rem;
   }
 }
-/* the wiki's upload box (components/upload.edn): the files, a name and a note, and
-   its button */
-.ui-upload {
-  max-width: 40rem;
-}
-.ui-upload textarea,
-.ui-upload input[type="text"] {
-  width: 100%;
-  box-sizing: border-box;
-}
-.ui-upload > .ui-button {
-  align-self: flex-start;
-}
-.ui-upload p:empty {
-  display: none;
-}
-
 /* a sheet: a surface over the UI (the :dialog component; a command asking for its
    arguments). Its fields are a column: each label over its box, the box the sheet's width. */
 dialog.ui-sheet {

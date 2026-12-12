@@ -388,6 +388,7 @@
 (declare fire!)
 
 (declare pointer-doc!)
+(declare held-files files-drawn! reads-of live-near accepted-done!)
 (declare node-click!)
 
 ;; ------------------------------------------------------------------- layout
@@ -458,6 +459,7 @@
   ([root] (hydrate! root false))
   ([root shown?]
    (doseq [[_ f] @drawn] (f root)) ; what the application adds to a drawing (typeset formulas)
+   (files-drawn!) ; what :files gadgets hold is what is drawn of them
    (fit!)
    ;; a table's box scrolls: near its end, the next rows are asked for (scroll does
    ;; not bubble, so each box listens; once)
@@ -1610,7 +1612,8 @@
                         (.then (fn [changed?]
                                  (route/executed! name (into {} (for [[k v] args] [k (if (map? v) (:object v) v)])))
                                  changed?)))))
-           (.then (fn [changed?] (when changed? (redraw!))))))
+           ;; -> true: it was done (an effect that could not do it rejects)
+           (.then (fn [changed?] (.then (js/Promise.resolve (when changed? (redraw!))) (fn [_] true))))))
         (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
@@ -1622,18 +1625,22 @@
   gadget, {argument live-name}, where the two differ), looked for in the view
   (the element around the gadget that says `data-accepts`; the listening root
   where none does). The command is run with those values as they are, and asks
-  in no sheet: the view is how it asked. -> a promise."
+  in no sheet: the view is how it asked. Done, what the view held is cleared
+  (`accepted-done!`). -> a promise."
   [gadget root]
   (let [[name & supplied] (js->clj (js/JSON.parse (dom/data gadget "accept-command")))
         specs  (vec (get (command-named name) "args"))
-        box    (or (dom/closest gadget "[data-accepts]") root)
-        reads  (or (some-> (dom/data gadget "accept-args") js/JSON.parse js->clj) {})
+        bound  (or (dom/closest gadget "[data-accepts]") root)
+        reads  (or (reads-of gadget) {})
         values (into {} (for [[i [arg _]] (map-indexed vector specs)
                               :when (nil? (nth supplied i nil))
-                              :let [v (sheet/live-value box (get reads arg arg))]
+                              :let [v (some-> (live-near gadget (get reads arg arg) bound) .-value)]
                               :when (some? v)]
-                          [arg v]))]
-    (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)))
+                          [arg v]))
+        ;; (the files its acceptors hold as it begins: those it is given)
+        given  (into {} (for [[_ live] reads :let [fs (get @held-files live)] :when (seq fs)] [live fs]))]
+    (-> (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)
+        (.then (fn [done?] (when done? (accepted-done! gadget bound reads given)))))))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -1947,9 +1954,13 @@
 ;; ------------------------------------------------------------ files held
 
 (defonce ^{:doc "The files each :files gadget holds, by its live name (what its node is
-  called: `<as>/value`) -> [File ...], in the order they were given. Nothing else
-  finds them: an effect asks for them by the names the gadget gave (`files-named`)."}
+  called: `<as>/value`) -> [File ...], in the order they were given. Only what is
+  drawn holds any (`files-drawn!`). Nothing else finds them: an effect asks for those
+  of the gadget its command was given by (`files-given`)."}
   held-files (atom {}))
+
+(defonce ^{:private true :doc "The :files gadgets whose files are being sent (by live name)."}
+  files-sending (atom #{}))
 
 (defn- files-live
   "A :files gadget's other live names, from the one its names are read under
@@ -1984,33 +1995,89 @@
         (show-files! live)
         (files-said! live "")))))
 
-(defn files-named
-  "The files held under the names a :files gadget gave (its value, one a line) ->
-  {:live (the gadget's live name) :files [File ...]}, of the gadget that holds every
-  one of them; nil where none does."
-  [names]
-  (let [want (vec (distinct names))]
-    (when (seq want)
-      (some (fn [[live files]]
-              (let [by-name (into {} (map (fn [f] [(.-name f) f])) files)]
-                (when (every? by-name want)
-                  {:live live :files (mapv by-name want)})))
-            (sort-by key @held-files)))))
-
-(defn files-holders
-  "The live names of the :files gadgets that hold nothing — where a command given
-  no files says so."
+(defn- files-drawn!
+  "The page drawn: an acceptor's value is cleared whenever it is shown afresh, so a
+  :files gadget drawn anew (an element not drawn before: arriving on the page, come
+  back to) holds nothing — what was held under its name is let go of — while one a
+  redraw kept (the same element: the queue under it brought up to date) shows again
+  what it holds. One no longer drawn holds nothing."
   []
-  (vec (for [el ($$ js/document "[data-files]")
-             :let [live (dom/data el "files")]
-             :when (empty? (get @held-files live))]
-         live)))
+  (let [els   ($$ js/document "[data-files]")
+        fresh (set (for [el els :when (not (unchecked-get el "moldableShown"))] (dom/data el "files")))
+        kept  (set (for [el els :when (unchecked-get el "moldableShown")] (dom/data el "files")))]
+    (doseq [el els] (unchecked-set el "moldableShown" true))
+    (swap! held-files (fn [held] (apply dissoc (select-keys held kept) fresh)))
+    (doseq [live (sort (into kept fresh))] (show-files! live))))
+
+(defn- reads-of
+  "Where the view a gadget is in holds each argument of the command it accepts
+  there ({argument live-name}, its `data-accept-args`), or nil."
+  [at]
+  (some-> at (dom/data "accept-args") js/JSON.parse js->clj))
+
+(defn- live-near
+  "The element nearest `el` that carries the live source `live`: looked for in the
+  closest element around `el` that holds one, no further out than `bound`. So a
+  view reads what it holds, not what another drawn before it holds under the same
+  name."
+  [el live bound]
+  (let [sel (str "[data-live=\"" live "\"]")]
+    (loop [box (some-> el .-parentElement)]
+      (when box
+        (or ($ box sel)
+            (when-not (or (= box bound) (= box js/document.body))
+              (recur (.-parentElement box))))))))
+
+(defn files-given
+  "The :files gadget whose files a command run from `at` is given as its argument
+  `arg` -> its live name, or nil: the one the gadget's own view holds that argument
+  in (its button's reads: `data-accept-args`); else (run from a sheet, where what
+  is chosen is a value) the drawn one that gives exactly `text`."
+  [at arg text]
+  (or (get (reads-of at) (name arg))
+      (when (seq text)
+        (some (fn [el]
+                (let [live (dom/data el "files")]
+                  (when (= text (str/join "\n" (map #(.-name %) (get @held-files live))))
+                    live)))
+              ($$ js/document "[data-files]")))))
+
+(defn files-held
+  "The files a :files gadget (`live`) holds, in the order given -> [File ...]."
+  [live]
+  (get @held-files live []))
+
+(defn files-sending!
+  "Say whether the files a :files gadget holds are being sent (`on?`) -> whether
+  they were not before (false: they are already, and are not sent twice)."
+  [live on?]
+  (if on?
+    (let [[before _] (swap-vals! files-sending conj live)]
+      (not (contains? before live)))
+    (do (swap! files-sending disj live) true)))
 
 (defn release-files!
-  "Let go of the files a :files gadget holds (they were given to what took them)."
-  [live]
-  (swap! held-files dissoc live)
-  (show-files! live))
+  "Let go of files a :files gadget holds (they were given to what took them): those
+  `sent` — what was dropped on it meanwhile it keeps — or, without, all of them."
+  ([live] (swap! held-files dissoc live) (show-files! live))
+  ([live sent]
+   (swap! held-files (fn [all]
+                       (let [left (vec (remove (fn [f] (some #(identical? f %) sent)) (get all live)))]
+                         (if (seq left) (assoc all live left) (dissoc all live)))))
+   (show-files! live)))
+
+(defn- accepted-done!
+  "A command a view accepted where it stands was done: what the view held is cleared
+  — the files its acceptors held as it began (`given`, live -> [File ...]: what was
+  dropped meanwhile stays) and what was typed into it — as a sheet is gone once
+  accepted."
+  [gadget bound reads given]
+  (doseq [[live sent] (sort-by key given)] (release-files! live sent))
+  (doseq [[_ live] (sort-by key reads)
+          :when (not (contains? given live))
+          :let [el (live-near gadget live bound)]
+          :when (and el (not= "hidden" (.-type el)) (some? (.-value el)))]
+    (set! (.-value el) "")))
 
 (live/drawer! "files" (fn [rows _] (files/list-html rows)))
 (live/drawer! "files-said" (fn [rows _] (files/said-html rows)))
@@ -2028,8 +2095,11 @@
                  (when (files? ev)
                    (.preventDefault ev)
                    (dom/class! z "ui-files-over" true)))))
+    ;; (a leave into the target's own children is no leaving)
     (dom/on! root "dragleave"
-             (fn [ev] (when-let [z (zone ev)] (dom/class! z "ui-files-over" false))))
+             (fn [ev] (when-let [z (zone ev)]
+                        (when-not (some->> (.-relatedTarget ev) (.contains z))
+                          (dom/class! z "ui-files-over" false)))))
     (dom/on! root "drop"
              (fn [ev]
                (when-let [z (zone ev)]

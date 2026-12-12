@@ -1297,13 +1297,26 @@
   [node]
   (:ui/scope (meta node)))
 
+(defn- carries-name?
+  "Is `d` (a composite's definition, or nil) one an unnamed instance of which, inside
+  an instance named after something, is named with it — so the nodes it is made of
+  are named after that instance too? Any composite but a view that :edits (named
+  by `named-editor`, only its value's node) or one with an :as prop of its own."
+  [d props]
+  (and (map? d) (not (:edits d)) (not (contains? (:props d) :as)) (not (keyword? (:as props)))))
+
 (defn- node-names
-  "The names (:as) the nodes of a layout are given."
-  [node]
-  (if (and (vector? node) (keyword? (first node)))
-    (let [[_ props kids] (node-parts node)]
-      (into (if (keyword? (:as props)) #{(:as props)} #{}) (mapcat node-names kids)))
-    #{}))
+  "The names (:as) the nodes of a layout are given — with `defs`, those of the
+  unnamed composite instances in it too (`carries-name?`): they are named with
+  the instance the layout is of."
+  ([node] (node-names node nil 0))
+  ([node defs depth]
+   (if (and (vector? node) (keyword? (first node)) (< depth 16))
+     (let [[tag props kids] (node-parts node)
+           d (get defs tag)]
+       (cond-> (into (if (keyword? (:as props)) #{(:as props)} #{}) (mapcat #(node-names % defs depth) kids))
+         (carries-name? d props) (into (node-names (:layout d) defs (inc depth)))))
+     #{})))
 
 (defn- instance-name
   "What a node of a composite named `inner` is called in an instance of it named
@@ -1314,13 +1327,19 @@
 
 (defn- name-nodes
   "A composite's layout with each node's name (:as) made its instance's
-  (`instance-name`)."
-  [node as]
-  (if-not (and (vector? node) (keyword? (first node)))
-    node
-    (let [[tag props kids] (node-parts node)
-          props (cond-> props (keyword? (:as props)) (update :as #(instance-name as %)))]
-      (into (if (seq props) [tag props] [tag]) (map #(name-nodes % as) kids)))))
+  (`instance-name`), and each unnamed instance of a composite in it (of `defs`,
+  `carries-name?`) named as the instance is: what it is made of is named after
+  the instance too, so two instances of a view made of views read each its own."
+  ([node as] (name-nodes node as nil))
+  ([node as defs]
+   (if-not (and (vector? node) (keyword? (first node)))
+     node
+     (let [[tag props kids] (node-parts node)
+           props (cond
+                   (keyword? (:as props))              (update props :as #(instance-name as %))
+                   (carries-name? (get defs tag) props) (assoc props :as as)
+                   :else                               props)]
+       (into (if (seq props) [tag props] [tag]) (map #(name-nodes % as defs) kids))))))
 
 (def ^:private max-depth "Composites inside composites, before it is called a cycle." 16)
 
@@ -1574,6 +1593,20 @@
                   (assoc :accept reads))]
       (into (if (seq props) [tag props] [tag]) (map #(own-buttons % command reads) kids)))))
 
+(defn- no-acceptor-message [kind]
+  (str "no view accepts a value of the kind " (pr-str kind) " (none :edits it)"))
+
+(defn check-acceptors
+  "Every :acceptor in a layout (at `path`) whose kind no view of `defs` edits: a
+  value is asked for only as some view accepts it. A composite's own layout is
+  checked so whether or not a document places it."
+  [path layout defs]
+  (for [node (tree-seq vector? (fn [n] (nth (node-parts n) 2)) layout)
+        :when (and (vector? node) (= :acceptor (first node)))
+        :let [[_ props] (node-parts node)]
+        :when (not (editing defs (:type props)))]
+    {:path (conj path :acceptor :type) :message (no-acceptor-message (:type props))}))
+
 (defn issues-own?
   "Does a view that :accepts a command have a button of its own for it? Then it
   is drawn where it stands, in a page, and is no sheet's."
@@ -1622,7 +1655,7 @@
                       ;; named after it, so two instances provide under two names
                       ;; (a view that :edits is named by `named-editor`: only the node that holds its value)
                       named  (when (and (keyword? (:as props)) (not (contains? spec :as)) (not (:edits d))) (:as props))
-                      inner  (when named (node-names (:layout d)))
+                      inner  (when named (node-names (:layout d) defs 0))
                       rename (into {} (for [k (keys (:sources d))]
                                         [k (keyword (str (name tag) "." (name k) "." n))]))]
                   (doseq [k (keys props) :when (not (or (contains? spec k) (contains? common-props k)
@@ -1644,11 +1677,11 @@
                         ;; the button is told where the view holds each argument
                         accepted (when (and (issues-own? d) (seq (:args d))) (:command (accepted-command d)))
                         out     (-> (cond-> (:layout d)
-                                      accepted (own-buttons accepted (accepted-reads d named (or inner (node-names (:layout d)))))
+                                      accepted (own-buttons accepted (accepted-reads d named (or inner (node-names (:layout d) defs 0))))
                                       scoped? (scope-commands tag d defs))
                                     (local-sources rename defs)
                                     (substitute values)
-                                    (cond-> named (name-nodes named))
+                                    (cond-> named (name-nodes named defs))
                                     (splice-children kids)
                                     (with-common (select-keys props (keys common-props)))
                                     (walk path (inc depth) nil epath)
@@ -1672,13 +1705,14 @@
                 (let [as (if (keyword? (:as props)) (:as props) (keyword (str "acceptor-" (vswap! counter inc))))]
                   (if-let [node (acceptor-node props defs as)]
                     (-> node (walk (pop path) depth nil epath) mark)
-                    (do (problem! (conj path :type)
-                                  (str "no view accepts a value of the kind " (pr-str (:type props))
-                                       " (none :edits it)"))
+                    (do (problem! (conj path :type) (no-acceptor-message (:type props)))
                         [:stack])))
 
                 :else
-                (let [kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
+                (let [_     (when (and (= :acceptor tag) (not (editing defs (:type props))))
+                              ;; (made whole, or written with its child: the kind is still one some view edits)
+                              (problem! (conj path :type) (no-acceptor-message (:type props))))
+                      kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
                                               kids))
                       uid   (if (empty? epath) "root" (str/join "." epath))]
                   (-> (into (if (seq props) [tag props] [tag]) kids')
@@ -1934,8 +1968,11 @@
       a)))
 
 (defn check-composite
-  "Every problem with a composite component's definition, found at `path`."
-  [path tag d]
+  "Every problem with a composite component's definition, found at `path` — with
+  `defs` (the components it is checked among), the acceptors of its own layout too
+  (`check-acceptors`)."
+  ([path tag d] (check-composite path tag d nil))
+  ([path tag d defs]
   (cond
     (not (keyword? tag)) [{:path path :message "a component's tag is a keyword"}]
     (@registry tag)      [{:path path :message (str tag " is already a code component")}]
@@ -2003,7 +2040,9 @@
      (when (contains? d :translators)
        (check-translators (conj path :translators) (:translators d)
                           (merge (app-commands) (when (map? (:commands d)) (:commands d)))))
-     (check-sources (conj path :sources) (:sources d)))))
+     (when (and defs (contains? d :layout))
+       (check-acceptors (conj path :layout) (:layout d) (merge defs {tag d})))
+     (check-sources (conj path :sources) (:sources d))))))
 
 ;; ------------------------------------------------- a view, as a document
 ;;
@@ -2169,7 +2208,9 @@
          [{:path [:ui/as-of] :message "must name a slot of :ui/state: the one that holds the moment the document is drawn as of"}])
        (if-not (or (nil? (:ui/components doc)) (map? (:ui/components doc)))
          [{:path [:ui/components] :message "must be a map of tag -> {:doc :props :sources :layout}"}]
-         (apply concat (for [[tag d] (:ui/components doc)] (check-composite [:ui/components tag] tag d))))
+         (apply concat (for [[tag d] (:ui/components doc)]
+                                (check-composite [:ui/components tag] tag d
+                                                 (merge {} library (:ui/components doc))))))
        (check-sources [:ui/sources] (:ui/sources doc))
        (check-view doc)
        (check-interaction doc library)

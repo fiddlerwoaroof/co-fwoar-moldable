@@ -1358,7 +1358,35 @@
         (is (str/includes? (:message (first (ui/check bad lib))) "no view accepts a value of the kind \"no-such\""))))
     (testing "its :type says it holds a kind that can be accepted: the designer offers the kind chooser for it"
       (is (= "accepted-kind" (get-in @ui/registry [:acceptor :props :type :is])))
-      (is (= :kind-chooser (first (ui/editing lib "accepted-kind")))))))
+      (is (= :kind-chooser (first (ui/editing lib "accepted-kind")))))
+    (testing "written with a child, or said where it is read, the kind is still checked"
+      (is (= [[:ui/layout :acceptor :type]]
+             (map :path (ui/check (assoc doc :ui/layout [:acceptor {:type "nope"} [:field {:as :x}]]) lib))))
+      (is (= [[:ui/layout :acceptor :type]]
+             (map :path (ui/check (assoc doc :ui/layout [:acceptor {:type "nope" :live "x/value"}]) lib)))))
+    (testing "a composite's own acceptors are checked whether or not a document places it"
+      (let [bad {:doc "x" :layout [:stack [:acceptor {:type "nope" :as :q}]]}]
+        (is (= [[:ui/components :bad :layout :acceptor :type]]
+               (map :path (ui/check-composite [:ui/components :bad] :bad bad lib))))
+        (is (= [[:ui/components :bad :layout :acceptor :type]]
+               (map :path (ui/check (assoc doc :ui/components {:bad bad}) lib))))
+        (is (empty? (ui/check-composite [:ui/components :giving] :giving (:giving lib) lib)))))
+    (testing "two instances of a view made of views, named, each read their own: the nested view's nodes are named with the instance, and a field of the same name elsewhere is no one's"
+      (let [lib2 (assoc lib
+                        :about {:doc "a note" :layout [:field {:as :note :label "note"}]}
+                        :giving2 (assoc (:giving lib) :layout [:stack
+                                                               [:acceptor {:type "files" :as :chosen}]
+                                                               [:about]
+                                                               [:button {:command [:give]}]]))
+            two  (assoc doc :ui/layout [:stack [:field {:as :note}] [:giving2 {:as :a}] [:giving2 {:as :b}]])
+            exp  (:ui/layout (:doc (ui/expand two lib2)))
+            nodes (filter vector? (tree-seq vector? seq exp))
+            named (fn [tag] (keep #(when (= tag (first %)) (:as (second %))) nodes))]
+        (is (empty? (ui/check two lib2)))
+        (is (= [:note :a.note :b.note] (named :field)))
+        (is (= [:a.chosen :b.chosen] (named :files)))
+        (is (= [{"files" "a.chosen/value" "note" "a.note/value"} {"files" "b.chosen/value" "note" "b.note/value"}]
+               (keep #(when (= :button (first %)) (:accept (second %))) nodes)))))))
 
 (deftest an-edit-reads-its-value-from-a-source
   (adapt!)

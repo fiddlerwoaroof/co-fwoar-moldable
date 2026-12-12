@@ -97,7 +97,7 @@
                     :when (and (not (contains? own n)) (not (same? text)))]
                 [n text]))))
 
-(defn- read-library []
+(defn- read-components []
   (reduce (fn [acc [n text]]
             (let [tag  (keyword n)
                   path [:ui/components tag]
@@ -110,6 +110,14 @@
                 (assoc-in acc [:components tag] d))))
           {:components {} :problems []}
           (component-texts)))
+
+(defn- read-library []
+  ;; each composite's own acceptors are checked among the rest, whether or not a
+  ;; document places it: a kind no view edits is a problem of the view that asks for it
+  (let [{:keys [components] :as read} (read-components)]
+    (update read :problems into
+            (mapcat (fn [[tag d]] (ui/check-acceptors [:ui/components tag :layout] (:layout d) components))
+                    (sort-by key components)))))
 
 (defonce ^:private library-read
   (atom nil))
