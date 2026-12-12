@@ -15,6 +15,7 @@
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.designing :as designing]
+            [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
             [co.fwoar.moldable.views :as views]
@@ -1432,6 +1433,22 @@
         (is (nil? (ui/accepting-type {} supers :entity "person")))
         (is (= :near (first (ui/accepting-type (assoc lib :near (assoc a-person :accepts {:type :poet})) supers :entity "poet"))))
         (is (nil? (ui/accepting lib "person")) "it accepts no command of that name")
+        (testing "a view that accepts a document's own command is found for that document, before one that accepts the name alone, and for no other (ticket:6c3b73bb)"
+          (let [v    (fn [accepts] {:accepts accepts :args {:who :w} :sources {:w {:from :f :relation :value}}
+                                    :layout [:field {:as :f}]})
+                lib' {:start-here (v {:command :start :ui :tickets})
+                      :start-any  (v :start)
+                      :done-here  (v {:command :done :ui :tickets})}]
+            (is (= :start-here (first (ui/accepting lib' "start" "tickets"))))
+            (is (= :start-here (first (ui/accepting lib' :start :tickets))))
+            (is (= :start-any (first (ui/accepting lib' "start" "review"))))
+            (is (= :start-any (first (ui/accepting lib' "start"))))
+            (is (= :done-here (first (ui/accepting lib' "done" "tickets"))))
+            (is (nil? (ui/accepting lib' "done" "review")) "another document's done is another command")
+            (is (nil? (ui/accepting lib' "done")))
+            (is (empty? (ui/check-composite [:start-here] :start-here (:start-here lib'))))
+            (is (seq (ui/check-composite [:x] :x (v {:command :start :of :tickets}))))
+            (is (seq (ui/check-composite [:x] :x (v {:command "start"}))))))
         (is (nil? (ui/accepting lib nil)))
         (is (nil? (ui/accepting lib "")))))
     (let [{:keys [doc args]} (ui/signature-view typed nil specs {"from" "grace" "word" "hi"} "Send it" {:library lib})
@@ -3276,3 +3293,130 @@
         (is (str/includes? h "<tr><td><input type=\"checkbox\" data-field=\"use:born\" checked></td><td>born</td><td class=\"mono\">1815</td>"))
         (is (str/includes? h "<option value=\"long\" selected>long</option>"))
         (is (str/includes? h "<button class=\"ui-button\" data-form-command=\"[&quot;import-data&quot;,&quot;people.csv&quot;]\">Import</button>"))))))
+
+(deftest a-commands-argument-is-taken-from-a-slot
+  ;; ticket:44fe1cd9: an argument says the slot it is taken from where the command is
+  ;; run without it — by a key, a toolbar's item, the palette
+  (adapt!)
+  (let [doc {:ui/title "People"
+             :ui/state {:who nil :word nil}
+             :ui/commands {:visit {:doc "Visit" :args [[:who :person {:slot :who}] [:note :any]]
+                                   :do [[:describe :who]]}
+                           :say   {:doc "Say" :args [[:word :any {:slot :word}]] :do [[:copy :word]]}}
+             :ui/layout [:stack]}
+        table (ui/table doc db)
+        specs (get-in table ["commands" "visit" "args"])]
+    (testing "written in :args, checked against the document's slots, and in the table as data"
+      (is (empty? (ui/check doc nil)))
+      (is (= [[:ui/commands :visit :args]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :args 0 2] {:slot :nobody}) nil)))
+          "a slot the document has not")
+      (is (= [[:ui/commands :visit :args]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :visit :args 0 2] {:slot "who"}) nil))))
+      (is (= [["who" "person" {"slot" "who"}] ["note" "any"]] specs)))
+    (testing "what it lacks is what the slot holds, given as itself; an empty slot leaves it lacking"
+      (is (= [{"object" "ada" "type" "person"} nil] (interact/slot-args specs [] {"who" "ada"})))
+      (is (= [nil nil] (interact/slot-args specs [] {"who" nil})))
+      (is (= [nil nil] (interact/slot-args specs [] {})))
+      (is (= ["grace" {"value" "hello"}] (interact/slot-args specs ["grace" {"value" "hello"}] {"who" "ada"}))
+          "one it was given is kept")
+      (is (= [{"value" "egg"}] (interact/slot-args (get-in table ["commands" "say" "args"]) [] {"word" "=egg"}))
+          "a slot holding a value: the value")
+      (is (= [{"value" "plain"}] (interact/slot-args (get-in table ["commands" "say" "args"]) [] {"word" "plain"}))))
+    (testing "the slot is no kind of value: a sheet's field is not found by it"
+      (is (nil? (interact/arg-kind ["who" "person" {"slot" "who"}])))
+      (is (= "routes" (interact/arg-kind ["r" "any" "routes"])))
+      (is (= {"of" "attribute"} (interact/arg-kind ["to" "any" {"of" "attribute"}])))
+      (is (= "who" (interact/arg-slot ["who" "person" {"slot" "who"}])))
+      (is (nil? (interact/arg-slot ["r" "any" "routes"]))))
+    (testing "a sheet is sent what the slot gave, as the ref it is"
+      (is (= {"who" "ada"} (interact/supplied-args specs (interact/slot-args specs [] {"who" "ada"})))))
+    (testing "the signature a port sends for a sheet may say it"
+      (is (= [["who" "person" {"slot" "who"}] ["note" "any"]]
+             (store/arg-specs "[[\"who\",\"person\",{\"slot\":\"who\"}],[\"note\",\"any\"]]"))))))
+
+(deftest a-command-is-enabled-by-the-object-it-is-given
+  ;; ticket:3d1df84d: a :when over [:arg name] is answered for each object, so a
+  ;; view's own command is enabled by the object the view presents
+  (adapt!)
+  (let [card    {:presents :person :title "Card" :props {:object {:type :object :required true}}
+                 ;; only one who knows somebody can be visited
+                 :commands {:visit {:doc "Visit whom they know" :args [[:who :person]] :do [[:describe :who]]
+                                    :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                           :inputs [[:arg :who]]}}}
+                 :translators [{:from :person :gesture :menu :command [:visit :object]}]
+                 :layout [:button {:command [:visit [:prop :object]] :label "Visit"}]}
+        library {:person-card card}
+        doc     {:ui/title "People"
+                 :ui/state {:who nil :path nil}
+                 :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+                 ;; a document's own, about what its slot holds where it is given nothing
+                 :ui/commands {:call {:doc "Call" :args [[:who :person {:slot :who}]] :do [[:describe :who]]
+                                      :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                             :inputs [[:arg :who]]}}}
+                 :ui/layout [:stack
+                             [:table {:source :people}]
+                             [:object-view {:object [:state :who] :view "person-card"}]]}
+        snap    {:db db :schema {}}
+        table   (ui/table doc db library)
+        env     (fn [tested state] {:table table :context "command" :tested {"commands" tested} :state state})
+        ada     {:type "person" :object "ada"}
+        grace   {:type "person" :object "grace"}]
+    (testing "written as an input of the :when, and checked: an argument of the command, one only"
+      (is (empty? (ui/check doc library)))
+      (is (empty? (ui/check-composite [:person-card] :person-card card)))
+      (is (= [[:ui/commands :call :when :inputs]]
+             (map :path (ui/check (assoc-in doc [:ui/commands :call :when :inputs] [[:arg :nobody]]) library))))
+      (is (= [[:ui/commands :call :when :inputs]]
+             (map :path (ui/check (-> doc
+                                      (assoc-in [:ui/commands :call :args] [[:who :person] [:whom :person]])
+                                      (assoc-in [:ui/commands :call :when :inputs] [[:arg :who] [:arg :whom]]))
+                                  library)))))
+    (testing "the table says which argument it asks about, and keeps the query"
+      (is (= {"tested" true "about" "who"}
+             (select-keys (get-in table ["commands" "person-card.visit"]) ["tested" "about" "when"])))
+      (is (= "who" (get-in table ["commands" "call" "about"])))
+      (is (= #{"person"} (interact/asks-about table))))
+    (testing "answered for each object: what the slots hold, and the objects asked about"
+      (is (= {} (ui/enabled-commands snap doc {} library)) "nothing held, nothing asked about")
+      (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
+             (ui/enabled-commands snap doc {:who "ada"} library)))
+      (is (= {} (ui/enabled-commands snap doc {:who "grace"} library)) "Grace knows nobody")
+      (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
+             (ui/enabled-commands snap doc {:path "grace|ada"} library))
+          "each object of a path")
+      (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
+             (ui/enabled-commands snap doc {} library ["ada" "grace" "nobody" "=egg"]))
+          "the objects on the page: those of the argument's type it holds for")
+      (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
+             (get (ui/applicable snap doc ["grace" "ada"] library {}) "commands"))
+          "where a port asks about the objects on the page")
+      (is (= {"commands" {"call" {"ada" true} "person-card.visit" {"ada" true}}}
+             (get (ui/panes snap doc {:state {:who "ada"} :library library}) "tested"))
+          "and a drawing comes with the answer for what its slots hold"))
+    (testing "the one predicate, asked of the command as written"
+      (let [answers {"person-card.visit" {"ada" true} "call" {"ada" true}}
+            on?     (fn [tested state command given]
+                      (interact/enabled? (env tested state) (first command) (rest command) given))]
+        (is (on? answers {} ["person-card.visit" "ada"] nil) "a gadget's command, with the object it gives")
+        (is (not (on? answers {} ["person-card.visit" "grace"] nil)))
+        (is (not (on? {} {} ["person-card.visit" "ada"] nil)) "not answered yet: it does not hold")
+        (is (on? answers {} ["person-card.visit" "object"] {"object" ada}) "a name standing for a presentation")
+        (is (not (on? answers {} ["person-card.visit" "object"] {"object" grace})))
+        (is (on? answers {} ["person-card.visit" {"object" "ada" "type" "person"}] nil) "an object given as itself")
+        (is (on? answers {} ["person-card.visit"] nil) "which object is not known yet: it is asked for, then asked about")
+        (is (on? answers {"who" "ada"} ["call"] nil) "lacking it, what its slot holds")
+        (is (not (on? answers {"who" "grace"} ["call"] nil)))
+        (is (on? answers {"who" "grace"} ["call" "ada"] nil) "what it is given outranks the slot")
+        (is (on? answers {} ["call"] nil) "an empty slot: asked for")
+        (is (= ["call"] (filter #{"call" "person-card.visit"} (interact/disabled (env answers {"who" "grace"}))))
+            "by name, a command about what a slot holds is answered for it")))
+    (testing "a view's translator applies by the presentation the gesture is on"
+      (let [menu (fn [p] (set (map #(first (get-in % [:t "command"]))
+                                   (interact/menu-items (env {"person-card.visit" {"ada" true}} {})
+                                                        (assoc p :views ["person-card"])))))]
+        (is (contains? (menu ada) "person-card.visit"))
+        (is (not (contains? (menu grace) "person-card.visit")))))
+    (testing "the view's button names the command with the object the view presents"
+      (is (str/includes? (:html (ui/render snap doc {:state {:who "ada"} :library library}))
+                         "data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\"")))))

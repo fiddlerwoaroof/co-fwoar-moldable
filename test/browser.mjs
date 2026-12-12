@@ -233,6 +233,78 @@ try {
               outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
     [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
 
+  // A command enabled by the object it is given (ticket:3d1df84d), and one that takes
+  // the object it lacks from a slot (ticket:44fe1cd9): a view's button, enabled by the
+  // object the view presents; a toolbar's item, about what the document's slot holds.
+  const elder = `{:ui/title "Elder"
+ :ui/view {:presents :person :props {:object {:type :object :required true}}}
+ :ui/state {:object "person:1"}
+ :ui/commands {:toast {:doc "Toast them" :args [[:who :person]] :do [[:set :toasted :who]]
+                       :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                              :inputs [[:arg :who]]}}}
+ :ui/layout [:button {:command [:toast [:state :object]] :label "Toast"}]}`;
+  const elders = `{:ui/title "Elders"
+ :ui/state {:picked nil :toasted nil :honoured nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}
+               :honour {:doc "Honour them" :args [[:who :person {:slot :picked}]] :do [[:set :honoured :who]]
+                        :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                               :inputs [[:arg :who]]}
+                        :toolbar "elders" :label "Honour" :symbol "star"}}
+ :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+ :ui/layout [:stack [:table {:source :people}] [:person-elder {:object "person:1"}] [:person-elder {:object "person:2"}]
+             [:value {:slot :picked :label "picked"}] [:value {:slot :toasted :label "toasted"}]
+             [:value {:slot :honoured :label "honoured"}]]}`;
+  check("a view's command that asks about the object it is given, and a document's that takes it from a slot, are saved without problems",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      const a = await save("view:person-elder", ${JSON.stringify(elder)});
+      const b = await save("elders", ${JSON.stringify(elders)});
+      const ui = await (await fetch("/api/ui/elders")).json();
+      const c = ui.table.commands;
+      return [a, b, ui.problems.length, [c["person-elder.toast"].tested, c["person-elder.toast"].about], [c.honour.about, c.honour.args]]`),
+    [0, 0, 0, [true, "who"], ["who", [["who", "person", { slot: "picked" }]]]]);
+  await goto("/ui/elders");
+  check("a view's button is enabled by the object the view presents; a toolbar's item runs its command on what the slot holds, and is there only where it applies to that",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const toasts = () => [...document.querySelectorAll(".ui-root button.ui-button")].filter((b) => b.textContent === "Toast");
+      const item = () => document.querySelector("#shell .ui-toolbar [data-key=honour]");
+      const row = (ref) => document.querySelector('.ui-root .ui-view[data-source="people"] a[data-pobj="' + ref + '"]');
+      await until(() => toasts().length === 2 && toasts()[1].disabled && !toasts()[0].disabled && item());
+      const buttons = toasts().map((b) => b.disabled);
+      const unknown = item().hidden;
+      click(row("person:2"));
+      await until(() => slot("picked") === "person:2" && item() && item().hidden);
+      const forGrace = [slot("picked"), item().hidden, toasts().map((b) => b.disabled)];
+      click(row("person:1"));
+      await until(() => slot("picked") === "person:1" && item() && !item().hidden);
+      const forAda = [slot("picked"), item().hidden];
+      click(item());
+      await until(() => slot("honoured"));
+      click(toasts()[0]);
+      await until(() => slot("toasted"));
+      // the one that does not apply is not run, whatever names it
+      await window.uiRunCommand(["person-elder.toast", "person:2"]);
+      await window.uiRunCommand(["honour", "person:2"]);
+      return [buttons, unknown, forGrace, forAda, slot("honoured"), slot("toasted")]`),
+    [[false, true], false, ["person:2", true, [false, true]], ["person:1", false], "person:1", "person:1"]);
+  check("a view drawn in the page accepts a command: a gadget that says data-accept-command runs it with what the view around it holds, and asks in no sheet",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const box = document.createElement("div"); box.setAttribute("data-accepts", "");
+      const make = (tag, attrs, text) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); if (text) el.textContent = text; box.append(el); return el; };
+      make("input", { type: "text", "data-live": "value" }); make("input", { type: "text", "data-live": "elsewhere" });
+      make("button", { "data-accept-command": JSON.stringify(["set-slot", "toasted"]) }, "put");
+      make("button", { class: "named", "data-accept-command": JSON.stringify(["set-slot", "honoured"]), "data-accept-args": JSON.stringify({ value: "elsewhere" }) }, "put the other");
+      document.querySelector(".ui-root").append(box);
+      box.querySelector("[data-live=value]").value = "by hand"; box.querySelector("[data-live=elsewhere]").value = "from elsewhere";
+      click(box.querySelector("button")); await until(() => slot("toasted") === "=by hand");
+      const asked = !!document.querySelector("dialog[open]");
+      // (the drawing made again does not hold what a script added: the box is put back)
+      if (!box.isConnected) document.querySelector(".ui-root").append(box);
+      click(box.querySelector("button.named")); await until(() => slot("honoured") === "=from elsewhere");
+      box.remove();
+      return [slot("toasted"), slot("honoured"), asked, !!document.querySelector("dialog[open]")]`),
+    ["=by hand", "=from elsewhere", false, false]);
+
   // ------------------------------- an object wanted: pointed at, or named in a sheet
   const naming = `{:ui/title "Naming"
  :ui/state {:picked nil}

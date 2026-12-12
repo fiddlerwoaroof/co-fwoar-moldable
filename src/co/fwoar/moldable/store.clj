@@ -297,8 +297,8 @@
   "A command's arguments as a port sends them with a request for its sheet — JSON
   text, [[name type] ...], a value that says its kind as [name \"any\" kind], one
   of the attribute another argument names as [name \"any\" {\"of\" argument}]
-  (with \"on\", the argument that names the object holding it) — or
-  nil where it sent none or something else."
+  (with \"on\", the argument that names the object holding it), one taken from a
+  slot as [name type {\"slot\" slot}] — or nil where it sent none or something else."
   [text]
   (let [v (try (some-> (not-empty text) json/read-str) (catch Exception _ nil))]
     (when (and (sequential? v) (seq v)
@@ -306,8 +306,9 @@
                              (or (= 2 (count %))
                                  (string? (nth % 2))
                                  (let [kind (nth % 2)]
-                                   (and (map? kind) (string? (get kind "of"))
-                                        (every? #{"of" "on"} (keys kind)) (every? string? (vals kind))))))
+                                   (and (map? kind) (every? string? (vals kind))
+                                        (or (= ["slot"] (vec (keys kind)))
+                                            (and (string? (get kind "of")) (every? #{"of" "on"} (keys kind))))))))
                        v))
       (mapv vec v))))
 
@@ -328,14 +329,15 @@
   `asked` may give the command's arguments (:specs [[name type] ...]) and what it
   is called (:doc): then a command no view accepts is asked for in the sheet its
   signature makes (`co.fwoar.moldable.ui/signature-view`), and the answer is not nil.
-  It may also name the UI document the command is run in (:ui): an argument whose
-  type only that document declares (`:ui/types`) is then asked for as its
-  supertypes there are — by the view that accepts one of them."
+  It may also name the UI document the command is run in (:ui): a view that
+  accepts that document's own command (`:accepts {:command … :ui …}`) is then
+  found, and an argument whose type only that document declares (`:ui/types`) is
+  asked for as its supertypes there are — by the view that accepts one of them."
   ([snapshot command supplied] (accept snapshot command supplied nil))
   ([snapshot command supplied {:keys [specs ui] cmd-doc :doc}]
   (let [{:keys [components]} (library)]
     (when-let [{:keys [title doc args]}
-               (if-let [[tag d] (ui/accepting components command)]
+               (if-let [[tag d] (ui/accepting components command ui)]
                  (ui/accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  ;; no view accepts it: the sheet its signature makes
                  (when (seq specs)
@@ -356,7 +358,7 @@
   ([snapshot command supplied asked]
   (let [{:keys [components]} (library)]
     (ui/accept-panes snapshot components command supplied
-                     (cond-> (merge *given* (select-keys asked [:specs :doc]))
+                     (cond-> (merge *given* (select-keys asked [:specs :doc :ui]))
                        (asked-in (:ui asked)) (assoc :types (asked-in (:ui asked))))))))
 
 (defn editor

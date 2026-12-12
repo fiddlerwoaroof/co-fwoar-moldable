@@ -258,6 +258,15 @@
         :when s]
     s))
 
+(def ^:private arg-ref? (partial form-ref? :arg))
+
+(defn- when-about
+  "The argument a command's :when asks about (`[:arg name]` among its inputs), or nil."
+  [c]
+  (let [w (when (map? c) (:when c))]
+    (when (and (map? w) (sequential? (:inputs w)))
+      (second (first (filter arg-ref? (:inputs w)))))))
+
 ;; ---------------------------------------------------------------- interaction
 
 (def root-type "The presentation type every entity's type is a subtype of." :entity)
@@ -663,11 +672,15 @@
 
 (defn- table-commands
   "A document's commands as its table has them: a :when stays here, and the
-  command says only that it has one (:tested)."
+  command says only that it has one (:tested) and, where it asks about an object
+  the command is given, which argument that is (:about)."
   [doc library]
   (into {} (for [[n c] (commands-of doc library)]
              [n (if (and (map? c) (contains? c :when))
-                  (assoc (dissoc c :when) :tested true)
+                  (let [about (when-about c)]
+                    (cond-> (assoc (dissoc c :when) :tested true)
+                      ;; the argument it asks about: answered for each object
+                      about (assoc :about about)))
                   c)])))
 
 (defn table
@@ -749,25 +762,66 @@
   or is no slot of this document, it does not apply — so a command about \"the
   page shown\" is enabled exactly in the documents that show one. A query that
   throws counts as not applicable. `given` is the state ({slot value}, keys as
-  keywords or their names), over the document's initial values."
-  ([snapshot doc given] (enabled-commands snapshot doc given nil))
-  ([{:keys [db]} doc given library]
-   (let [held (state doc (into {} (for [[k v] given] [(keyword k) v])))]
+  keywords or their names), over the document's initial values.
+
+  A `:when` that asks about an object the command is given (an input `[:arg
+  name]`: `table` says \"about\") is answered for each object it could be given
+  -> {name {object-key true}}: every object a slot of the state holds (each of a
+  path's), and each of `refs` (the objects on the page, as a port asks about
+  them) — those that are of the argument's type."
+  ([snapshot doc given] (enabled-commands snapshot doc given nil nil))
+  ([snapshot doc given library] (enabled-commands snapshot doc given library nil))
+  ([{:keys [db]} doc given library refs]
+   (let [held  (state doc (into {} (for [[k v] given] [(keyword k) v])))
+         ask   (fn [q vals]
+                 (and db
+                      (not-any? nil? vals)
+                      (try (let [r (apply g/run-query db (pr-str q) vals)]
+                             (some? (if (coll? r) (first (flatten (seq r))) r)))
+                           (catch #?(:clj Exception :cljs :default) _ false))))
+         ;; what the commands could be given: what the slots hold, then the page's
+         in-slots (for [v (vals held) :when (and (string? v) (seq v))
+                        r (if (value? v) [v] (remove str/blank? (str/split v #"\|")))]
+                    r)
+         lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
+         kind  (memoize (fn [key]
+                          (when-let [eid (and db (not (value? key)) (g/entid db key))]
+                            (presented db eid))))
+         ;; is the object one the argument could be: of its type (an entity), or
+         ;; a value where the argument is one
+         fits? (fn [type key]
+                 (cond
+                   (= :any type) true
+                   (value? key)  (boolean (some #{(get @lattice "value-root")}
+                                                (interact/chain-from #(get-in @lattice ["types" %]) (get @lattice "root") [(name type)])))
+                   :else         (when-let [p (kind key)]
+                                   (boolean (some #{(name type)}
+                                                  (interact/ancestors-of @lattice (get p "type") false (get p "also")))))))]
      (into {}
            (for [[n c] (commands-of doc library)
                  :when (and (map? c) (contains? c :when))
-                 :let [w      (:when c)
+                 :let [w       (:when c)
                        source? (and (map? w) (contains? w :query))
-                       q      (if source? (:query w) w)
-                       ins    (if source? (vec (:inputs w)) [])
-                       vals   (mapv (fn [i] (if (state-ref? i) (object db (get held (second i))) i)) ins)
-                       ok?    (and db
-                                   (not-any? nil? vals)
-                                   (try (let [r (apply g/run-query db (pr-str q) vals)]
-                                          (some? (if (coll? r) (first (flatten (seq r))) r)))
-                                        (catch #?(:clj Exception :cljs :default) _ false)))]
-                 :when ok?]
-             [(plain n) true])))))
+                       q       (if source? (:query w) w)
+                       ins     (if source? (vec (:inputs w)) [])
+                       about   (when-about c)
+                       fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
+                                                             (arg-ref? i)   obj
+                                                             :else          i))
+                                               ins))
+                       out     (if about
+                                 (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
+                                                  (:args c))
+                                       keys (distinct
+                                             (concat (keep #(interact/held-key (some-> type name) %) in-slots)
+                                                     (filter #(and (string? %) (seq %)) refs)))]
+                                   (not-empty
+                                    (into {} (for [k keys
+                                                   :when (and type (fits? type k) (ask q (fill (object db k))))]
+                                               [k true]))))
+                                 (when (ask q (fill nil)) true))]
+                 :when out]
+             [(plain n) out])))))
 
 (defn applicable
   "Run the document's tested translators against objects (node refs) -> {id {ref
@@ -782,7 +836,7 @@
   ([snapshot doc refs] (applicable snapshot doc refs nil))
   ([snapshot doc refs library state]
    (cond-> (applicable snapshot doc refs library)
-     (map? state) (assoc "commands" (enabled-commands snapshot doc state library))))
+     (map? state) (assoc "commands" (enabled-commands snapshot doc state library refs))))
   ([{:keys [db]} doc refs library]
   (into {}
         (for [[i t] (map-indexed vector (translators-of doc library))
@@ -931,9 +985,15 @@
           ;; [name :any {:of other}], a value of the attribute another argument names
           ;; (`attribute-kinds`: its kind is read from that attribute when it is asked for)
           named     (when (sequential? (:args c [])) (set (keep #(when (vector? %) (first %)) (:args c []))))
+          ;; — or, an argument of any type, the slot it is taken from where the
+          ;; command is run without it: [name type {:slot slot}]
+          ;; (co.fwoar.moldable.interact/slot-args)
+          slot-of   (fn [spec] (let [kind (when (and (vector? spec) (= 3 (count spec))) (nth spec 2))]
+                                 (when (and (map? kind) (= [:slot] (keys kind))) (:slot kind))))
           args-ok?  (and (sequential? (:args c []))
                          (every? #(and (vector? %) (<= 2 (count %) 3) (every? keyword? (take 2 %))
                                        (or (= 2 (count %))
+                                           (keyword? (slot-of %))
                                            (and (= :any (second %))
                                                 (let [kind (nth % 2)]
                                                   (or (and (string? kind) (seq kind))
@@ -970,9 +1030,18 @@
              (and (map? w) (contains? w :inputs) (not (sequential? (:inputs w))))
              [{:path (conj path :when :inputs) :message "must be a vector of values for the query's :in"}]
              :else
-             (for [i (when (map? w) (:inputs w))
-                   :when (and slots (state-ref? i) (not (contains? slots (second i))))]
-               {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")}))))
+             (concat
+              (for [i (when (map? w) (:inputs w))
+                    :when (and slots (state-ref? i) (not (contains? slots (second i))))]
+                {:path (conj path :when :inputs) :message (str "no slot " (second i) " in :ui/state")})
+              ;; [:arg name]: the object the command is given for that argument —
+              ;; one of its own, and one only (the answer is one for each object)
+              (let [asked (distinct (map second (filter arg-ref? (when (map? w) (:inputs w)))))]
+                (concat
+                 (for [a asked :when (and named (not (contains? named a)))]
+                   {:path (conj path :when :inputs) :message (str "no argument " a " in :args")})
+                 (when (< 1 (count asked))
+                   [{:path (conj path :when :inputs) :message "a :when asks about one argument only"}])))))))
        (for [k [:id :menu :toolbar :label :short-label :symbol]
              :when (and (contains? c k) (not (and (string? (c k)) (seq (c k)))))]
          {:path (conj path k) :message "must be a non-empty string"})
@@ -981,7 +1050,12 @@
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
        (when-not args-ok?
-         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}])"}])
+         [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}]; any argument may say the slot it is taken from: [name type {:slot slot}])"}])
+       (when args-ok?
+         (for [spec (:args c [])
+               :let [slot (slot-of spec)]
+               :when (and slots slot (not (contains? slots slot)))]
+           {:path (conj path :args) :message (str "no slot " slot " in :ui/state (argument " (first spec) ")")}))
        (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
          [{:path (conj path :key) :message "must be a one-character string"}])
        (when (and (contains? c :keys)
@@ -1768,6 +1842,20 @@
   [props]
   (into #{} (for [[k p] (when (map? props) props) :when (= :source (:type p))] k)))
 
+(defn accepted-command
+  "The command a composite gathers the arguments of (it `:accepts` it) ->
+  {:command name [:ui document]}, or nil: one that accepts a type, or nothing. A
+  command of the global table is named alone (`:accepts :refine-page`); a
+  document's own is named with its document (`:accepts {:command :start :ui
+  :tickets}`), since another document's `start` is another command."
+  [d]
+  (let [a (:accepts d)]
+    (cond
+      (keyword? a) {:command a}
+      (and (map? a) (keyword? (:command a)) (every? #{:command :ui} (keys a))
+           (or (not (contains? a :ui)) (keyword? (:ui a))))
+      a)))
+
 (defn check-composite
   "Every problem with a composite component's definition, found at `path`."
   [path tag d]
@@ -1792,9 +1880,9 @@
        [{:path (conj path :title) :message "must be a string"}])
      ;; a view that gathers a command's arguments: which command, and for each
      ;; argument the view supplies, the source of the view whose value it is
-     (when (and (contains? d :accepts) (not (or (keyword? (:accepts d)) (accepted-type d))))
-       [{:path (conj path :accepts) :message "must be a command's name (a keyword), or {:type <presentation type>} for a view that accepts an argument of that type"}])
-     (when (and (contains? d :args) (not (keyword? (:accepts d))))
+     (when (and (contains? d :accepts) (not (or (accepted-command d) (accepted-type d))))
+       [{:path (conj path :accepts) :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own command), or {:type <presentation type>} for a view that accepts an argument of that type"}])
+     (when (and (contains? d :args) (not (accepted-command d)))
        [{:path (conj path :args) :message "only a view that :accepts a command has :args"}])
      ;; a view that accepts an argument of a type says where the object chosen is read
      (when (and (accepted-type d) (not (let [{:keys [from relation]} (get (:sources d) (:value d))] (and from relation))))
@@ -1955,9 +2043,9 @@
            [{:path [:ui/view :presents] :message "must be a presentation type (a keyword)"}])
          (when (and (:when view) (not (:presents view)))
            [{:path [:ui/view :when] :message "only a view that :presents a type has a :when"}])
-         (when (and (contains? view :accepts) (not (or (keyword? (:accepts view)) (accepted-type view))))
-           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword), or {:type <presentation type>}"}])
-         (when (and (contains? view :args) (not (keyword? (:accepts view))))
+         (when (and (contains? view :accepts) (not (or (accepted-command view) (accepted-type view))))
+           [{:path [:ui/view :accepts] :message "must be a command's name (a keyword; {:command <name> :ui <document>} for a document's own), or {:type <presentation type>}"}])
+         (when (and (contains? view :args) (not (accepted-command view)))
            [{:path [:ui/view :args] :message "only a view that :accepts a command has :args"}])
          (for [[arg src] (when (map? (:args view)) (:args view))
                :when (not (contains? (:ui/sources doc) src))]
@@ -4894,10 +4982,22 @@
 
 (defn accepting
   "The composite that gathers a command's arguments (it :accepts the command) ->
-  [tag definition], or nil."
-  [library command]
-  (when (seq (some-> command name))
-    (first (filter (fn [[_ d]] (= (keyword (name command)) (:accepts d))) (sort-by key library)))))
+  [tag definition], or nil. `ui`: the document the command is run in, where the
+  port says — a view that accepts that document's own command (`:accepts
+  {:command <name> :ui <document>}`) comes before one that accepts the name
+  alone, and is found for no other document. Of two, the first by tag."
+  ([library command] (accepting library command nil))
+  ([library command ui]
+   (when (seq (some-> command name))
+     (let [command (keyword (name command))
+           ui      (some-> ui name not-empty keyword)
+           views   (for [[tag d] (sort-by key library)
+                         :let [a (accepted-command d)]
+                         :when (= command (:command a))]
+                     [tag d (:ui a)])
+           found   (or (when ui (first (filter (fn [[_ _ of]] (= ui of)) views)))
+                       (first (filter (fn [[_ _ of]] (nil? of)) views)))]
+       (when found (vec (take 2 found)))))))
 
 (defn accepting-type
   "The composite that accepts an argument of a presentation type (it `:accepts
@@ -5054,14 +5154,15 @@
   marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state),
   and :specs — the command's arguments ([[name type] ...]) with :doc, what it is
   called: given them, a command no view accepts is asked for in the sheet its
-  signature makes (`signature-view`) and the answer is never nil; and :types — the
+  signature makes (`signature-view`) and the answer is never nil; :types — the
   types of the document the command is run in ({:ui/types …}), which an argument's
-  accepting view is found through."
+  accepting view is found through; and :ui — that document's name, by which a
+  view that accepts its own command is found (`accepting`)."
   [snapshot library command supplied opts]
-  (let [{:keys [specs types] cmd-doc :doc} opts
-        opts (dissoc opts :specs :doc :types)]
+  (let [{:keys [specs types ui] cmd-doc :doc} opts
+        opts (dissoc opts :specs :doc :types :ui)]
     (when-let [{:keys [title doc args]}
-               (if-let [[tag d] (accepting library command)]
+               (if-let [[tag d] (accepting library command ui)]
                  (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  (when (seq specs)
                    (signature-view (:db snapshot) types specs

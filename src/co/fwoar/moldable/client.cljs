@@ -157,7 +157,7 @@
   own where none is) under the mode's, the input context, the server's answers
   (and the mode's own), and what the session may do where the host said."
   []
-  (cond-> (-> (select-keys @rt [:table :context :tested])
+  (cond-> (-> (select-keys @rt [:table :context :tested :state])
               (update :table #(over-mode (or % (shell-table))))
               ;; (the answers as the interaction model reads them: the commands' with the translators')
               (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
@@ -166,17 +166,19 @@
 ;; Enablement. A command says when it applies (its operations, its :when:
 ;; co.fwoar.moldable.interact/enabled?), and what names a command that does not
 ;; is drawn so: a gadget (`data-command`, `data-value-command`,
-;; `data-form-command`, `data-submit-command`) is disabled, and what is drawn for
+;; `data-form-command`, `data-submit-command`, `data-accept-command`) is disabled, and what is drawn for
 ;; a command's sake alone (`data-when-command`: the command's name) is not there
 ;; at all (hidden) — wherever on the page it is, the frame's included. Nothing
 ;; else shows or hides a control by what the session may do.
 
-(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command"])
+(def ^:private gadget-attributes ["command" "value-command" "form-command" "submit-command" "accept-command"])
 
 (defn command-enabled?
-  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?"
-  [name]
-  (interact/enabled? (env) name))
+  "May the command called `name` be run now (co.fwoar.moldable.interact/enabled?)?
+  Asked with its arguments as written (`supplied`; `given`: what their names
+  stand for), one whose :when is about an object it is given is answered for it."
+  ([name] (interact/enabled? (env) name))
+  ([name supplied given] (interact/enabled? (env) name supplied given)))
 
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
@@ -187,16 +189,21 @@
   []
   (let [e      (env)
         memo   (atom {})
-        on?    (fn [name] (if (contains? @memo name)
-                            (@memo name)
-                            (let [v (interact/enabled? e name)] (swap! memo assoc name v) v)))
-        named  (fn [el attr] (try (first (js->clj (js/JSON.parse (dom/data el attr)))) (catch :default _ nil)))]
+        ;; (asked of the command as the gadget writes it: what it gives the command
+        ;; — the object a view presents — is what a :when about it is answered for)
+        on?    (fn [command] (if (contains? @memo command)
+                               (@memo command)
+                               (let [v (interact/enabled? e (first command) (rest command) nil)]
+                                 (swap! memo assoc command v)
+                                 v)))
+        named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
+                                  (catch :default _ nil)))]
     (doseq [el ($$ js/document "[data-when-command]")]
-      (set! (.-hidden el) (not (on? (dom/data el "when-command")))))
+      (set! (.-hidden el) (not (on? [(dom/data el "when-command")]))))
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
             :when (not (.hasAttribute el "data-when-command"))
-            :let [off?  (not (on? (named el attr)))
+            :let [off?  (not (on? (or (named el attr) [nil])))
                   ours? (.hasAttribute el "data-command-disabled")]]
       (cond
         (and off? (not ours?) (not (.-disabled el)))
@@ -419,8 +426,33 @@
   [root]
   (swap! rt assoc :tested {})
   (enablement!) ; what was just drawn, as its commands stand
-  (let [objects (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))]
-    (if (or (empty? objects) (not-any? #(get % "tested") (get-in @rt [:table "translators"])))
+  (let [shown   (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))
+        ;; a command whose :when asks about an object it is given is answered for
+        ;; each object: for what the gadgets here give such commands (a view's
+        ;; button, the object the view presents), and for the objects on the page
+        ;; that could be given one (a translator's gesture) — asked only where
+        ;; there is either
+        table   (:table @rt)
+        asked   (interact/asks-about table)
+        given   (when (some #(and (map? %) (get % "about")) (vals (get table "commands")))
+                  (distinct
+                   (for [attr gadget-attributes
+                         el   ($$ root (str "[data-" attr "]"))
+                         :let [[name & supplied] (try (js->clj (js/JSON.parse (dom/data el attr))) (catch :default _ nil))
+                               k (when (string? name)
+                                   (interact/about (get-in table ["commands" name]) supplied nil nil))]
+                         :when k]
+                     k)))
+        fits?   (and (seq asked)
+                     (some (fn [el]
+                             (let [{:keys [type value? also]} (presentation-at el root)]
+                               (some asked (interact/ancestors-of table type value? also))))
+                           ($$ root "[data-pobj]")))
+        objects (vec (distinct (concat shown given)))]
+    (if (or (empty? objects)
+            (and (not-any? #(get % "tested") (get table "translators"))
+                 (empty? given)
+                 (not fits?)))
       (js/Promise.resolve nil)
       (-> (dom/post-json (dom/api "ui-applicable")
                          ;; a designer asks about its working copy, which is not on the server
@@ -1283,11 +1315,13 @@
   ([command] (run-command! command {} nil))
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
-   (if-let [cmd (when (or (command-enabled? name)
+   (if-let [cmd (when (or (command-enabled? name supplied given)
                           ;; one that does not apply now is not run, whatever named it
                           (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
                   (command-named name))]
-     (let [specs (vec (get cmd "args"))]
+     (let [specs    (vec (get cmd "args"))
+           ;; an argument it lacks that says a slot is what the slot holds
+           supplied (interact/slot-args specs supplied (:state @rt))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
          (-> (accept-values! name cmd (vec supplied) at)
              (.then (fn [values]
@@ -1310,6 +1344,14 @@
                        (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
                          (effects (rest todo) args (or changed? c)))))]
        (-> (gather 0 {})
+           ;; one whose :when is about an object it is given, asked again now that
+           ;; it has every argument (one it lacked was pointed at)
+           (.then (fn [args]
+                    (if (or (not (get cmd "about"))
+                            (command-enabled? name (mapv (fn [[arg _]] (get args arg)) specs) nil))
+                      args
+                      (do (pointer-doc! (str (or (get cmd "doc") name) ": not available here"))
+                          (throw (js/Error. "not available"))))))
            ;; a command that says what to confirm asks it first, in a sheet, of what it was given
            (.then (fn [args]
                     (if-let [question (get cmd "confirm")]
@@ -1331,12 +1373,26 @@
            (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
-(defn run-accepted!
-  "Run a command whose values the reader has already given, where they were asked
-  for in a particular way (a note edited where it is, a page in its editor): it
-  is run with them as they are, and asks in no sheet. -> a promise."
-  [command at]
-  (run-command! command {::accepted true} at))
+(defn- accept-in-place!
+  "A view drawn in the page accepts a command, as a sheet's does: `gadget` names
+  the command with what it already has (`data-accept-command`: [name arg ...]),
+  and each argument it lacks is read where the view holds it — the element that
+  carries the live source of that name (`data-live`; `data-accept-args` on the
+  gadget, {argument live-name}, where the two differ), looked for in the view
+  (the element around the gadget that says `data-accepts`; the listening root
+  where none does). The command is run with those values as they are, and asks
+  in no sheet: the view is how it asked. -> a promise."
+  [gadget root]
+  (let [[name & supplied] (js->clj (js/JSON.parse (dom/data gadget "accept-command")))
+        specs  (vec (get (command-named name) "args"))
+        box    (or (dom/closest gadget "[data-accepts]") root)
+        reads  (or (some-> (dom/data gadget "accept-args") js/JSON.parse js->clj) {})
+        values (into {} (for [[i [arg _]] (map-indexed vector specs)
+                              :when (nil? (nth supplied i nil))
+                              :let [v (sheet/live-value box (get reads arg arg))]
+                              :when (some? v)]
+                          [arg v]))]
+    (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)))
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -1732,6 +1788,15 @@
                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
                                                           {"value" (str (when area (.-value area)))})
                                                     {} send)))
+                                  true)))
+                       nil
+
+                       ;; a gadget that accepts a command where its values are: the view
+                       ;; it is in, drawn in the page, is what asked for them
+                       (when-let [send (dom/closest target "[data-accept-command]")]
+                         (and (.contains root send)
+                              (do (.preventDefault ev)
+                                  (when-not (:accepting @rt) (accept-in-place! send root))
                                   true)))
                        nil
 
