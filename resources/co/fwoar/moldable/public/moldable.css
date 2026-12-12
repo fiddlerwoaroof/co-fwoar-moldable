@@ -945,9 +945,11 @@ body.is-ui #margin-notes {
   font-size: 0.85rem;
   padding: 0.3rem 0.6rem;
 }
-/* the ways to a new UI: each button as wide as what it says, not a share of the row */
+/* the ways to a new UI: each button as wide as what it says, not a share of the row
+   (so its cell is no query container: one's own width cannot depend on what is in it) */
 .ui-row.ui-new > .ui-cell {
   flex: 0 0 auto;
+  container-type: normal;
 }
 /* a UI document in brief (the view document-brief, an item of the list of UIs): its
    link and its file on a line, what it is for under them */
