@@ -1345,7 +1345,7 @@
             button (first (filter #(= "button" (get % "tag")) nodes))]
         (is (empty? (get tree "problems")))
         (is (= ["chosen/value" "files" "Files"] (map acceptor ["accepts" "kind" "label"])))
-        (is (= {"class" "file-chooser" "label" "Drop files here" "button" "Choose files…"
+        (is (= {"class" "files" "label" "Drop files here" "button" "Choose files…"
                 "live" "chosen/value" "list" "chosen/files" "said" "chosen/said"}
                (get-in acceptor ["children" 0 "gadget"])))
         (is (= [{"arg" "files" "live" "chosen/value"} {"arg" "note" "live" "note/value"}]

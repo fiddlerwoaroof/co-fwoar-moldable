@@ -39,7 +39,7 @@
    ;; a gadget of a class of its own: a port draws its drop target and chooser, and
    ;; keeps the files under the live name it says
    :prepare (fn [_ {:keys [label button as]} _]
-              {"gadget" (gadget "file-chooser"
+              {"gadget" (gadget "files"
                                 :label (str (or label "Drop files here"))
                                 :button (str (or button "Choose files…"))
                                 :live (when as (live-name as :value))
