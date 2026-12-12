@@ -80,7 +80,8 @@
   "A change asked of the object `scope`, checked against the graph `db` and its
   `schema` (the schema file's map: \":attr\" -> its spec) -> {:ref :eid :attr :old
   :new}, or throws with a :status: 400 for what may not be asked, 404 for no such
-  object, 409 when the object no longer holds `old` (:current says what it does).
+  object, 409 when the object no longer holds `old` (:current says what it does;
+  an `old` of \"\" is nothing where the object holds nothing).
   `ident` is the attribute an object's id is held in. Nothing is written."
   [db schema ident scope {:strs [attr old new]}]
   (when-not scope (refuse 400 "a change names the object it is scoped to (the " scope-header " header)"))
@@ -101,7 +102,11 @@
       (refuse 400 a " is one of " (str/join ", " (get spec ":graph/values")) ", not " (shown new)))
     (let [eid (d/entid db [ident scope])]
       (when-not eid (refuse 404 "no object " scope))
-      (let [current (get (d/entity db eid) k)]
+      (let [current (get (d/entity db eid) k)
+            ;; an object that holds nothing is changed from the empty text as from
+            ;; nothing: a view that edits in place shows both alike (:edit)
+            old     (if (and (nil? current) (= "" old)) nil old)]
+        (when (= old new) (refuse 400 "nothing to change: " a " from " (shown old) " to itself"))
         (when-not (= current old)
           (throw (ex-info (str scope "'s " a " is " (shown current) ", not " (shown old))
                           {:status 409 :moldable/error true :current current})))

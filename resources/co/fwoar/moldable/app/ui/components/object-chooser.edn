@@ -1,0 +1,15 @@
+;; An object, chosen among the objects of the graph. It :edits the kind of value "ref" —
+;; what an attribute that holds another object holds (:attr/kind), and what a command's
+;; argument may say it is (`[:owner :any "ref"]`). It is a field that completes among every
+;; object — by its ref or by what it is called — and accepts nothing else: of a graph of
+;; more than fifty it is sent the first, and the store is asked for the rest as it is
+;; typed. What it gives is the object's ref.
+{:doc     "an object, chosen among the objects of the graph by its ref or what it is called"
+ :edits   "ref"
+ :title   "Object"
+ :props   {:value {:type :string :doc "the object as it stands: its ref"}}
+ :value   :chosen
+ ;; (everything that is of some type: a graph need not declare a type every other is under)
+ :sources {:objects {:query [:find ?e :where [?e :entity/isa _]]}
+           :chosen  {:from :object :relation :value}}
+ :layout  [:field {:as :object :source :objects :strict true :value [:prop :value]}]}

@@ -682,7 +682,12 @@
       (call "/api/schema" {"set" {"ident" ":task/outcome" "writable" true}} full)
       (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "x" "new" "y"}))))
       (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" nil "new" "shipped"}))))
-      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil})))))
+      (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil}))))
+      (testing "an object that holds nothing is changed from the empty text as from nothing (a value edited in place)"
+        (is (= 400 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" nil}))) "nothing to change")
+        (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" "shipped"}))))
+        (is (= 409 (:status (change "task:a" full {"attr" ":task/outcome" "old" "" "new" "again"}))) "it holds something now")
+        (is (= 200 (:status (change "task:a" full {"attr" ":task/outcome" "old" "shipped" "new" nil}))))))
     (testing "the request names no entity: the scope is the object, and there is no change without one"
       (is (= 400 (:status (change nil full {"attr" ":task/status" "old" "open" "new" "doing"}))))
       (is (= 200 (:status (change "task:a" full {"ref" "task:b" "eid" 1 "attr" ":task/status" "old" "open" "new" "doing"}))))
