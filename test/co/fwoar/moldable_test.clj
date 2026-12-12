@@ -501,6 +501,76 @@
       (is (str/includes? (lists 2) "<li><span class=\"g-val\" data-pt=\"word\" data-pobj=\"Ada\""))
       (is (nil? (get-in (nth kids 5) ["items" 0 "view"]))))))
 
+(deftest tiles-and-a-tree-show-plain-values-by-views-of-their-type
+  (adapt!)
+  (let [library {:name-card {:presents :name :title "Named" :props {:object {:type :object}}
+                             :sources {:who {:query '[:find ?p :in $ ?n :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                             :layout [:list {:source :who}]}}
+        doc     {:ui/title "Names"
+                 :ui/sources {:names  {:query '[:find ?n :where [_ :person/name ?n]]}
+                              ;; a name under the person who has it
+                              :named  {:query '[:find ?n ?p :where [?p :person/name ?n]]}}
+                 :ui/layout [:stack
+                             [:tiles {:source :names :presents :name}]
+                             [:tiles {:source :names :presents :name :view "name-card"}]
+                             [:tiles {:source :names}]
+                             [:tiles {:source :names :presents :word}]
+                             [:tree {:source :named :presents [:name nil] :view "name-card"}]
+                             [:tree {:source :named :presents [:name nil]}]
+                             [:tree {:source :named}]
+                             [:tree {:source :named :view "name-card"}]]}
+        snap    {:db db :schema {}}
+        html    (:html (ui/render snap doc {:library library}))
+        tiles   (vec (rest (str/split html #"<div class=\"ui-tiles ")))
+        trees   (vec (rest (str/split html #"data-view=\"tree\"")))
+        kids    (get-in (ui/panes snap doc {:library library}) ["root" "children"])
+        whose   (fn [text] (map second (re-seq #"data-source=\"name-card.who.\d+\"[^>]*data-in=\"\[&quot;(Ada|Grace)&quot;\]\"" text)))]
+    (is (empty? (ui/check doc library)))
+    (testing "tiles of plain values that say their type: each by a view that presents the type"
+      (is (= ["Ada" "Grace"] (whose (tiles 0))) "with no view named, the first the type has")
+      (is (= ["Ada" "Grace"] (whose (tiles 1))))
+      (is (= ["name-card" "name-card"] (map #(get % "view") (get (nth kids 0) "items"))))
+      (is (= "list" (get-in (nth kids 1) ["items" 0 "pane" "tag"])) "a port is given the view's pane beside the value")
+      (is (= {"object" "Ada" "type" "name" "value" true "text" "Ada"}
+             (select-keys (get-in (nth kids 1) ["items" 0 "item"]) ["object" "type" "value" "text"]))
+          "and the value still, a presentation of its type"))
+    (testing "with no type the value is as it was, and of a type no view presents it is that type's presentation"
+      (is (str/includes? (tiles 2) "<div class=\"ui-tile\">Ada</div><div class=\"ui-tile\">Grace</div>"))
+      (is (= ["Ada" "Grace"] (map #(get % "item") (get (nth kids 2) "items"))))
+      (is (str/includes? (tiles 3) "<div class=\"ui-tile\"><span class=\"g-val\" data-pt=\"word\" data-pobj=\"Ada\""))
+      (is (nil? (get-in (nth kids 3) ["items" 0 "view"]))))
+    (testing "a tree's column of plain values that says its type: each value a node, by a view that presents the type"
+      (is (= ["Ada" "Grace"] (whose (trees 0))))
+      (is (str/includes? (trees 0) "<ul class=\"g-tree ui-tree-views\"><li><a class=\"wl g-ent\"") "the parents, objects with no such view, are their links")
+      (let [nodes (get (nth kids 4) "nodes")]
+        (is (= ["Ada" "Grace"] (map #(get-in % ["item" "title"]) nodes)))
+        (is (= [["name-card"] ["name-card"]] (map (fn [n] (map #(get % "view") (get n "children"))) nodes)))
+        (is (= {"object" "Ada" "type" "name" "value" true "text" "Ada"}
+               (select-keys (get-in nodes [0 "children" 0 "item"]) ["object" "type" "value" "text"])))
+        (is (= "list" (get-in nodes [0 "children" 0 "pane" "tag"])))
+        (is (nil? (get-in nodes [0 "view"])))))
+    (testing "with the type and no view named, a value is a node all the same: its presentation"
+      (is (str/includes? (trees 1) "<ul class=\"g-tree\"><li><a class=\"wl g-ent\""))
+      (is (= 2 (count (re-seq #"<ul><li><span class=\"g-val\" data-pt=\"name\"" (trees 1)))))
+      (is (= ["Ada"] (map #(get-in % ["item" "text"]) (get-in (nth kids 5) ["nodes" 0 "children"]))))
+      (is (nil? (get-in (nth kids 5) ["nodes" 0 "children" 0 "view"]))))
+    (testing "a tree that says no type is as it was: a plain value is no node"
+      (is (not (str/includes? (trees 2) "g-val")))
+      (is (= [] (get (nth kids 6) "nodes")))
+      (is (= [] (get (nth kids 7) "nodes")))
+      (is (empty? (whose (trees 3)))))
+    (testing "one value met in two rows is one node, and a value met again on its way down is marked"
+      (let [val (fn [v] {"object" v "type" "name" "value" true "text" v})
+            ent {"eid" 1 "object" "ada" "title" "Ada"}]
+        (is (= [{"item" ent "children" [{"item" (val "x") "children" [{"item" (val "y")}]}]}]
+               (ui/tree-nodes [[(val "x") ent] [(val "y") (val "x")]])))
+        (is (= [{"item" ent "children" [{"item" (val "x") "children" [{"item" (val "y") "children" [{"item" (val "x") "cycle" true}]}]}]}]
+               (ui/tree-nodes [[(val "x") ent] [(val "y") (val "x")] [(val "x") (val "y")]])))
+        (is (= [ent (val "Ada")] (map #(get % "item") (ui/tree-nodes [[(val "z") ent] [(val "z") (val "Ada")]])))
+            "of a value and an object called the same, the object first — whatever their keys")))
+    (testing "a tree's :presents is a type for each column"
+      (is (seq (ui/check (assoc doc :ui/layout [:tree {:source :named :presents :name}]) library))))))
+
 (deftest an-attributes-json-is-written-as-the-browser-writes-it
   ;; JSON.stringify escapes neither: a view given such a value as its input was
   ;; drawn with other bytes by the server than by the browser
@@ -654,6 +724,69 @@
         (is (empty? (ui/check (assoc-in as-doc [:ui/commands :greet :do] [[:set :elsewhere :who]]) library))
             "a slot it sets is the document's it is drawn in")
         (is (= [[:ui/types]] (map :path (ui/check (assoc as-doc :ui/types {:x {:isa :entity}}) library))))))))
+
+(deftest a-view-is-handed-a-source-of-what-places-it
+  (adapt!)
+  (let [typed (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])
+        snap  {:db typed :schema {}}
+        ada   {:query '[:find ?e :where [?e :person/id "ada"]]}
+        grace {:query '[:find ?e :where [?e :person/id "grace"]]}
+        lib   {:names {:doc "the objects of a source it is handed, listed"
+                       :props {:rows {:type :source :required true :doc "the objects"}}
+                       :example {:rows ada}
+                       :layout [:list {:source [:prop :rows]}]}
+               :both  {:doc "its own people, and those it is handed"
+                       :props {:rows {:type :source :doc "more people"}}
+                       :sources {:mine grace}
+                       :layout [:stack [:names {:rows :mine}] [:names {:rows [:prop :rows]}]]}}
+        doc   {:ui/sources {:mine ada}
+               :ui/layout [:stack [:both {:rows :mine}] [:names {:rows :mine}]]}
+        {expanded :doc problems :problems} (ui/expand doc lib)
+        names (fn [html] (map second (re-seq #">(Ada|Grace)<" html)))]
+    (testing "a view's own source handed to a view inside it is the instance's copy, not the document's of the same name"
+      (is (empty? problems))
+      (is (empty? (ui/check doc lib)))
+      (is (= [:stack
+              [:stack [:list {:source :both.mine.1}] [:list {:source :mine}]]
+              [:list {:source :mine}]]
+             (:ui/layout expanded)))
+      (is (= grace (get-in expanded [:ui/sources :both.mine.1])))
+      (is (= ["Grace" "Ada" "Ada"] (names (:html (ui/render snap doc {:library lib}))))))
+    (testing "handed a source there is none of, it is the document that is wrong"
+      (is (= ["no source :nobody in :ui/sources"]
+             (map :message (ui/check (assoc doc :ui/layout [:names {:rows :nobody}]) lib)))))
+    (testing "designed as a document, the source it is handed is a source: its example"
+      (let [as-doc (ui/view->doc :names (:names lib))]
+        (is (= {:rows ada} (:ui/sources as-doc)))
+        (is (= {} (:ui/state as-doc)))
+        (is (= [:list {:source :rows}] (:ui/layout as-doc)))
+        (is (empty? (ui/check as-doc lib)))
+        (is (= ["Ada"] (names (:html (ui/render snap as-doc {:library lib})))))
+        (is (= (:names lib) (dissoc (ui/doc->view as-doc) :title)) "saved, the prop again and its example")
+        (is (= [[:ui/view :props :rows] [:ui/layout :list :source]]
+               (map :path (ui/check (update as-doc :ui/sources dissoc :rows) lib)))
+            "with no example it says what it lacks")))
+    (testing "a view that hands it on keeps the prop, and its own sources"
+      (let [both   (assoc (:both lib) :example {:rows ada})
+            as-doc (ui/view->doc :both both)]
+        (is (= [:stack [:names {:rows :mine}] [:names {:rows :rows}]] (:ui/layout as-doc)))
+        (is (empty? (ui/check as-doc lib)))
+        (is (= both (dissoc (ui/doc->view as-doc) :title)))))
+    (testing "a view that :edits a kind of value, placed by name in another view, is handed one of that view's"
+      (let [lib {:pick  {:doc "one of those it is handed" :edits "choice" :value :chosen
+                         :props {:among {:type :source :required true}}
+                         :sources {:chosen {:from :box :relation :value}}
+                         :layout [:menu {:as :box :source [:prop :among]}]}
+                 :sheet {:doc "a choice among its own people"
+                         :sources {:people grace :got {:from :cover :relation :value}}
+                         :layout [:stack [:pick {:as :cover :among :people}] [:list {:source :got}]]}}
+            doc {:ui/layout [:sheet]}]
+        (is (empty? (ui/check doc lib)))
+        (is (= [:stack [:menu {:as :cover :source :sheet.people.1}] [:list {:source :sheet.got.1}]]
+               (:ui/layout (:doc (ui/expand doc lib)))))))
+    (testing "a source it is handed is not called what one of its own is"
+      (is (= [[:both :props :mine]]
+             (map :path (ui/check-composite [:both] :both (assoc-in (:both lib) [:props :mine] {:type :source}))))))))
 
 (deftest plain-values-are-inspected-and-problems-are-data
   (adapt!)
@@ -2052,6 +2185,79 @@
           (let [paned (ui/panes {:db db :schema {}} doc {})]
             (is (map? (get-in paned ["root" "presentation"])))
             (is (pos? @p-calls) "panes realizes native presentation map")))))))
+
+(deftest a-slot-holds-a-sequence
+  (adapt!)
+  (let [doc  {:ui/title "Drill" :ui/state {:path nil :who nil}
+              :ui/slots {:path {:type [:person]}}
+              :ui/sources {:people {:query '[:find ?p :where [?p :person/name]]}}
+              :ui/commands {:drill {:doc "Open in the next pane" :args [[:object :entity]] :do [[:drill :path :object]]}}
+              :ui/layout [:stack [:choose {:source :people :slot :path}] [:columns {:slot :path}]]}
+        snap {:db db :schema {}}
+        html (fn [doc state] (:html (ui/render snap doc {:state state})))
+        tree (fn [doc state] (ui/panes snap doc {:state state}))]
+    (testing "the one rule a sequence is written by, in an address"
+      (is (= ["a" "b" "c"] (interact/path-refs "a|b|c")) "an address written before the rule reads as it did")
+      (is (= ["a|b" "c"] (interact/path-refs "a\\|b|c")) "a ref that holds a | is one ref")
+      (is (= ["a\\" "b"] (interact/path-refs "a\\\\|b")))
+      (is (= ["a\\b"] (interact/path-refs "a\\b")) "a \\ before anything else is itself")
+      (is (= ["a" "b"] (interact/path-refs "|a||b|")))
+      (is (= [] (interact/path-refs nil)))
+      (is (= ["a" "b"] (interact/path-refs ["a" "" "b"])) "a vector is the refs already")
+      (is (= "a|b" (interact/path-text ["a" "b"])))
+      (doseq [refs [["a|b" "c"] ["a\\" "|" "\\|"] ["x\\\\|y"] ["plain"]]]
+        (is (= refs (interact/path-refs (interact/path-text refs))) "what is written is read back")))
+    (testing "the slot says so, and is checked"
+      (is (empty? (ui/check doc nil)))
+      (is (= {:path :person} (ui/sequence-slots doc)))
+      (is (= {} (ui/slot-types doc)) "it holds no one object")
+      (is (= 1 (count (ui/check (assoc doc :ui/slots {:path {:type [:person :year]}}) nil))))
+      (is (= 1 (count (ui/check (assoc doc :ui/slots {:path {:type ["person"]}}) nil))))
+      (is (= [[:ui/layout :stack 1 :columns :slot]]
+             (map :path (ui/check (assoc doc :ui/slots {:path {:type :person}}) nil)))
+          "a drill-down's slot that says it holds one object is refused")
+      (is (empty? (ui/check (dissoc doc :ui/slots) nil)) "a slot that says nothing is as it was"))
+    (testing "in the state it is a vector, however it came; nil while empty"
+      (is (= ["ada" "grace"] (:path (ui/state doc {:path "ada|grace"}))))
+      (is (= ["ada" "grace"] (:path (ui/state doc {:path ["ada" "grace"]}))))
+      (is (= ["a|b"] (:path (ui/state doc {:path "a\\|b"}))))
+      (is (nil? (:path (ui/state doc {:path ""}))))
+      (is (nil? (:path (ui/state doc {}))))
+      (is (= ["ada"] (:path (ui/state (assoc-in doc [:ui/state :path] "ada") {}))) "the document's own beginning too")
+      (is (= "ada|grace" (:path (ui/state (dissoc doc :ui/slots) {:path "ada|grace"}))) "a slot that says nothing holds what it was given")
+      (is (= ["ada" "grace"] (get-in (tree doc {:path "ada|grace"}) ["state" "path"])) "a port is told the vector"))
+    (testing "it is drawn the same from the text and from the vector, declared or not"
+      (let [h (html doc {:path "ada|grace"})]
+        (is (= 2 (count (re-seq #"class=\"ui-pane\"" h))))
+        (is (= h (html doc {:path ["ada" "grace"]})))
+        (is (= h (html (dissoc doc :ui/slots) {:path "ada|grace"})))
+        (is (= h (html (dissoc doc :ui/slots) {:path ["ada" "grace"]})))
+        (is (str/includes? h "data-command=\"[&quot;set-slot&quot;,&quot;path&quot;,&quot;ada&quot;]\"") "closing the second pane puts the path up to it back"))
+      (is (= (get-in (tree doc {:path "ada|grace"}) ["root" "children"])
+             (get-in (tree (dissoc doc :ui/slots) {:path ["ada" "grace"]}) ["root" "children"]))))
+    (testing "a component that knows one value is handed the path's text: a path of one object is that object"
+      (is (str/includes? (html doc {:path ["ada"]}) "<option value=\"ada\" selected"))
+      (is (= (html doc {:path "ada"}) (html doc {:path ["ada"]})))
+      (is (not (str/includes? (html doc {:path ["ada" "grace"]}) " selected"))))
+    (testing "a drill extends it as a vector, from either"
+      (is (= ["a"] (interact/drill nil nil "a")))
+      (is (= ["a" "b"] (interact/drill "a" 0 "b")))
+      (is (= ["a" "b" "c"] (interact/drill ["a" "b"] 1 "c")))
+      (is (= ["a|b" "c"] (interact/drill ["a|b"] 0 "c")) "a ref that holds a | is not split")
+      (is (= ["a|b"] (interact/drill ["a|b" "c"] 1 "a|b")) "and is found again, to rewind to")
+      (is (nil? (interact/drill ["a" "b"] 0 "b"))))
+    (testing "and it goes in the address by the rule, an empty one not at all"
+      (is (= "path=a|b" (str/replace (interact/state-query {"path" ["a" "b"]}) "%7C" "|")))
+      (is (= (interact/state-query {"path" "a|b"}) (interact/state-query {"path" ["a" "b"]})) "as the text always was")
+      (is (= ["a|b" "c"] (interact/path-refs (get (interact/parse-query (interact/state-query {"path" ["a|b" "c"]})) "path"))))
+      (is (= "" (interact/state-query {"path" []}))))
+    (testing "the designer says it: a type in brackets"
+      (let [plain (dissoc doc :ui/slots)
+            typed (ui/edit plain nil ["set-slot-type" "path" "[person]"])]
+        (is (= {:path {:type [:person]}} (:ui/slots typed)))
+        (is (= {:path {:type :person}} (:ui/slots (ui/edit typed nil ["set-slot-type" "path" "person"]))))
+        (is (= {:path {:type [:agent]}} (:ui/slots (ui/edit typed nil ["set-slot-type" "path" "[:agent]"]))))
+        (is (not (contains? (ui/edit typed nil ["set-slot-type" "path" ""]) :ui/slots)))))))
 
 (deftest a-slot-says-what-it-holds
   (let [doc {:ui/title "t"

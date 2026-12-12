@@ -207,7 +207,9 @@
   [object]
   (let [v (try (edn/read-string (str object)) (catch :default _ nil))]
     (when (and (vector? v) (= :state (first v)) (keyword? (second v)))
-      (get-in @ud [:draft "slot-types" (name (second v))]))))
+      ;; (a slot that holds a sequence — "[entity]" — holds no one object)
+      (let [t (get-in @ud [:draft "slot-types" (name (second v))])]
+        (when-not (and t (str/starts-with? t "[")) t)))))
 
 (defn- fits?
   "May a view that presents one type show an object of another? Where one is the
@@ -452,6 +454,10 @@
                                       (str/join (for [t (type-names)]
                                                   (str "<option value=\"" (esc t) "\"" (when (= t held) " selected") ">"
                                                        (esc t) "</option>")))
+                                      ;; a slot that holds a sequence (a path), as the document says it
+                                      (when (and held (str/starts-with? held "["))
+                                        (str "<option value=\"" (esc held) "\" selected>a path of "
+                                             (esc (subs held 1 (dec (count held)))) "</option>"))
                                       "</select>")))
                              "<button data-slot-remove=\"" (esc s) "\" class=\"ud-danger\">✕</button></div>"
                              ;; drawn on another object than the one it keeps (the one the

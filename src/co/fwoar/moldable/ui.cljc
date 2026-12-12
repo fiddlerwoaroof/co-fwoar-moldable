@@ -669,11 +669,30 @@
                              (translators-of doc library)))}
            (some? *operations*) (assoc :ops (vec (sort (map str *operations*))))))))
 
+(defn sequence-slots
+  "The slots of a document that say they hold a sequence of a presentation type
+  (`:ui/slots {path {:type [:entity]}}`: a drill-down's path) -> {slot the type
+  each of its items is}."
+  [doc]
+  (into {} (for [[slot d] (when (map? (:ui/slots doc)) (:ui/slots doc))
+                 :let [t (when (map? d) (:type d))]
+                 :when (and (vector? t) (= 1 (count t)) (keyword? (first t)))]
+             [slot (first t)])))
+
+(defn- held
+  "What a slot holds as a component or a query that knows one value is given it:
+  a sequence as its text by the one rule (`interact/path-text` — what such a slot
+  always held, so a path of one object is that object), nil while it is empty;
+  anything else as it is."
+  [v]
+  (if (sequential? v) (not-empty (interact/path-text v)) v))
+
 (defn- object
   "A state value or a translator's object as a query sees it: the entity, when it
   is a node's ref (or an integer eid string); a marked value (\"=egg\"), the value itself."
   [db v]
-  (cond (value? v)  (slot-value v)
+  (cond (sequential? v) (recur db (held v))
+        (value? v)  (slot-value v)
         (string? v) (or (g/entid db v)
                         (when (re-matches #"\d+" v)
                           #?(:clj (Long/parseLong v) :cljs (js/parseInt v 10)))
@@ -755,10 +774,17 @@
 
 (defn state
   "The state a UI is drawn in: the document's slots with their initial values,
-  overridden by `given` ({slot value}) for the slots it declares."
+  overridden by `given` ({slot value}) for the slots it declares. A slot that
+  says it holds a sequence (`sequence-slots`) holds a vector of refs."
   [doc given]
-  (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
-    (merge slots (select-keys given (keys slots)))))
+  (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})
+        held  (merge slots (select-keys given (keys slots)))]
+    ;; a slot that says it holds a sequence holds a vector, however it came: as
+    ;; text from an address (the one rule, `interact/path-refs`) or as a vector
+    ;; from a port; nil while it is empty
+    (reduce (fn [m slot] (if (contains? m slot) (update m slot #(not-empty (interact/path-refs %))) m))
+            held
+            (keys (sequence-slots doc)))))
 
 (defn moment
   "The moment a document is to be drawn as of: what its :ui/as-of slot holds in `state`
@@ -815,8 +841,9 @@
         (for [[slot d] declared
               :let [msg (cond
                           (not (contains? slots slot)) (str "no slot " slot " in :ui/state")
-                          (not (and (map? d) (keyword? (:type d))))
-                          "must be {:type type}: the presentation type the slot holds, a keyword"
+                          (not (and (map? d) (or (keyword? (:type d))
+                                                 (and (vector? (:type d)) (= 1 (count (:type d))) (keyword? (first (:type d)))))))
+                          "must be {:type type}: the presentation type the slot holds, a keyword — or [type], for a slot that holds a sequence of them (a path)"
                           (some #(not (#{:type :doc} %)) (keys d)) "unknown key (known: :doc :type)"
                           (and (contains? d :doc) (not (string? (:doc d)))) ":doc must be a string")]
               :when msg]
@@ -1109,19 +1136,22 @@
 
 (defn- local-sources
   "Point a composite's props that name one of its own sources (`:source :local`, and
-  any other prop its component says is a source) at its instance's copies."
-  [node renames]
+  any other prop its component says is a source) at its instance's copies. `defs`
+  is the composites: an instance of one placed in the layout says which of its
+  props are sources in its definition, so a view is handed a source of the view
+  that places it as a code component is."
+  [node renames defs]
   (if-not (and (vector? node) (keyword? (first node)))
     node
     (let [[tag props kids] (node-parts node)
-          spec  (props-of tag)
+          spec  (if (contains? defs tag) (:props (defs tag) {}) (props-of tag))
           props (reduce-kv (fn [m k v]
                              (if (and (keyword? v) (renames v)
                                       (or (= :source k) (= :source (:type (get spec k)))))
                                (assoc m k (renames v))
                                m))
                            props props)]
-      (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames) kids)))))
+      (into (if (seq props) [tag props] [tag]) (map #(local-sources % renames defs) kids)))))
 
 (defn- with-common
   "A composite's layout with its instance's common props (:id, :class) on its root."
@@ -1438,7 +1468,7 @@
                                 (and named (contains? inner (:from src))) (update :from #(instance-name named %))))))
                   (let [scoped? (own-table? d)
                         out     (-> (cond-> (:layout d) scoped? (scope-commands tag d defs))
-                                    (local-sources rename)
+                                    (local-sources rename defs)
                                     (substitute values)
                                     (cond-> named (name-nodes named))
                                     (splice-children kids)
@@ -1549,8 +1579,9 @@
         (some #(named-node % name) children)))))
 
 (defn- check-node
-  "`env`: what a node may refer to — :sources, :slots (of :ui/state), :commands."
-  [{:keys [sources slots commands] :as env} path node]
+  "`env`: what a node may refer to — :sources, :slots (of :ui/state), :holds (the
+  slots that say they hold one object of a type -> the type), :commands."
+  [{:keys [sources slots holds commands] :as env} path node]
   (if-not (and (vector? node) (keyword? (first node)))
     [{:path path :message (str "a layout node is a vector starting with a component keyword, not " (pr-str node))}]
     (let [[tag props children] (node-parts node)
@@ -1578,8 +1609,13 @@
                :let [msg (case (:type (spec k))
                            :source  (when (and (keyword? v) (not (contains? sources v)))
                                       (str "no source " v " in :ui/sources"))
-                           :slot    (when (and (keyword? v) (not (contains? slots v)))
-                                      (str "no slot " v " in :ui/state"))
+                           :slot    (cond
+                                      (and (keyword? v) (not (contains? slots v)))
+                                      (str "no slot " v " in :ui/state")
+                                      ;; a path is shown: a slot that says it holds one object is not one
+                                      (and (:sequence (spec k)) (keyword? v) (contains? holds v))
+                                      (str "shows a sequence of objects (a path), and the slot " v " says it holds one "
+                                           (get holds v) ": say :ui/slots {" (name v) " {:type [" (get holds v) "]}}"))
                            :command (when (and (vector? v) (keyword? (first v)) (not (contains? commands (first v))))
                                       (str "no command " (first v)))
                            nil)]
@@ -1685,6 +1721,12 @@
     (when (and (map? a) (= [:type] (keys a)) (keyword? (:type a)))
       (:type a))))
 
+(defn- source-props
+  "The props a composite's `:props` say are sources (`{:type :source}`), in a set:
+  what a view is handed by the view or document that places it."
+  [props]
+  (into #{} (for [[k p] (when (map? props) props) :when (= :source (:type p))] k)))
+
 (defn check-composite
   "Every problem with a composite component's definition, found at `path`."
   [path tag d]
@@ -1742,6 +1784,10 @@
      ;; what can be done inside it: its own commands and translators, written as a
      ;; document's. A translator of its names one of its own commands, or one every
      ;; UI has; a slot a command sets is the document's the view is drawn in
+     ;; a source it is handed is not one of its own: designed as a document, the
+     ;; two would be one source
+     (for [k (sort (source-props (:props d))) :when (and (map? (:sources d)) (contains? (:sources d) k))]
+       {:path (conj path :props k) :message "a source the view is handed has the name of one of its own (:sources): call one of them something else"})
      (when (contains? d :commands)
        (if-not (map? (:commands d))
          [{:path (conj path :commands) :message "must be a map of name -> {:doc :args :do}"}]
@@ -1773,16 +1819,45 @@
   "What of a composite rides along in a view document's :ui/view as it is."
   [:presents :when :order :accepts :args :edits :value])
 
+(defn- handed->prop
+  "A view document's layout with each source the view is handed read as the prop
+  again: a node's prop that names one of `handed` — one its component says is a
+  source, or any but its name (:as) where the node is not a code component (a
+  view, whose props are not at hand here) — becomes `[:prop k]`."
+  [node handed]
+  (if-not (and (vector? node) (keyword? (first node)))
+    node
+    (let [[tag props kids] (node-parts node)
+          code? (contains? @registry tag)
+          spec  (props-of tag)
+          props (reduce-kv (fn [m k v]
+                             (if (and (keyword? v) (handed v)
+                                      (if code?
+                                        (or (= :source k) (= :source (:type (get spec k))))
+                                        (not= :as k)))
+                               (assoc m k [:prop v])
+                               m))
+                           props props)]
+      (into (if (seq props) [tag props] [tag]) (map #(handed->prop % handed) kids)))))
+
 (defn view->doc
   "A composite component as a document to design: `[:prop k]` becomes `[:state
-  k]`, each prop a slot holding the composite's :example of it."
+  k]`, each prop a slot holding the composite's :example of it. A prop that is a
+  source (`{:type :source}`) is no slot: it is a source of the document by the
+  prop's name, the composite's :example of it (a source, `{:query …}`) — so the
+  view is drawn on rows as it is on an object."
   [tag d]
-  (let [->state (fn [x] (walk/postwalk #(if (prop-ref? %) [:state (second %)] %) x))
-        props   (if (map? (:props d)) (:props d) {})]
+  (let [props   (if (map? (:props d)) (:props d) {})
+        handed  (source-props props)
+        ->state (fn [x] (walk/postwalk #(cond (not (prop-ref? %)) %
+                                              (handed (second %)) (second %)
+                                              :else [:state (second %)])
+                                       x))
+        given   (into {} (for [k handed :let [src (get (:example d) k)] :when (map? src)] [k src]))]
     (cond-> {:ui/title   (or (:title d) (name tag))
              :ui/view    (merge {:props props} (select-keys d view-carried))
-             :ui/state   (into {} (for [k (keys props)] [k (get (:example d) k)]))
-             :ui/sources (->state (if (map? (:sources d)) (:sources d) {}))
+             :ui/state   (into {} (for [k (keys props) :when (not (handed k))] [k (get (:example d) k)]))
+             :ui/sources (merge (->state (if (map? (:sources d)) (:sources d) {})) given)
              :ui/layout  (->state (:layout d [:stack]))}
       (string? (:doc d)) (assoc :ui/doc (:doc d))
       (contains? d :commands)    (assoc :ui/commands (:commands d))
@@ -1792,18 +1867,25 @@
   "The composite a view document stands for: its slots are the props (declared
   as :ui/view's :props say, a new one as a plain value; the object of a view
   that presents a type is always there), their values the example, `[:state k]`
-  becomes `[:prop k]`."
+  becomes `[:prop k]`. A prop :ui/view says is a source is the document's source
+  of that name: the source is the example, and what names it in the layout names
+  the prop."
   [doc]
   (let [view   (if (map? (:ui/view doc)) (:ui/view doc) {})
+        handed (source-props (:props view))
         ->prop (fn [x] (walk/postwalk #(if (state-ref? %) [:prop (second %)] %) x))
         slots  (if (map? (:ui/state doc)) (:ui/state doc) {})
-        names  (cond-> (vec (keys slots))
+        slots  (apply dissoc slots handed)
+        names  (cond-> (into (vec (keys slots)) (sort handed))
                  (and (:presents view) (not (contains? slots :object))) (conj :object))
         props  (into {} (for [k names]
                           [k (or (get-in view [:props k])
                                  (if (= k :object) {:type :object :required true} {:type :value}))]))
-        example (into {} (for [[k v] slots :when (some? v)] [k v]))]
-    (cond-> {:props props :layout (->prop (:ui/layout doc [:stack]))}
+        sources (if (map? (:ui/sources doc)) (:ui/sources doc) {})
+        example (into (into {} (for [[k v] slots :when (some? v)] [k v]))
+                      (for [k handed :when (map? (get sources k))] [k (get sources k)]))
+        sources (apply dissoc sources handed)]
+    (cond-> {:props props :layout (handed->prop (->prop (:ui/layout doc [:stack])) handed)}
       (string? (:ui/doc doc))    (assoc :doc (:ui/doc doc))
       (string? (:ui/title doc))  (assoc :title (:ui/title doc))
       (:presents view)           (assoc :presents (:presents view))
@@ -1814,7 +1896,7 @@
       (:edits view)              (assoc :edits (:edits view))
       (:value view)              (assoc :value (:value view))
       (seq example)              (assoc :example example)
-      (seq (:ui/sources doc))    (assoc :sources (->prop (:ui/sources doc)))
+      (seq sources)              (assoc :sources (->prop sources))
       (seq (:ui/commands doc))   (assoc :commands (:ui/commands doc))
       (seq (:ui/translators doc)) (assoc :translators (:ui/translators doc)))))
 
@@ -1839,6 +1921,11 @@
          (for [[arg src] (when (map? (:args view)) (:args view))
                :when (not (contains? (:ui/sources doc) src))]
            {:path [:ui/view :args arg] :message (str "names no source of the view: " (pr-str src))})
+         ;; a source the view is handed is drawn, here, on an example of it
+         (for [k (sort (source-props (:props view)))
+               :when (not (map? (get (:ui/sources doc) k)))]
+           {:path [:ui/view :props k]
+            :message (str "a source the view is handed: to design the view give an example of it — a source named " k " in :ui/sources (saved as the view's :example)")})
          ;; what can be done inside a view is its own (:ui/commands and
          ;; :ui/translators here, its :commands and :translators as a composite);
          ;; types and components belong to the documents that use it
@@ -1886,7 +1973,7 @@
          ;; a misused composite expands into nonsense: report it, not what follows from it
          (empty? expansion)
          (concat
-          (check-node {:sources (:ui/sources expanded) :slots slots :commands (commands-of doc library)}
+          (check-node {:sources (:ui/sources expanded) :slots slots :holds (slot-types doc) :commands (commands-of doc library)}
                       [:ui/layout] (:ui/layout expanded))
           ;; a component's data comes from a node there is, that provides it
           (for [[k src] (:ui/sources expanded)
@@ -2142,7 +2229,7 @@
   "The capability to read one slot of the state: its name, its value, and the
   value drawn as a presentation when it is an object."
   [snapshot state slot type]
-  (let [v (get state slot)]
+  (let [v (held (get state slot))]
     {:name    slot
      :value   v
      ;; the presentation type the document says the slot holds (:ui/slots), if it says
@@ -4109,33 +4196,37 @@
    :needs #{:inspect}
    :props {:size   {:type :string :doc "the least a tile is wide: \"small\", \"medium\" (the default) or \"large\""}
            :source {:type :source :doc "the objects to make tiles of: one for each row of its result, the entity in the first column"}
+           :presents {:type :type
+                      :doc "with a :source, the presentation type of each row's first value when it is not an entity (an ingredient, a year): the value is then a presentation, and its tile a view that presents that type"}
            :view   {:type :value :is "views"
-                    :doc "with a :source, the view each object's tile is: the name of a component that presents its type, or several where the objects are of more than one kind (each is shown by the first that is a view of it). With none named, the first view its type has; an object with no such view is its link"}}
-   :render (fn [{:keys [draw] :as ctx} {:keys [size source view]} children]
+                    :doc "with a :source, the view each object's tile is: the name of a component that presents its type, or several where the objects are of more than one kind (each is shown by the first that is a view of it). With none named, the first view its type has; an object with no such view is its link. Where the tiles say what their plain values present (:presents), a value's tile is found the same way, among the views that present that type"}}
+   :render (fn [{:keys [draw] :as ctx} {:keys [size source presents view]} children]
              (let [tile  #(str "<div class=\"ui-tile\">" % "</div>")
                    names (or (view-names view) ["*"])
+                   type  (type-key presents)
                    items (when source
                            (if (:waiting source)
                              ""
-                             (try (let [{:keys [rows]} (cells source)]
+                             (try (let [{:keys [rows]} (cells source (when type [type]))]
                                     (apply str (map (fn [[head] ref]
-                                                      (tile (if-let [found (item-view ctx names ref)] ((:draw found)) head)))
-                                                    rows (row-refs source))))
+                                                      (tile (if-let [found (item-view ctx names ref (when (value? ref) type))] ((:draw found)) head)))
+                                                    rows (row-refs source type))))
                                   (catch #?(:clj Exception :cljs :default) e
                                     (tile (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))))]
                (str "<div class=\"ui-tiles ui-tiles-" (if (tile-sizes size) size "medium") "\""
                     (when source (str " data-source=\"" (esc (name (:name source))) "\"")) ">"
                     items
                     (apply str (map #(tile (draw %)) children)) "</div>")))
-   :pane (fn [ctx {:keys [size source view]} _]
-           (let [names (or (view-names view) ["*"])]
+   :pane (fn [ctx {:keys [size source presents view]} _]
+           (let [names (or (view-names view) ["*"])
+                 type  (type-key presents)]
              (cond-> {"size" (if (tile-sizes size) size "medium")}
                (and source (not (:waiting source)))
-               (merge (try (let [{:keys [rows]} (data-cells source)]
+               (merge (try (let [{:keys [rows]} (data-cells source (when type [type]))]
                              {"items" (vec (map (fn [[head] ref]
-                                                  (let [found (item-view ctx names ref)]
+                                                  (let [found (item-view ctx names ref (when (value? ref) type))]
                                                     (cond-> {"item" head} found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
-                                                rows (row-refs source)))})
+                                                rows (row-refs source type)))})
                            (catch #?(:clj Exception :cljs :default) e
                              {"problem" (or (ex-message e) (str e))}))))))})
 
@@ -4885,19 +4976,32 @@
            (cond-> (view-pane source (fn [source] (view-data source "timeline" {})))
              title (assoc "title" title)))})
 
+(defn- node-key
+  "What a tree's node is told from another by, from its cell (as `data-cells`
+  gives it): an entity's id; a plain value in a column that says its type, the
+  type and the value (so one value met in two rows is one node); nil for what is
+  no node — a value in a column that says no type."
+  [cell]
+  (when (map? cell)
+    (or (get cell "eid")
+        (when (get cell "value") [(str (get cell "type")) (str (get cell "object"))]))))
+
 (defn tree-nodes
   "Rows of [child parent] (cells as `data-cells` gives them: an entity as its
-  presentation) as the tree the browser draws -> [{\"item\" presentation
-  \"children\" [...]} ...]: the roots are the parents no row makes a child, each
-  level in the order of its titles; an entity met again on its way down is a leaf
-  marked \"cycle\" (as is anything deeper than twelve levels)."
+  presentation; a plain value in a column given a type as a presentation of that
+  type) as the tree the browser draws -> [{\"item\" presentation \"children\"
+  [...]} ...]: the roots are the parents no row makes a child, each level in the
+  order of its titles (a value's text), entities before values of the same name; an
+  entity or value met again on its way down is a leaf marked \"cycle\" (as is
+  anything deeper than twelve levels). A row with a value in a column that says no
+  type is left out, as it always was."
   [rows]
-  (let [eid   #(when (map? %) (get % "eid"))
-        pairs (keep (fn [[c p]] (when (and (eid c) (eid p)) [c p])) rows)
-        item  (into {} (for [[c p] pairs, x [c p]] [(eid x) x]))
-        kids  (reduce (fn [m [c p]] (update m (eid p) (fnil conj #{}) (eid c))) {} pairs)
-        child? (set (map (comp eid first) pairs))
-        by-title (fn [es] (sort-by (juxt #(str/lower-case (str (get-in item [% "title"]))) identity) es))
+  (let [pairs (keep (fn [[c p]] (when (and (node-key c) (node-key p)) [c p])) rows)
+        item  (into {} (for [[c p] pairs, x [c p]] [(node-key x) x]))
+        kids  (reduce (fn [m [c p]] (update m (node-key p) (fnil conj #{}) (node-key c))) {} pairs)
+        child? (set (map (comp node-key first) pairs))
+        called #(let [x (item %)] (str/lower-case (str (if (vector? %) (get x "text") (get x "title")))))
+        by-title (fn [es] (sort-by (juxt called #(if (vector? %) 1 0) identity) es))
         node  (fn node [e above]
                 (if (or (contains? above e) (> (count above) 12))
                   {"item" (item e) "cycle" true}
@@ -4908,11 +5012,16 @@
 
 (defn- tree-views
   "A tree's nodes (as `tree-nodes` gives them), each with the view of `names` its
-  object has: `with-view` is given the node and the view found (nil where it has
-  none, or the node is one met again) and answers the node as it is to be."
+  object has — a plain value's among the views that present its type: `with-view`
+  is given the node and the view found (nil where it has none, or the node is one
+  met again) and answers the node as it is to be."
   [ctx names nodes with-view]
   (mapv (fn [node]
-          (let [found (when-not (get node "cycle") (item-view ctx names (get-in node ["item" "object"])))]
+          (let [item  (get node "item")
+                found (when-not (get node "cycle")
+                        (if (get item "value")
+                          (item-view ctx names (value-ref (get item "object")) (type-key (get item "type")))
+                          (item-view ctx names (get item "object"))))]
             (cond-> (with-view node found)
               (get node "children") (assoc "children" (tree-views ctx names (get node "children") with-view)))))
         nodes))
@@ -4926,34 +5035,48 @@
                     (when (seq children) (str "<ul>" (tree-html children) "</ul>"))
                     "</li>"))))
 
+(defn- column-types
+  "A tree's :presents as the type of each of its two columns (child, parent), or
+  nil where it says none."
+  [presents]
+  (when (and (sequential? presents) (some keyword? presents))
+    (vec (take 2 (concat (map #(when (keyword? %) %) presents) (repeat nil))))))
+
 (register! :tree
   {:kind :view :doc "the result as a nested tree: rows of [child parent]"
    :needs #{:inspect}
-   :props (assoc view-props :view item-view-prop)
-   :render (fn [ctx {:keys [source title view] :as props} kids]
-             (if-let [names (view-names view)]
-               ;; each node by a view of its object: the nodes a port is given, drawn
-               (view-figure ctx source {:title title :explorer "tree"}
-                            (fn [source]
-                              (let [links (into {} (for [[drawn data] (map vector (:rows (cells source)) (:rows (data-cells source)))
-                                                         [h d] (map vector (take 2 drawn) (take 2 data))
-                                                         :when (map? d)]
-                                                     [(get d "eid") h]))
-                                    nodes (tree-views ctx names (tree-nodes (:rows (data-cells source)))
-                                                      (fn [node found]
-                                                        (assoc node "html" (if found
-                                                                             ((:draw found))
-                                                                             (links (get-in node ["item" "eid"]))))))]
-                                (if (empty? nodes)
-                                  no-results
-                                  (str "<ul class=\"g-tree ui-tree-views\">" (tree-html nodes) "</ul>")))))
-               ((render-as "tree") ctx props kids)))
+   :props (assoc view-props
+                 :presents {:type :types
+                            :doc "the presentation type of the plain values in each column, child then parent ([:year :decade]; nil for a column of objects): a value in such a column is a node — a presentation of that type, the same value one node wherever it is met — where without it only objects are nodes"}
+                 :view item-view-prop)
+   :render (fn [ctx {:keys [source title presents view] :as props} kids]
+             (let [names (view-names view)
+                   types (column-types presents)]
+               (if (or names types)
+                 ;; each node by a view of its object: the nodes a port is given, drawn
+                 (view-figure ctx source {:title title :explorer "tree"}
+                              (fn [source]
+                                (let [data  (:rows (data-cells source types))
+                                      links (into {} (for [[drawn data] (map vector (:rows (cells source types)) data)
+                                                           [h d] (map vector (take 2 drawn) (take 2 data))
+                                                           :when (node-key d)]
+                                                       [(node-key d) h]))
+                                      nodes (tree-views ctx names (tree-nodes data)
+                                                        (fn [node found]
+                                                          (assoc node "html" (if found
+                                                                               ((:draw found))
+                                                                               (links (node-key (get node "item")))))))]
+                                  (if (empty? nodes)
+                                    no-results
+                                    (str "<ul class=\"g-tree" (when names " ui-tree-views") "\">" (tree-html nodes) "</ul>")))))
+                 ((render-as "tree") ctx props kids))))
    ;; drawn by a port too: its nodes as data, each with its view's pane where one is named
-   :pane (fn [ctx {:keys [source title view]} _]
-           (let [names (view-names view)]
+   :pane (fn [ctx {:keys [source title presents view]} _]
+           (let [names (view-names view)
+                 types (column-types presents)]
              (cond-> (view-pane source
                                 (fn [source]
-                                  (let [nodes (tree-nodes (:rows (data-cells source)))]
+                                  (let [nodes (tree-nodes (:rows (data-cells source types)))]
                                     {"nodes" (if names
                                                (tree-views ctx names nodes
                                                            (fn [node found]
@@ -5307,14 +5430,16 @@
                    empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
                    :else "")))})
 
-(defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
-  (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))
+(def path-refs
+  "A path slot's value -> the refs: a vector as it is, text by the one rule an
+  address holds a sequence by (`co.fwoar.moldable.interact/path-refs`)."
+  interact/path-refs)
 
 (register! :columns
   {:kind :control
    :doc "a drill-down: the path of objects a slot holds, one inspector pane each, left to right"
    :needs #{:inspect}
-   :props {:slot  {:type :slot :required true :doc "the slot holding the path (refs joined by |; the :drill effect extends it)"}
+   :props {:slot  {:type :slot :required true :sequence true :doc "the slot holding the path: a sequence of objects, which the :drill effect extends (:ui/slots {path {:type [:entity]}} says so; in an address the refs are joined by |)"}
            :empty {:type :string :doc "what to say while the path is empty"}}
    :render (fn [{:keys [inspect]} {:keys [slot empty]} _]
              (let [refs (path-refs (:value slot))]
@@ -5331,7 +5456,7 @@
                                          "\" data-command=\""
                                          (attr-json (if (zero? i)
                                                       ["clear-slot" (name (:name slot))]
-                                                      ["set-slot" (name (:name slot)) (str/join "|" (take i refs))]))
+                                                      ["set-slot" (name (:name slot)) (interact/path-text (take i refs))]))
                                          "\">✕</button>"
                                          (inspect-object inspect ref nil) "</div>"))
                                   refs)))
@@ -5347,7 +5472,7 @@
                                              "close" (gadget "push-button" :label "close"
                                                              :activate (if (zero? i)
                                                                          ["clear-slot" slot-name]
-                                                                         ["set-slot" slot-name (str/join "|" (take i refs))]))))
+                                                                         ["set-slot" slot-name (interact/path-text (take i refs))]))))
                                     refs))}
                (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
 
@@ -5582,7 +5707,11 @@
       "set-slot-type"
       (let [[n t] args
             slot  (kw n)
-            type  (when-not (str/blank? (str t)) (kw (str/trim (str t))))]
+            ;; a type, or [type] for a slot that holds a sequence of them
+            text  (str/trim (str (if (sequential? t) (str "[" (first t) "]") t)))
+            many? (and (str/starts-with? text "[") (str/ends-with? text "]"))
+            text  (if many? (str/trim (subs text 1 (dec (count text)))) text)
+            type  (when-not (str/blank? text) (cond-> (kw text) many? vector))]
         (when-not (contains? (:ui/state doc) slot) (fail (str "no slot " slot)))
         (let [types (if type
                       (assoc-in (:ui/slots doc) [slot :type] type)

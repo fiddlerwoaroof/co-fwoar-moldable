@@ -260,18 +260,47 @@
   (let [ref (str/trim (str text))]
     (when (seq ref) {"object" ref "type" type})))
 
+(defn path-refs
+  "A sequence slot's value -> the refs it holds, a vector. In the state it is a
+  vector already; in an address — and in a slot that was put there as text — it is
+  written by one rule: the refs joined by `|`, a `|` inside a ref written `\\|`
+  and a `\\` written `\\\\`. So a ref that holds a `|` is one ref, and an address
+  written before the rule (`a|b|c`) reads as it did (a `\\` before anything else
+  is itself). Empty pieces are left out."
+  [v]
+  (cond
+    (sequential? v) (vec (remove str/blank? (map str v)))
+    (string? v)
+    (let [n (count v)]
+      (loop [i 0, piece "", out []]
+        (if (>= i n)
+          (vec (remove str/blank? (conj out piece)))
+          (let [c    (subs v i (inc i))
+                nxt  (when (< (inc i) n) (subs v (inc i) (+ i 2)))]
+            (cond
+              (and (= c "\\") (or (= nxt "|") (= nxt "\\"))) (recur (+ i 2) (str piece nxt) out)
+              (= c "|") (recur (inc i) "" (conj out piece))
+              :else     (recur (inc i) (str piece c) out))))))
+    :else []))
+
+(defn path-text
+  "Refs as an address holds them: the one rule `path-refs` reads."
+  [refs]
+  (str/join "|" (map #(-> (str %) (str/replace "\\" "\\\\") (str/replace "|" "\\|")) refs)))
+
 (defn drill
-  "A path slot's value (refs joined by |) extended with `object` after the pane
-  at `depth` (nil: not in a pane, so the path starts over) -> the new value, or
-  nil when that changes nothing. An object already open in that pane or one to
-  its left is not opened again: the path rewinds to it."
+  "A path slot's value (a vector of refs; or the text of one, as an address
+  holds it) extended with `object` after the pane at `depth` (nil: not in a pane,
+  so the path starts over) -> the new value, a vector, or nil when that changes
+  nothing. An object already open in that pane or one to its left is not opened
+  again: the path rewinds to it."
   [value depth object]
-  (let [path (vec (remove str/blank? (str/split (or value "") #"\|")))
+  (let [path (path-refs value)
         kept (vec (take (if depth (inc depth) 0) path))
         at   (first (keep-indexed (fn [i r] (when (= r object) i)) kept))
         path' (if at (vec (take (inc at) kept)) (conj kept object))]
     (when (not= path' path)
-      (str/join "|" path'))))
+      path')))
 
 (defn bind-effect
   "An effect's arguments with a command's argument names replaced by their
@@ -687,14 +716,17 @@
 
 (defn state-query
   "Encode non-nil state slots (`{slot value}`) as a canonical query string sorted
-  by slot name, or `\"\"` when empty."
+  by slot name, or `\"\"` when empty. A slot that holds a sequence is written by
+  the one rule (`path-text`)."
   [state]
   (->> (sort-by (comp str key) state)
        (keep (fn [[k v]]
                (when (some? v)
-                 (str (encode-query-component (if (keyword? k) (name k) (str k)))
-                      "="
-                      (encode-query-component v)))))
+                 ;; a sequence (a drill-down's path) by its one rule; an empty one is no value
+                 (when-not (and (sequential? v) (empty? v))
+                   (str (encode-query-component (if (keyword? k) (name k) (str k)))
+                        "="
+                        (encode-query-component (if (sequential? v) (path-text v) v)))))))
        (str/join "&")))
 
 ;; ---------------------------------------------------------------- the designer
