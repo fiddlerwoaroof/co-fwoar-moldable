@@ -485,10 +485,22 @@
 
 (declare drawn-problems)
 
+(defn- document-warnings
+  "A document's warnings (co.fwoar.moldable.ui/warnings): its layout's and those
+  of the components it defines for itself."
+  [doc]
+  (concat (ui/warnings (:ui/layout doc) [:ui/layout])
+          (when (map? (:ui/components doc))
+            (for [[tag d] (sort-by key (:ui/components doc))
+                  p (ui/warnings (:layout d) [:ui/components tag :layout])]
+              p))))
+
 (defn save!
-  "Write a UI document's text to ui/<name>.edn -> {\"name\" \"problems\" n}. The
-  text must read as a document; one with problems is saved all the same (it
-  draws as their list), since a half-made UI is still worth keeping."
+  "Write a UI document's text to ui/<name>.edn -> {\"name\" \"problems\" n
+  \"warnings\" n}. The text must read as a document; one with problems is saved
+  all the same (it draws as their list), since a half-made UI is still worth
+  keeping. The warnings (co.fwoar.moldable.ui/warnings: well formed and likely
+  not meant) are counted apart, as `check` lists them apart."
   [name source]
   (if-let [tag (view-tag name)]
     ;; a view document is saved as the composite it stands for
@@ -500,7 +512,8 @@
       (spit f (print-composite view))
       {"name" name
        "problems" (+ (count (ui/check doc lib))
-                     (count (ui/check-composite [(keyword tag)] (keyword tag) view)))})
+                     (count (ui/check-composite [(keyword tag)] (keyword tag) view)))
+       "warnings" (count (ui/warnings (:layout view) [(keyword tag) :layout]))})
     (do
       (when-not (re-matches name-re (str name))
         (throw (ex-info "a UI's name is letters, digits, - and _" {:status 400})))
@@ -508,7 +521,9 @@
             f   (dir (str name ".edn"))]
         (.mkdirs (.getParentFile f))
         (spit f source)
-        {"name" name "problems" (count (ui/check doc (:components (library))))}))))
+        {"name" name
+         "problems" (count (ui/check doc (:components (library))))
+         "warnings" (count (document-warnings doc))}))))
 
 (defn- presented-types
   "Every presentation type a layout's components are told to give their rows
@@ -732,12 +747,7 @@
            p (ui/warnings (:layout d) [tag :layout])]
        (assoc p :file (str where "/components")))
      (for [n (names)
-           p (try (let [doc (ui/parse (source n))]
-                    (concat (ui/warnings (:ui/layout doc) [:ui/layout])
-                            (when (map? (:ui/components doc))
-                              (for [[tag d] (sort-by key (:ui/components doc))
-                                    p (ui/warnings (:layout d) [:ui/components tag :layout])]
-                                p))))
+           p (try (document-warnings (ui/parse (source n)))
                   (catch Exception _ nil))]
        (assoc p :file (str where "/" n ".edn")))
      (for [p (ui/check-global-table)] (assoc p :file "table"))

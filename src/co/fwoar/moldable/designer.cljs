@@ -638,6 +638,16 @@
       (= "container" (get n "kind")) [path nil]
       :else                          [(vec (butlast path)) (inc (peek path))])))
 
+(defn- saved-message
+  "What the status line says of a save: the problems and the warnings counted
+  apart, as `ui --check` counts them (a warning stops nothing, and is not shown
+  as an error)."
+  [problems warnings]
+  (let [said (cond-> []
+               (pos? problems) (conj (str problems " problem(s)"))
+               (pos? warnings) (conj (str warnings " warning(s)")))]
+    (if (seq said) (str "saved, with " (str/join ", " said)) "saved")))
+
 (defn- on-click [ev]
   (let [t  (.-target ev)
         on #(dom/closest t %)
@@ -674,8 +684,8 @@
           (.then (fn [out]
                    (swap! ud assoc :saved (:source @ud))
                    (draw!)
-                   (let [n (get out "problems")]
-                     (status! (if (pos? n) (str "saved, with " n " problem(s)") "saved") (pos? n)))))
+                   (let [n (or (get out "problems") 0)]
+                     (status! (saved-message n (or (get out "warnings") 0)) (pos? n)))))
           (.catch (fn [e] (status! (.-message e) true))))
 
       ;; closing with changes unsaved is asked about first, in a sheet like any
