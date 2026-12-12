@@ -9,6 +9,7 @@
   appears, a plain keyword used as a map key is its name, sets and seqs are
   vectors."
   (:require [co.fwoar.moldable.graph :as g]
+            [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.views :as views]
             [co.fwoar.moldable.db :as d]))
 
@@ -50,6 +51,15 @@
                          height focus (a ref) labels distance, page (a ref:
                          binds `$ ?page` and focuses it)); also the inputs used
                          and the explorer address
+    options src inputs opts
+                         what a field that completes to the query's result
+                         offers for what is typed in it (opts: text, limit) ->
+                         {options [{value text} ...] total}: those that fit
+                         (co.fwoar.moldable.interact/matching-options), at most
+                         `limit` of them, and how many fit. With opts' resolve,
+                         also {value}: the one option the text names — by its
+                         value, else by what exactly one is called — among
+                         all of them, or null
   `grant` is what a query may call beyond datascript's built-ins
   (co.fwoar.moldable.graph/*granted*). `more` is the application's own
   functions: {name (fn [snapshot args])}, asked first. An unknown function
@@ -71,6 +81,14 @@
                                    (apply dissoc m sensitive))))
          "describe"    (into {} (for [eid (distinct (first args)) :when (integer? eid)]
                                   [(str eid) (->json (g/describe db eid))]))
+         "options"     (let [[src inputs opts] args
+                             all   (views/options snapshot src (or inputs []))
+                             text  (str (get opts "text" ""))
+                             found (interact/matching-options all text)
+                             limit (let [n (get opts "limit")]
+                                     (if (and (number? n) (pos? n)) (min (long n) 500) interact/completion-limit))]
+                         (cond-> {"options" (vec (take limit found)) "total" (count found)}
+                           (get opts "resolve") (assoc "value" (interact/resolve-option all text))))
          "queryInputs" (g/query-inputs (first args))
          "render"      (let [[src inputs view opts] args
                              ;; a page's block: `$ ?page` bound to it, the page in focus

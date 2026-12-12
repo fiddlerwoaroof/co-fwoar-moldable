@@ -320,6 +320,9 @@
     [:palette-filter text]  narrow its list to what was typed
     [:palette-run name]     close it and run the command of that name
     [:palette-move by]      select the row after (1) or before (-1) the one selected
+  and a completing field's:
+    [:complete text]        offer, in the field the command came from, what of its
+                            source fits what was typed (asked of the store)
   An application adds its own with `extend-table!`."
   {:assign           {:doc "put a value in a slot" :arity 2}
    :unassign         {:doc "empty a slot" :arity 1}
@@ -343,6 +346,7 @@
    :palette-filter   {:doc "narrow the palette's list to what was typed" :arity 1}
    :palette-run      {:doc "close the palette and run the command chosen in it" :arity 1}
    :palette-move     {:doc "move the palette's selection down (1) or up (-1) its list" :arity 1}
+   :complete         {:doc "offer, in the field typed into, what of its source fits the text" :arity 1}
    :show-home        {:doc "show the home page" :arity 0}
    :show-page        {:doc "show a page" :arity 1}
    :show-ui          {:doc "show a UI" :arity 1}
@@ -450,6 +454,9 @@
     :palette-run     {:unlisted true :doc "Run the command chosen" :args [[:command :any]] :do [[:palette-run :command]]}
     ;; (the arrow keys': the row selected in its list, which Enter runs, moved by +1 or -1)
     :palette-move    {:unlisted true :doc "Select the next or the previous command listed" :args [[:by :any]] :do [[:palette-move :by]]}
+    ;; a field that completes among more than it holds: what is typed in it is
+    ;; searched for (the field's own gadget issues this as typing rests)
+    :complete-field  {:unlisted true :doc "Offer what fits what was typed" :args [[:text :any]] :do [[:complete :text]]}
     :open     {:doc "Open the page" :args [[:object :entity]] :do [[:navigate :object]]}
     :open-window {:doc "Open in a new window" :args [[:object :entity]] :do [[:open-window :object]]
                   :menu "Object" :label "Open in New Window"}
@@ -3377,10 +3384,20 @@
                       :activate (plain command)
                       :submit live-id)}))
 
+(defn options-html
+  "A datalist's options, for what a field completes to ([{\"value\" \"text\"}
+  ...]): each its value, labelled with what it is called where that differs."
+  [options]
+  (apply str (for [{opt-val "value" text "text"} options]
+               (str "<option value=\"" (esc (str opt-val)) "\""
+                    (when (and (some? text) (not= (str text) (str opt-val)))
+                      (str " label=\"" (esc (str text)) "\""))
+                    "></option>"))))
+
 (defn gadget-html
   "Draw a `gadget` map as HTML for its class."
   ([g] (gadget-html g nil))
-  ([{:strs [class label value placeholder lines options none live plain remember strict]
+  ([{:strs [class label value placeholder lines options none live plain remember strict complete]
      activate "activate" value-changed "value-changed" :as g}
     {:keys [button-class]}]
    (case class
@@ -3407,26 +3424,29 @@
               hint ">" (esc (str value)) "</textarea>")
          ;; a field that completes: what it may hold is offered as it is typed (the
          ;; browser's own completion, a datalist), and where it is strict nothing
-         ;; else is accepted (`co.fwoar.moldable.interact/resolve-option`)
-         (let [list-id (when (and live (seq options)) (str "ui-options-" (str/replace (str live) #"[^A-Za-z0-9_-]" "-")))]
+         ;; else is accepted (`co.fwoar.moldable.interact/resolve-option`). One whose
+         ;; source holds more than is sent with it (\"complete\": the query to ask)
+         ;; comes with the first of them and is a gadget typed into: its command asks
+         ;; the store for those that fit, and the datalist is drawn again
+         (let [list-id  (when (and live (seq options)) (str "ui-options-" (str/replace (str live) #"[^A-Za-z0-9_-]" "-")))
+               search   (when (and list-id complete (not value-changed)) complete)
+               options  (if search (take interact/completion-limit options) options)]
            (str "<input type=\"text\""
                 live-a
                 (cond value-changed     (str " value=\"" (esc (str value)) "\"")
                       (seq (str value)) (str " value=\"" (esc (str value)) "\""))
                 (when list-id (str " list=\"" (esc list-id) "\""))
                 (when (and live strict) " data-strict=\"1\"")
+                (when search
+                  (str " data-typing-command=\"" (attr-json ["complete-field"]) "\""
+                       " data-complete-q=\"" (esc (str (get search "q"))) "\""
+                       " data-complete-in=\"" (attr-json (get search "in")) "\""))
                 (if cmd-a
                   (str cmd-a hint)
                   (str hint " spellcheck=\"false\" autocomplete=\"off\""))
                 " />"
                 (when list-id
-                  (str "<datalist id=\"" (esc list-id) "\">"
-                       (apply str (for [{opt-val "value" text "text"} options]
-                                    (str "<option value=\"" (esc (str opt-val)) "\""
-                                         (when (and (some? text) (not= (str text) (str opt-val)))
-                                           (str " label=\"" (esc (str text)) "\""))
-                                         "></option>")))
-                       "</datalist>"))))))
+                  (str "<datalist id=\"" (esc list-id) "\">" (options-html options) "</datalist>"))))))
 
      "option-pane"
      (str "<select"
@@ -4167,29 +4187,26 @@
            :value       {:type :string :doc "what it holds to begin with"}
            :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}
            :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}
-           :source      {:type :source :doc "what it completes to as it is typed: a source's rows — the first column the value (an entity gives its ref), the second what it is called (an entity's title if absent)"}
+           :source      {:type :source :doc "what it completes to as it is typed: a source's rows — the first column the value (an entity gives its ref), the second what it is called (an entity's title if absent). Of a long result (more than fifty) the field comes with the first and asks for those that fit as it is typed"}
            :strict      {:type :value  :doc "true when only one of the :source's values is accepted: what is typed must be one of them, or what exactly one of them is called (then that one is what it holds)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
                       :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
    ;; a field holding its text, provided under its live name
    :prepare (fn [_ {:keys [label placeholder value as lines code source strict]} _]
               (let [area? (and (number? lines) (> lines 1))
-                    options (when (and source (not area?))
-                              ;; in the order of what they are called: found as they are read
-                              (vec (sort-by (juxt #(str/lower-case (get % "text")) #(get % "value"))
-                                            (for [[v shown] (rows-of source)
-                                                  :let [value (if (map? v) (:ref v) v)]
-                                                  :when (some? value)]
-                                              {"value" (str value)
-                                               "text"  (str (cond (some? shown) (if (map? shown) (or (:title shown) (:ref shown)) shown)
-                                                                  (map? v)      (or (:title v) (:ref v))
-                                                                  :else         v))}))))]
+                    ;; in the order of what they are called: found as they are read
+                    options (when (and source (not area?)) (views/row-options (rows-of source)))
+                    ;; more than a field is sent with: it says what to ask for the
+                    ;; rest (a query's result; a component's data is all there is)
+                    complete (when (and as (:text source) (> (count options) interact/completion-limit))
+                               {"q" (:text source) "in" (vec (:inputs source)) "total" (count options)})]
                 (cond-> {"gadget" (cond-> (gadget (if area? "text-area" "text-field")
                                                   :value (str (or value ""))
                                                   :placeholder placeholder
                                                   :code (when code true)
                                                   :options (not-empty options)
                                                   :strict (when (and strict (seq options)) true)
+                                                  :complete complete
                                                   :live (when as (live-name as :value)))
                                     area? (assoc "lines" (long lines)))}
                   label (assoc "label" label))))
@@ -4475,15 +4492,17 @@
   marked string `\"=…\"`) and the view is given what it says. `opts` are `panes`' (:state),
   and :specs — the command's arguments ([[name type] ...]) with :doc, what it is
   called: given them, a command no view accepts is asked for in the sheet its
-  signature makes (`signature-view`) and the answer is never nil."
+  signature makes (`signature-view`) and the answer is never nil; and :types — the
+  types of the document the command is run in ({:ui/types …}), which an argument's
+  accepting view is found through."
   [snapshot library command supplied opts]
-  (let [{:keys [specs] cmd-doc :doc} opts
-        opts (dissoc opts :specs :doc)]
+  (let [{:keys [specs types] cmd-doc :doc} opts
+        opts (dissoc opts :specs :doc :types)]
     (when-let [{:keys [title doc args]}
                (if-let [[tag d] (accepting library command)]
                  (accept-view tag d (into {} (for [[k v] supplied] [(keyword k) (interact/plain-value v)])))
                  (when (seq specs)
-                   (signature-view (:db snapshot) nil specs
+                   (signature-view (:db snapshot) types specs
                                    (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                    (or cmd-doc (str command))
                                    {:library library :native? true})))]

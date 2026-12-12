@@ -566,6 +566,35 @@
           (let [named (filter #(= low (str/lower-case (str (get % "text")))) options)]
             (when (= 1 (count named)) (str (get (first named) "value"))))))))
 
+(def completion-limit
+  "How many of what a field completes to are sent with it, and how many a search
+  for more answers with: a field whose source holds more asks for those that fit
+  what is typed (`matching-options`) rather than holding them all."
+  50)
+
+(defn matching-options
+  "Of what a field offers (`options`: [{\"value\" \"text\"} ...], in the order
+  they are offered), those that fit what was typed (`text`): every word of it is
+  in the option's value or in what it is called, case ignored. One that is what
+  was typed comes first, then those that begin with it, then the rest, each in
+  the order given. Nothing typed: all of them."
+  [options text]
+  (let [typed (str/lower-case (str/trim (str text)))
+        words (remove str/blank? (str/split typed #"\s+"))]
+    (if (empty? words)
+      (vec options)
+      (->> options
+           (keep (fn [o]
+                   (let [v (str/lower-case (str (get o "value")))
+                         t (str/lower-case (str (get o "text")))]
+                     (when (every? #(or (str/includes? v %) (str/includes? t %)) words)
+                       [(cond (or (= v typed) (= t typed))                             0
+                              (or (str/starts-with? v typed) (str/starts-with? t typed)) 1
+                              :else                                                    2)
+                        o]))))
+           (sort-by first) ; (stable: the order given, within each)
+           (mapv second)))))
+
 (defn accepted-command
   "Turn a command's sheet `values` (`{argument text}`) into `[name arg ...]`: a
   value (type `\"any\"`) is tagged `{\"value\" text}`; an object is the trimmed ref

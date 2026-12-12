@@ -503,7 +503,7 @@
 ;; -------------------------------------------------------------------- commands
 
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
-         name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force)
+         name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force field-options)
 
 (defn- apple?
   "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
@@ -674,7 +674,29 @@
       ;; the sheet that is asking for a command's values: its gadgets'
       ;; (a field that accepts only what it offers is settled first: what was
       ;; typed becomes the value it names, or the sheet stays and says which is not one)
-      "sheet-accept" (do (when (strict-fields-settled! (:el (:sheet @rt))) (settle-sheet! true)) (done false))
+      "sheet-accept" (let [el (:el (:sheet @rt))]
+                       (-> (strict-fields-settled! el)
+                           (.then (fn [settled?]
+                                    ;; (the sheet that was asked about, if it is still asking)
+                                    (when (and settled? el (identical? el (:el (:sheet @rt))))
+                                      (settle-sheet! true))
+                                    false))))
+      ;; a field that completes among more than it holds, typed into: the store is
+      ;; asked for what of its source fits the text, and the field's datalist is
+      ;; drawn again with the answer — by its difference, the field untouched
+      "complete" (let [text (value-text a)
+                       q    (some-> at (dom/data "complete-q"))
+                       box  (some-> at .-list)]
+                   (if (and q box)
+                     (-> (field-options at {"text" text "limit" interact/completion-limit})
+                         (.then (fn [out]
+                                  ;; (an answer to what is no longer typed is not drawn)
+                                  (when (and (.-isConnected at) (= text (.-value at)))
+                                    (when-not (dom/drawn? box) (dom/remember! box))
+                                    (dom/draw! box (sheet/options-html (get out "options"))))
+                                  false))
+                         (.catch (fn [_] false))) ; not answered: it offers what it came with
+                     (done false)))
       "sheet-cancel" (do (settle-sheet! false) (done false))
       ;; while an object is pointed at: it is named in a sheet instead, or the
       ;; command is given up (the gadgets of the line that says what is wanted)
@@ -733,29 +755,57 @@
         (-> (js/Promise.resolve (f (vec (rest form)) at)) (.then boolean))
         (done false)))))
 
+(defn- field-options
+  "Ask the store what a field that completes among more than it holds (`el`: its
+  query is its data-complete-q, the query's inputs its data-complete-in) offers
+  -> a promise of {\"options\" [...] \"total\" n [\"value\"]} (the graph function
+  `options`, with `opts`: text, limit, resolve)."
+  [el opts]
+  (-> (dom/fetch-json (dom/api "graph?fn=options&args="
+                               (enc (js/JSON.stringify
+                                     (clj->js [(dom/data el "complete-q")
+                                               (js->clj (js/JSON.parse (or (dom/data el "complete-in") "[]")))
+                                               opts])))))
+      (.then (fn [out] (get out "result")))))
+
 (defn- strict-fields-settled!
-  "Every field of a sheet that accepts only what it offers (data-strict: its
-  datalist's options) holds one of them — what was typed is replaced by the value
-  it names — or is empty -> true. One that holds something else is marked
-  (aria-invalid), given the focus, and the answer is false."
+  "Every field of a sheet that accepts only what it offers (data-strict) holds
+  one of its choices — what was typed is replaced by the value it names — or is
+  empty -> a promise of true. One that holds something else is marked
+  (aria-invalid), given the focus, and the answer is false. What a field offers
+  is its datalist's options; one that holds only some of them (data-complete-q)
+  is settled by the store, among all of them."
   [sheet]
-  (let [bad (when sheet
-              (vec (for [el ($$ sheet "input[data-strict]")
-                         :let [options (for [o ($$ sheet (str "datalist#" (.getAttribute el "list") " > option"))]
-                                         {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
-                               typed   (.-value el)
-                               found   (interact/resolve-option options typed)
-                               _       (when found (set! (.-value el) found))
-                               wrong?  (and (not (str/blank? typed)) (nil? found))
-                               _       (if wrong?
-                                         (.setAttribute el "aria-invalid" "true")
-                                         (.removeAttribute el "aria-invalid"))]
-                         :when wrong?]
-                     el)))]
-    (when-let [el (first bad)]
-      (.focus el)
-      (pointer-doc! (str "“" (.-value el) "” is not one of the choices")))
-    (empty? bad)))
+  (let [fields (if sheet (vec ($$ sheet "input[data-strict]")) [])
+        local  (fn [el typed]
+                 (interact/resolve-option
+                  (for [o (some-> (.-list el) (.-options) array-seq)]
+                    {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
+                  typed))
+        found  (fn [el]
+                 (let [typed (.-value el)]
+                   (cond
+                     (str/blank? typed) (js/Promise.resolve nil)
+                     (dom/data el "complete-q")
+                     (-> (field-options el {"text" typed "limit" 1 "resolve" true})
+                         (.then (fn [out] (get out "value")))
+                         ;; (not answered: among what it holds)
+                         (.catch (fn [_] (local el typed))))
+                     :else (js/Promise.resolve (local el typed)))))]
+    (-> (js/Promise.all (clj->js (mapv found fields)))
+        (.then (fn [values]
+                 (let [bad (vec (for [[el value] (map vector fields (array-seq values))
+                                      :let [wrong? (and (not (str/blank? (.-value el))) (nil? value))
+                                            _      (when value (set! (.-value el) value))
+                                            _      (if wrong?
+                                                     (.setAttribute el "aria-invalid" "true")
+                                                     (.removeAttribute el "aria-invalid"))]
+                                      :when wrong?]
+                                  el))]
+                   (when-let [el (first bad)]
+                     (.focus el)
+                     (pointer-doc! (str "“" (.-value el) "” is not one of the choices")))
+                   (empty? bad)))))))
 
 (defn- accept-bar
   "The line that says an object is wanted, with what can be done about it other
@@ -874,6 +924,16 @@
     ;; what was accepted is read by whoever waits, then the sheet goes
     (js/setTimeout (fn [] (dom/evict-tree! el) (.remove el)) 0)))
 
+(defn- showing-ui
+  "The UI document that is showing, as a request for a sheet names it (`&ui=`):
+  the document's own types (`:ui/types`) are the store's to know only from it, so
+  an argument of such a type finds the view that accepts its supertype. None
+  where no document is showing, or what shows is a designer's working copy (the
+  store has the document as it was saved, not as it is being tried)."
+  []
+  (when (and (:name @rt) (:table @rt) (not (:draw @rt)))
+    (str "&ui=" (enc (:name @rt)))))
+
 (defn- accept-values!
   "A command's arguments, asked for in one sheet -> a promise of {argument
   raw-text} for every argument the sheet holds, rejected if cancelled. The sheet
@@ -894,7 +954,8 @@
                              ;; its signature: a command no view accepts is asked for in the
                              ;; sheet that makes (a field for each argument, completing among
                              ;; the objects of its type)
-                             "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)))
+                             "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
+                             (showing-ui)))
         (.then (fn [view]
                  (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok title} at)
                      (.then (fn [el] (values el (get view "args")))))))
@@ -921,7 +982,8 @@
       (let [{:strs [args] title "doc"} (interact/naming doc arg type)
             specs (vec (for [{:strs [arg type]} args] [arg type]))]
         (-> (dom/fetch-json (str (dom/api "ui-accept?command=&args=") (enc "{}")
-                                 "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)))
+                                 "&specs=" (enc (js/JSON.stringify (clj->js specs))) "&doc=" (enc title)
+                                 (showing-ui)))
             (.then (fn [view]
                      (-> (ask-in-sheet! {:title (get view "title") :html (get view "html") :ok "use it"} at)
                          (.then (fn [el] (sheet/live-value el (get-in view ["args" arg] arg)))))))

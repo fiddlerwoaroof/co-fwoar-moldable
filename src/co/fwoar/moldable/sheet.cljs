@@ -114,6 +114,16 @@
        " spellcheck=\"false\" autocomplete=\"off\" /></label>"
        "<div class=\"ui-palette-list\">" (palette-items entries) "</div>"))
 
+(defn options-html
+  "A datalist's options, for what a field completes to ([{\"value\" \"text\"}
+  ...]): as the field came drawn with them (co.fwoar.moldable.ui/options-html)."
+  [options]
+  (str/join (for [{:strs [value text]} options]
+              (str "<option value=\"" (esc (str value)) "\""
+                   (when (and (some? text) (not= (str text) (str value)))
+                     (str " label=\"" (esc (str text)) "\""))
+                   "></option>"))))
+
 (defn attach!
   "A document's :dialog sheets: one whose slot holds something is shown; closing
   it (Esc) runs its ✕, which empties the slot — unless that Escape was used for

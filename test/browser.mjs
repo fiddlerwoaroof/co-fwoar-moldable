@@ -479,6 +479,83 @@ try {
       return [walked, prevented, one, focus, found.length > 1, kept, at > 0, wanted]`),
     [[-1, 0, 1, true], true, 1, true, true, ["show", true], true, "Pick them: who — a person"]);
 
+  // ------------------- a completing field searches beyond what it holds (ticket:c425d2f6)
+  const stars = `{:ui/title "Stars"
+ :ui/state {:taken nil}
+ :ui/types {:giant {:isa :star}}
+ :ui/commands {:take {:doc "Take one" :args [[:what :star]] :do [[:set :taken :what]]}
+               :take-giant {:doc "Take a giant" :args [[:what :giant]] :do [[:set :taken :what]]}}
+ :ui/layout [:stack [:button {:command [:take] :label "Take…"}] [:button {:command [:take-giant] :label "Giant…"}]
+             [:value {:slot :taken :label "taken"}]]}`;
+  check("sixty objects of one type are imported, and a document whose commands want one — and one of a type only it declares — is saved",
+    await page(`const csv = "id,name\\n" + Array.from({ length: 60 }, (_, i) => (i + 1) + "," + (i === 56 ? "Vega" : "Star " + String(i + 1).padStart(2, "0"))).join("\\n") + "\\n";
+      await fetch("/api/import-file?name=stars.csv", { method: "POST", body: csv });
+      const said = await (await fetch("/api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file: "stars.csv", form: { type: "star", id: "id", title: "name", "attr:name": ":star/name" } }) })).json();
+      const problems = (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "stars", source: ${JSON.stringify(stars)} }) })).json()).problems;
+      return [said.type, said.count, problems]`),
+    ["star", 60, 0]);
+  await goto("/ui/stars");
+  const STARS = `const slot = (k) => new URLSearchParams(location.search).get(k);
+      const button = (t) => [...document.querySelectorAll(".ui-root .ui-button")].find((b) => b.textContent === t);
+      const bar = () => document.querySelector(".ui-root .ui-accept-bar");
+      const sheet = () => document.querySelector("dialog.ui-accepting-values[open]");
+      const offered = (f) => [...f.list.options].map((o) => o.value);
+      const type = (f, text) => { f.value = text; f.dispatchEvent(new Event("input", { bubbles: true })); };
+      const enter = (f) => f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));`;
+  check("a strict field of a type with more objects than it is sent with comes with the first fifty and asks the store for those that fit as it is typed: its completions change under it while it keeps the focus and its text, and an answer to what is no longer typed is not drawn",
+    await page(`${STARS}
+      await until(() => button("Take…"));
+      click(button("Take…")); await until(() => bar());
+      click(bar().querySelector(".ui-accept-name"));
+      const f = await until(() => sheet() && sheet().querySelector('input[data-live="arg-0/value"]'));
+      const came = [f.hasAttribute("data-strict"), !!f.dataset.completeQ, offered(f).length, offered(f).includes("star:57"), f.list.options[0].label];
+      f.focus();
+      type(f, "veg");
+      await until(() => offered(f).length === 1);
+      const found = [offered(f), f.list.options[0].label, document.activeElement === f, f.value];
+      type(f, "star 1");
+      await until(() => offered(f)[0] === "star:10");
+      const ten = offered(f).slice(0, 2);
+      // typed on before the answer comes: only what is typed last is drawn
+      type(f, "star 2"); type(f, "star 60");
+      await until(() => offered(f).length === 1 && offered(f)[0] === "star:60");
+      await wait(300);
+      const last = offered(f);
+      return [came, found, ten, last]`),
+    [[true, true, 50, false, "Star 01"], [["star:57"], "Vega", true, "veg"], ["star:10", "star:11"], ["star:60"]]);
+  check("what is typed is settled by the store among all of them: a name only one has — though it was never sent — becomes its object; what is not one of them is refused, the sheet staying; a ref never sent is accepted",
+    await page(`${STARS}
+      const f = sheet().querySelector('input[data-live="arg-0/value"]');
+      f.value = "Star"; enter(f);
+      await until(() => f.getAttribute("aria-invalid") === "true");
+      const part = [!!sheet(), sheet().querySelector(".ui-pointer-doc").textContent];
+      f.value = "nothing at all"; enter(f);
+      await wait(300);
+      const none = [!!sheet(), f.getAttribute("aria-invalid")];
+      f.value = "vega"; enter(f);
+      await until(() => slot("taken") === "star:57" && !bar() && !sheet());
+      const named = slot("taken");
+      click(button("Take…")); await until(() => bar());
+      click(bar().querySelector(".ui-accept-name"));
+      const g = await until(() => sheet() && sheet().querySelector('input[data-live="arg-0/value"]'));
+      g.value = "star:58"; enter(g);
+      await until(() => slot("taken") === "star:58" && !bar());
+      return [part, none, named, slot("taken")]`),
+    [[true, "“Star” is not one of the choices"], [true, "true"], "star:57", "star:58"]);
+  check("an argument of a type only the document declares is asked for by the view that accepts its supertype: the sheet is told the document",
+    await page(`${STARS}
+      const view = '{:ui/title "A star" :ui/view {:accepts {:type :star} :value :picked :props {:label {:type :string}}} :ui/state {:label nil} :ui/sources {:stars {:query [:find ?s :where [?s :object/type "star"]]} :picked {:from :chosen :relation :value}} :ui/layout [:menu {:as :chosen :source :stars :label [:state :label]}]}';
+      const problems = (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "view:a-star", source: view }) })).json()).problems;
+      click(button("Giant…")); await until(() => bar());
+      click(bar().querySelector(".ui-accept-name"));
+      const menu = await until(() => sheet() && sheet().querySelector('select[data-live="arg-0.chosen/value"]'));
+      const made = [!!menu, [...menu.options].map((o) => o.value).filter(Boolean).length];
+      menu.value = "star:57";
+      click(sheet().querySelector(".ui-sheet-ok"));
+      await until(() => slot("taken") === "star:57" && !bar());
+      return [problems, made, slot("taken")]`),
+    [0, [true, 60], "star:57"]);
+
   // ------------------------- the history of presentations: what was last pointed at
   await goto("/ui/naming");
   check("an object wanted is offered the last pointed at that fits: none before anything was pointed at; then the one a gesture was last made on, by what it was called — taken by its button or by Enter, never unasked",

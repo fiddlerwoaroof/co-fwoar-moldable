@@ -6,6 +6,7 @@
             [clojure.java.io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [co.fwoar.moldable.api]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
@@ -795,6 +796,71 @@
         (is (nil? (interact/resolve-option options "Grace ")) "called that by two: not settled")
         (is (nil? (interact/resolve-option options "nobody")))
         (is (nil? (interact/resolve-option options "")))))))
+
+(deftest a-completing-field-searches-beyond-what-it-holds
+  ;; ticket:c425d2f6
+  (adapt!)
+  (let [many  (d/db-with db (for [i (range 60)]
+                              {:person/id (format "p%02d" i) :person/name (str "Person " (format "%02d" i) (when (= i 57) " Lovelace"))
+                               :entity/isa "person"}))
+        snap  {:db many :schema {}}
+        specs [["who" "person"]]
+        q     "[:find ?e :where [?e :entity/isa \"person\"]]"
+        sheet (fn [db] (let [{:keys [doc]} (ui/signature-view db nil specs {} "Pick")]
+                         [(:html (ui/render {:db db :schema {}} doc {}))
+                          (get (first (get-in (ui/accept-panes {:db db :schema {}} {} :pick {} {:specs specs :doc "Pick"}) ["root" "children"])) "gadget")]))
+        [html gadget] (sheet many)
+        few   (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])
+        [few-html few-gadget] (sheet few)]
+    (testing "what fits what was typed: every word, in the value or what it is called; what it is, then what begins with it, first"
+      (let [options [{"value" "ada" "text" "Ada Lovelace"} {"value" "grace" "text" "Grace Hopper"}
+                     {"value" "lovelace-2" "text" "Another Lovelace"} {"value" "hop" "text" "Hopper"}]
+            values  (fn [text] (mapv #(get % "value") (interact/matching-options options text)))]
+        (is (= ["ada" "grace" "lovelace-2" "hop"] (values "") (values "  ")))
+        (is (= ["lovelace-2" "ada"] (values "LOVELACE")) "one that begins with it (its value does) before one that holds it")
+        (is (= ["lovelace-2"] (values "lovelace-")) "by its value too")
+        (is (= ["hop" "grace"] (values "hopper")) "the one called exactly that first")
+        (is (= ["grace"] (values "hopper grace")) "the words in any order")
+        (is (= [] (values "nobody")))))
+    (testing "a field whose source holds no more than it is sent with is as it was"
+      (is (nil? (get few-gadget "complete")))
+      (is (not (str/includes? few-html "data-complete-q")))
+      (is (not (str/includes? few-html "data-typing-command"))))
+    (testing "one whose source holds more comes with the first of them, and says what to ask for the rest"
+      (is (= 60 (count (get gadget "options"))) "a port is still told them all")
+      (is (= {"q" q "in" [] "total" 60} (get gadget "complete")))
+      (is (= interact/completion-limit (count (re-seq #"<option " html))))
+      (is (str/includes? html "<option value=\"p00\" label=\"Person 00\"></option>"))
+      (is (not (str/includes? html "Person 57")))
+      (is (str/includes? html (str "data-strict=\"1\" data-typing-command=\"[&quot;complete-field&quot;]\""
+                                   " data-complete-q=\"" (str/replace q "\"" "&quot;") "\" data-complete-in=\"[]\"")))
+      (is (empty? (ui/check-global-table)))
+      (is (not (interact/listed? (get-in (ui/table {:ui/layout [:stack]} many {}) ["commands" "complete-field"])))))
+    (testing "the store answers what fits, and settles what was typed among all of them (the graph function `options`)"
+      (let [ask (fn [opts] (co.fwoar.moldable.api/graph-call snap "options" [q [] opts] nil))]
+        (is (= {"options" [{"value" "p57" "text" "Person 57 Lovelace"}] "total" 1} (ask {"text" "lovelace"})))
+        (is (= 60 (get (ask {"text" "person"}) "total")))
+        (is (= interact/completion-limit (count (get (ask {"text" "person"}) "options"))))
+        (is (= 3 (count (get (ask {"text" "person" "limit" 3}) "options"))))
+        (is (= ["p50" "p51"] (map #(get % "value") (get (ask {"text" "p5" "limit" 2}) "options"))))
+        (is (= "p57" (get (ask {"text" "person 57 lovelace" "resolve" true}) "value")) "by what exactly one is called")
+        (is (= "p59" (get (ask {"text" "p59" "resolve" true}) "value")) "by its value, though it was never sent")
+        (is (nil? (get (ask {"text" "person" "resolve" true}) "value")))
+        (is (contains? (ask {"text" "nobody" "resolve" true}) "value"))
+        (is (= {"options" [] "total" 0} (ask {"text" "nobody"})))
+        (is (= {"options" [] "total" 0} (co.fwoar.moldable.api/graph-call snap "options" ["[:find ?e :where" [] {}] nil))
+            "a query that cannot run offers nothing")))
+    (testing "a type only the document declares is asked for by the view that accepts its supertype, given the document's types"
+      (let [lib   {:a-person {:accepts {:type :person}
+                              :props   {:label {:type :string}}
+                              :sources {:people {:query '[:find ?e :where [?e :person/name]]}
+                                        :picked {:from :chosen :relation :value}}
+                              :value   :picked
+                              :layout  [:menu {:as :chosen :source :people :label [:prop :label]}]}}
+            class (fn [opts] (get-in (ui/accept-panes snap lib "" {} (merge {:specs [["who" "friend"]] :doc "Pick"} opts))
+                                     ["root" "children" 0 "gadget" "class"]))]
+        (is (= "text-field" (class {})) "the server is not told the document: the default field")
+        (is (= "option-pane" (class {:types {:ui/types {:friend {:isa :person}}}})))))))
 
 (def ^:private a-person
   "A view that accepts a person: a menu of the people, read under the instance's name."
