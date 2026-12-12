@@ -107,6 +107,23 @@
              :history history}))
         table))
 
+;; ------------------------------------------------ what is being shown
+
+(defn current-rows
+  "The router's live data — what is being shown — as rows [key kind path]: given
+  {\"ref\" (the page shown) \"part\" (the part of the application it belongs to)
+  \"kind\" \"name\" (a UI's, where kind is \"ui\") \"path\"}, any of them nil,
+  a row keyed by the page's ref, one keyed \"ui:<name>\" where a UI is shown (the
+  list of UIs is \"ui:\"), and one keyed \"route:<part>\" — in that order, the most
+  particular first. Whatever follows the router marks its own row by these keys:
+  the browser's router publishes them (co.fwoar.moldable.route/current!), and a
+  native port's core says the same (co.fwoar.moldable-native.loop/current)."
+  [{:strs [ref part kind name path]}]
+  (cond-> []
+    (seq ref)     (conj [ref kind path])
+    (= "ui" kind) (conj [(str "ui:" name) "ui" nil])
+    (seq part)    (conj [(str "route:" part) kind path])))
+
 ;; ------------------------------------------------- the table of a document
 
 (defn of-document

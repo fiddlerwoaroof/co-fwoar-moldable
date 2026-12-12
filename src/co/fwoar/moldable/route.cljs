@@ -75,10 +75,8 @@
   [part ref]
   (let [cur (dom/current)]
     (live/publish! (live-name)
-                   (cond-> []
-                     (seq ref)  (conj [ref (get cur "kind") (get cur "path")])
-                     (= "ui" (get cur "kind")) (conj [(str "ui:" (get cur "name")) "ui" nil])
-                     (seq part) (conj [(str "route:" part) (get cur "kind") (get cur "path")])))))
+                   (routes/current-rows {"ref" ref "part" part "kind" (get cur "kind")
+                                         "name" (get cur "name") "path" (get cur "path")}))))
 
 ;; ------------------------------------------------------ address -> command
 

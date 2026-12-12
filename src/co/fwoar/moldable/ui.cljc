@@ -3157,9 +3157,26 @@
                     :doc "the route table: [[pattern command extra] ...], the first that fits an address taken"}}
    :provides {:current {:doc "what is being shown (made in the browser as the address changes)" :columns ["key" "kind" "path"] :live true
                         :rows (fn [_ _ _] [])}}
+   ;; a port's core reads the routes from the frame itself; the pane says the name
+   ;; its live data goes by, for whatever follows it there
+   :pane (fn [_ {:keys [as]} _] (cond-> {} as (assoc "live" (live-name as :current))))
    :render (fn [_ {:keys [routes as]} _]
              (behaviour-mark "router" {:live (when as (live-name as :current))
                                        :routes (g/print-form (vec routes))}))})
+
+(defn- observed-ids
+  "The ids a :scroll-observer watches: its source's column \"id\" (the first
+  column where none is called that), none while the source waits."
+  [source]
+  (let [{:keys [columns rows]} (when-not (:waiting source)
+                                 ((:records source)))
+        at (or (first
+                (keep-indexed (fn [i c]
+                                (when (= "id" c)
+                                  i))
+                              columns))
+               0)]
+    (keep #(nth % at nil) rows)))
 
 (register!
  :scroll-observer
@@ -3171,22 +3188,17 @@
   :provides {:reading {:doc "the id being read (made in the browser as the page scrolls)"
                        :columns ["id"] :live true
                        :rows (fn [_ _ _] [])}}
+  ;; the ids watched, in order, and the name the one being read goes by: a port
+  ;; watches its own scroll and says which is being read under that name
+  :pane (fn [_ {:keys [source as]} _]
+          (cond-> {"ids" (mapv str (observed-ids source))}
+            as (assoc "live" (live-name as :reading))))
   :render (fn [_ {:keys [source as]} _]
-            (let [{:keys [columns rows]} (when-not (:waiting source)
-                                           ((:records source)))
-                  at (or (first
-                          (keep-indexed (fn [i c]
-                                          (when (= "id" c)
-                                            i))
-                                        columns))
-                         0)]
-              ;; the ids, one after another (an id holds no space)
-              (behaviour-mark "scroll-observer"
-                              {:live (when as
-                                       (live-name as :reading))
-                               :ids  (str/join " "
-                                               (keep #(nth % at nil)
-                                                     rows))})))})
+            ;; the ids, one after another (an id holds no space)
+            (behaviour-mark "scroll-observer"
+                            {:live (when as
+                                     (live-name as :reading))
+                             :ids  (str/join " " (observed-ids source))}))})
 
 (defn- markdown-text
   "The Markdown a :markdown block draws where it is given no object: its :text, then
@@ -3785,6 +3797,8 @@
    :provides {:toolbar {:doc "the commands that take a place in a toolbar (kept current in the browser as the table in force changes)"
                         :columns toolbar/columns :live true
                         :rows (fn [{:keys [commands]} _ _] (toolbar/rows {"commands" (commands)}))}}
+   ;; the name its live data goes by: a port's core says the rows, of the table in force
+   :pane (fn [_ {:keys [as]} _] (cond-> {} as (assoc "live" (live-name as :toolbar))))
    :render (fn [_ {:keys [as]} _]
              (behaviour-mark "commands" {:live (when as (live-name as :toolbar))}))})
 
@@ -3794,8 +3808,11 @@
    :props {:source  {:type :source :required true :doc "the commands that take a place in a toolbar: a :commands component's :toolbar"}
            :without {:type :value :doc "groups left out: [\"group\" ...] — those the frame has another control for"}
            :label   {:type :string :doc "what the bar is called, for a reader who cannot see it (default: Commands)"}}
-   ;; a port's toolbar is its platform's, made of the table's :toolbar commands
-   :pane (fn [_ _ _] {})
+   ;; a port's toolbar is its platform's, made of the table's :toolbar commands:
+   ;; the pane says only what it follows and that it is drawn from those rows (the
+   ;; kind, as data-rows says it in a browser), nothing to draw in its place
+   :pane (fn [_ {:keys [source]} _]
+           (cond-> {} (:live source) (assoc "follows" (:live source) "rows" "toolbar")))
    :render (fn [_ {:keys [source without label]} _]
              (str "<div class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"" (esc (or label "Commands")) "\""
                   (when (:live source)
