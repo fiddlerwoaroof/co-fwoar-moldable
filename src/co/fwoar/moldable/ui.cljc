@@ -4163,33 +4163,37 @@
    :needs #{:inspect}
    :props {:size   {:type :string :doc "the least a tile is wide: \"small\", \"medium\" (the default) or \"large\""}
            :source {:type :source :doc "the objects to make tiles of: one for each row of its result, the entity in the first column"}
+           :presents {:type :type
+                      :doc "with a :source, the presentation type of each row's first value when it is not an entity (an ingredient, a year): the value is then a presentation, and its tile a view that presents that type"}
            :view   {:type :value :is "views"
-                    :doc "with a :source, the view each object's tile is: the name of a component that presents its type, or several where the objects are of more than one kind (each is shown by the first that is a view of it). With none named, the first view its type has; an object with no such view is its link"}}
-   :render (fn [{:keys [draw] :as ctx} {:keys [size source view]} children]
+                    :doc "with a :source, the view each object's tile is: the name of a component that presents its type, or several where the objects are of more than one kind (each is shown by the first that is a view of it). With none named, the first view its type has; an object with no such view is its link. Where the tiles say what their plain values present (:presents), a value's tile is found the same way, among the views that present that type"}}
+   :render (fn [{:keys [draw] :as ctx} {:keys [size source presents view]} children]
              (let [tile  #(str "<div class=\"ui-tile\">" % "</div>")
                    names (or (view-names view) ["*"])
+                   type  (type-key presents)
                    items (when source
                            (if (:waiting source)
                              ""
-                             (try (let [{:keys [rows]} (cells source)]
+                             (try (let [{:keys [rows]} (cells source (when type [type]))]
                                     (apply str (map (fn [[head] ref]
-                                                      (tile (if-let [found (item-view ctx names ref)] ((:draw found)) head)))
-                                                    rows (row-refs source))))
+                                                      (tile (if-let [found (item-view ctx names ref (when (value? ref) type))] ((:draw found)) head)))
+                                                    rows (row-refs source type))))
                                   (catch #?(:clj Exception :cljs :default) e
                                     (tile (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))))]
                (str "<div class=\"ui-tiles ui-tiles-" (if (tile-sizes size) size "medium") "\""
                     (when source (str " data-source=\"" (esc (name (:name source))) "\"")) ">"
                     items
                     (apply str (map #(tile (draw %)) children)) "</div>")))
-   :pane (fn [ctx {:keys [size source view]} _]
-           (let [names (or (view-names view) ["*"])]
+   :pane (fn [ctx {:keys [size source presents view]} _]
+           (let [names (or (view-names view) ["*"])
+                 type  (type-key presents)]
              (cond-> {"size" (if (tile-sizes size) size "medium")}
                (and source (not (:waiting source)))
-               (merge (try (let [{:keys [rows]} (data-cells source)]
+               (merge (try (let [{:keys [rows]} (data-cells source (when type [type]))]
                              {"items" (vec (map (fn [[head] ref]
-                                                  (let [found (item-view ctx names ref)]
+                                                  (let [found (item-view ctx names ref (when (value? ref) type))]
                                                     (cond-> {"item" head} found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
-                                                rows (row-refs source)))})
+                                                rows (row-refs source type)))})
                            (catch #?(:clj Exception :cljs :default) e
                              {"problem" (or (ex-message e) (str e))}))))))})
 
@@ -4939,19 +4943,32 @@
            (cond-> (view-pane source (fn [source] (view-data source "timeline" {})))
              title (assoc "title" title)))})
 
+(defn- node-key
+  "What a tree's node is told from another by, from its cell (as `data-cells`
+  gives it): an entity's id; a plain value in a column that says its type, the
+  type and the value (so one value met in two rows is one node); nil for what is
+  no node — a value in a column that says no type."
+  [cell]
+  (when (map? cell)
+    (or (get cell "eid")
+        (when (get cell "value") [(str (get cell "type")) (str (get cell "object"))]))))
+
 (defn tree-nodes
   "Rows of [child parent] (cells as `data-cells` gives them: an entity as its
-  presentation) as the tree the browser draws -> [{\"item\" presentation
-  \"children\" [...]} ...]: the roots are the parents no row makes a child, each
-  level in the order of its titles; an entity met again on its way down is a leaf
-  marked \"cycle\" (as is anything deeper than twelve levels)."
+  presentation; a plain value in a column given a type as a presentation of that
+  type) as the tree the browser draws -> [{\"item\" presentation \"children\"
+  [...]} ...]: the roots are the parents no row makes a child, each level in the
+  order of its titles (a value's text), entities before values of the same name; an
+  entity or value met again on its way down is a leaf marked \"cycle\" (as is
+  anything deeper than twelve levels). A row with a value in a column that says no
+  type is left out, as it always was."
   [rows]
-  (let [eid   #(when (map? %) (get % "eid"))
-        pairs (keep (fn [[c p]] (when (and (eid c) (eid p)) [c p])) rows)
-        item  (into {} (for [[c p] pairs, x [c p]] [(eid x) x]))
-        kids  (reduce (fn [m [c p]] (update m (eid p) (fnil conj #{}) (eid c))) {} pairs)
-        child? (set (map (comp eid first) pairs))
-        by-title (fn [es] (sort-by (juxt #(str/lower-case (str (get-in item [% "title"]))) identity) es))
+  (let [pairs (keep (fn [[c p]] (when (and (node-key c) (node-key p)) [c p])) rows)
+        item  (into {} (for [[c p] pairs, x [c p]] [(node-key x) x]))
+        kids  (reduce (fn [m [c p]] (update m (node-key p) (fnil conj #{}) (node-key c))) {} pairs)
+        child? (set (map (comp node-key first) pairs))
+        called #(let [x (item %)] (str/lower-case (str (if (vector? %) (get x "text") (get x "title")))))
+        by-title (fn [es] (sort-by (juxt called #(if (vector? %) 1 0) identity) es))
         node  (fn node [e above]
                 (if (or (contains? above e) (> (count above) 12))
                   {"item" (item e) "cycle" true}
@@ -4962,11 +4979,16 @@
 
 (defn- tree-views
   "A tree's nodes (as `tree-nodes` gives them), each with the view of `names` its
-  object has: `with-view` is given the node and the view found (nil where it has
-  none, or the node is one met again) and answers the node as it is to be."
+  object has — a plain value's among the views that present its type: `with-view`
+  is given the node and the view found (nil where it has none, or the node is one
+  met again) and answers the node as it is to be."
   [ctx names nodes with-view]
   (mapv (fn [node]
-          (let [found (when-not (get node "cycle") (item-view ctx names (get-in node ["item" "object"])))]
+          (let [item  (get node "item")
+                found (when-not (get node "cycle")
+                        (if (get item "value")
+                          (item-view ctx names (value-ref (get item "object")) (type-key (get item "type")))
+                          (item-view ctx names (get item "object"))))]
             (cond-> (with-view node found)
               (get node "children") (assoc "children" (tree-views ctx names (get node "children") with-view)))))
         nodes))
@@ -4980,34 +5002,48 @@
                     (when (seq children) (str "<ul>" (tree-html children) "</ul>"))
                     "</li>"))))
 
+(defn- column-types
+  "A tree's :presents as the type of each of its two columns (child, parent), or
+  nil where it says none."
+  [presents]
+  (when (and (sequential? presents) (some keyword? presents))
+    (vec (take 2 (concat (map #(when (keyword? %) %) presents) (repeat nil))))))
+
 (register! :tree
   {:kind :view :doc "the result as a nested tree: rows of [child parent]"
    :needs #{:inspect}
-   :props (assoc view-props :view item-view-prop)
-   :render (fn [ctx {:keys [source title view] :as props} kids]
-             (if-let [names (view-names view)]
-               ;; each node by a view of its object: the nodes a port is given, drawn
-               (view-figure ctx source {:title title :explorer "tree"}
-                            (fn [source]
-                              (let [links (into {} (for [[drawn data] (map vector (:rows (cells source)) (:rows (data-cells source)))
-                                                         [h d] (map vector (take 2 drawn) (take 2 data))
-                                                         :when (map? d)]
-                                                     [(get d "eid") h]))
-                                    nodes (tree-views ctx names (tree-nodes (:rows (data-cells source)))
-                                                      (fn [node found]
-                                                        (assoc node "html" (if found
-                                                                             ((:draw found))
-                                                                             (links (get-in node ["item" "eid"]))))))]
-                                (if (empty? nodes)
-                                  no-results
-                                  (str "<ul class=\"g-tree ui-tree-views\">" (tree-html nodes) "</ul>")))))
-               ((render-as "tree") ctx props kids)))
+   :props (assoc view-props
+                 :presents {:type :types
+                            :doc "the presentation type of the plain values in each column, child then parent ([:year :decade]; nil for a column of objects): a value in such a column is a node — a presentation of that type, the same value one node wherever it is met — where without it only objects are nodes"}
+                 :view item-view-prop)
+   :render (fn [ctx {:keys [source title presents view] :as props} kids]
+             (let [names (view-names view)
+                   types (column-types presents)]
+               (if (or names types)
+                 ;; each node by a view of its object: the nodes a port is given, drawn
+                 (view-figure ctx source {:title title :explorer "tree"}
+                              (fn [source]
+                                (let [data  (:rows (data-cells source types))
+                                      links (into {} (for [[drawn data] (map vector (:rows (cells source types)) data)
+                                                           [h d] (map vector (take 2 drawn) (take 2 data))
+                                                           :when (node-key d)]
+                                                       [(node-key d) h]))
+                                      nodes (tree-views ctx names (tree-nodes data)
+                                                        (fn [node found]
+                                                          (assoc node "html" (if found
+                                                                               ((:draw found))
+                                                                               (links (node-key (get node "item")))))))]
+                                  (if (empty? nodes)
+                                    no-results
+                                    (str "<ul class=\"g-tree" (when names " ui-tree-views") "\">" (tree-html nodes) "</ul>")))))
+                 ((render-as "tree") ctx props kids))))
    ;; drawn by a port too: its nodes as data, each with its view's pane where one is named
-   :pane (fn [ctx {:keys [source title view]} _]
-           (let [names (view-names view)]
+   :pane (fn [ctx {:keys [source title presents view]} _]
+           (let [names (view-names view)
+                 types (column-types presents)]
              (cond-> (view-pane source
                                 (fn [source]
-                                  (let [nodes (tree-nodes (:rows (data-cells source)))]
+                                  (let [nodes (tree-nodes (:rows (data-cells source types)))]
                                     {"nodes" (if names
                                                (tree-views ctx names nodes
                                                            (fn [node found]

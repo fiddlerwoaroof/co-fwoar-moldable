@@ -501,6 +501,76 @@
       (is (str/includes? (lists 2) "<li><span class=\"g-val\" data-pt=\"word\" data-pobj=\"Ada\""))
       (is (nil? (get-in (nth kids 5) ["items" 0 "view"]))))))
 
+(deftest tiles-and-a-tree-show-plain-values-by-views-of-their-type
+  (adapt!)
+  (let [library {:name-card {:presents :name :title "Named" :props {:object {:type :object}}
+                             :sources {:who {:query '[:find ?p :in $ ?n :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                             :layout [:list {:source :who}]}}
+        doc     {:ui/title "Names"
+                 :ui/sources {:names  {:query '[:find ?n :where [_ :person/name ?n]]}
+                              ;; a name under the person who has it
+                              :named  {:query '[:find ?n ?p :where [?p :person/name ?n]]}}
+                 :ui/layout [:stack
+                             [:tiles {:source :names :presents :name}]
+                             [:tiles {:source :names :presents :name :view "name-card"}]
+                             [:tiles {:source :names}]
+                             [:tiles {:source :names :presents :word}]
+                             [:tree {:source :named :presents [:name nil] :view "name-card"}]
+                             [:tree {:source :named :presents [:name nil]}]
+                             [:tree {:source :named}]
+                             [:tree {:source :named :view "name-card"}]]}
+        snap    {:db db :schema {}}
+        html    (:html (ui/render snap doc {:library library}))
+        tiles   (vec (rest (str/split html #"<div class=\"ui-tiles ")))
+        trees   (vec (rest (str/split html #"data-view=\"tree\"")))
+        kids    (get-in (ui/panes snap doc {:library library}) ["root" "children"])
+        whose   (fn [text] (map second (re-seq #"data-source=\"name-card.who.\d+\"[^>]*data-in=\"\[&quot;(Ada|Grace)&quot;\]\"" text)))]
+    (is (empty? (ui/check doc library)))
+    (testing "tiles of plain values that say their type: each by a view that presents the type"
+      (is (= ["Ada" "Grace"] (whose (tiles 0))) "with no view named, the first the type has")
+      (is (= ["Ada" "Grace"] (whose (tiles 1))))
+      (is (= ["name-card" "name-card"] (map #(get % "view") (get (nth kids 0) "items"))))
+      (is (= "list" (get-in (nth kids 1) ["items" 0 "pane" "tag"])) "a port is given the view's pane beside the value")
+      (is (= {"object" "Ada" "type" "name" "value" true "text" "Ada"}
+             (select-keys (get-in (nth kids 1) ["items" 0 "item"]) ["object" "type" "value" "text"]))
+          "and the value still, a presentation of its type"))
+    (testing "with no type the value is as it was, and of a type no view presents it is that type's presentation"
+      (is (str/includes? (tiles 2) "<div class=\"ui-tile\">Ada</div><div class=\"ui-tile\">Grace</div>"))
+      (is (= ["Ada" "Grace"] (map #(get % "item") (get (nth kids 2) "items"))))
+      (is (str/includes? (tiles 3) "<div class=\"ui-tile\"><span class=\"g-val\" data-pt=\"word\" data-pobj=\"Ada\""))
+      (is (nil? (get-in (nth kids 3) ["items" 0 "view"]))))
+    (testing "a tree's column of plain values that says its type: each value a node, by a view that presents the type"
+      (is (= ["Ada" "Grace"] (whose (trees 0))))
+      (is (str/includes? (trees 0) "<ul class=\"g-tree ui-tree-views\"><li><a class=\"wl g-ent\"") "the parents, objects with no such view, are their links")
+      (let [nodes (get (nth kids 4) "nodes")]
+        (is (= ["Ada" "Grace"] (map #(get-in % ["item" "title"]) nodes)))
+        (is (= [["name-card"] ["name-card"]] (map (fn [n] (map #(get % "view") (get n "children"))) nodes)))
+        (is (= {"object" "Ada" "type" "name" "value" true "text" "Ada"}
+               (select-keys (get-in nodes [0 "children" 0 "item"]) ["object" "type" "value" "text"])))
+        (is (= "list" (get-in nodes [0 "children" 0 "pane" "tag"])))
+        (is (nil? (get-in nodes [0 "view"])))))
+    (testing "with the type and no view named, a value is a node all the same: its presentation"
+      (is (str/includes? (trees 1) "<ul class=\"g-tree\"><li><a class=\"wl g-ent\""))
+      (is (= 2 (count (re-seq #"<ul><li><span class=\"g-val\" data-pt=\"name\"" (trees 1)))))
+      (is (= ["Ada"] (map #(get-in % ["item" "text"]) (get-in (nth kids 5) ["nodes" 0 "children"]))))
+      (is (nil? (get-in (nth kids 5) ["nodes" 0 "children" 0 "view"]))))
+    (testing "a tree that says no type is as it was: a plain value is no node"
+      (is (not (str/includes? (trees 2) "g-val")))
+      (is (= [] (get (nth kids 6) "nodes")))
+      (is (= [] (get (nth kids 7) "nodes")))
+      (is (empty? (whose (trees 3)))))
+    (testing "one value met in two rows is one node, and a value met again on its way down is marked"
+      (let [val (fn [v] {"object" v "type" "name" "value" true "text" v})
+            ent {"eid" 1 "object" "ada" "title" "Ada"}]
+        (is (= [{"item" ent "children" [{"item" (val "x") "children" [{"item" (val "y")}]}]}]
+               (ui/tree-nodes [[(val "x") ent] [(val "y") (val "x")]])))
+        (is (= [{"item" ent "children" [{"item" (val "x") "children" [{"item" (val "y") "children" [{"item" (val "x") "cycle" true}]}]}]}]
+               (ui/tree-nodes [[(val "x") ent] [(val "y") (val "x")] [(val "x") (val "y")]])))
+        (is (= [ent (val "Ada")] (map #(get % "item") (ui/tree-nodes [[(val "z") ent] [(val "z") (val "Ada")]])))
+            "of a value and an object called the same, the object first — whatever their keys")))
+    (testing "a tree's :presents is a type for each column"
+      (is (seq (ui/check (assoc doc :ui/layout [:tree {:source :named :presents :name}]) library))))))
+
 (deftest an-attributes-json-is-written-as-the-browser-writes-it
   ;; JSON.stringify escapes neither: a view given such a value as its input was
   ;; drawn with other bytes by the server than by the browser
