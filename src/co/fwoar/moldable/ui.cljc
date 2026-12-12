@@ -2579,9 +2579,13 @@
             (persistent! (cond-> acc (pos? (count tail)) (conj! tail)))))))))
 
 (defn- draw-record
-  "Draw an expanded node into a structured CLIM output-record tree. Reuses
-  entries matching `known-tokens` as {\"reuse\" true} stubs without serializing
-  subtrees, and splits pure container wrappers into \"parts\" + \"children\"."
+  "Draw an expanded node into a structured CLIM output-record tree, splitting pure
+  container wrappers into \"parts\" + \"children\". Where nothing is kept (no
+  cache), an entry matching `known-tokens` is a {\"reuse\" true} stub and its
+  subtree is not drawn. Where records are kept they are kept whole: the cache is
+  every client's, and a stub says what one client held (ticket:950f4105) — there
+  `strip-known` makes the stubs, of what was read from the cache, for the client
+  asking."
   [env node]
   (let [[tag props children] (node-parts node)
         {:keys [render kind main]} (@registry tag)
@@ -2589,8 +2593,9 @@
         k        (cache-key env node)
         tok      (when k (str (hash k) ":" (hash (vec (reverse k)))))
         region?  (:region? (:ui/deps (meta node)))
-        known?   (and uid tok (= tok (get (:known-tokens env) uid))
-                      (or (not region?) (contains? (:prev-records env) uid)))
+        ;; (a region's replay is what a cache keeps, so without one a region is drawn)
+        known?   (and uid tok (not (:next-records env)) (not region?)
+                      (= tok (get (:known-tokens env) uid)))
         apply-id (fn [html]
                    (let [h (scoped-html (identified html main props) (record-scope node))
                          h (if (and (:design? env) (= :behaviour kind))
@@ -2601,11 +2606,7 @@
                        (str "<div class=\"ui-node\" data-path=\"" (str/join "," path) "\" data-tag=\"" (esc (name at-tag)) "\">" h "</div>")
                        h)))]
     (if known?
-      (do
-        ;; Retain cached :regions replay and descendant cache entries when reusing client subtree
-        (when (and (:next-records env) (contains? (:prev-records env) uid))
-          (cached-eval env node (fn [] {"uid" uid "token" tok})))
-        {"uid" uid "token" tok "reuse" true})
+      {"uid" uid "token" tok "reuse" true}
       (cached-eval
        env node
        (fn []
@@ -2634,7 +2635,8 @@
 
 (defn- strip-known
   "Convert any output records in `rec` whose (uid, token) already match
-  `known-tokens` into {\"reuse\" true} stubs, even after a server cache hit."
+  `known-tokens` into {\"reuse\" true} stubs: what one client is sent of records
+  the cache keeps whole."
   [rec known-tokens]
   (cond
     (or (not (map? rec)) (empty? known-tokens)) rec

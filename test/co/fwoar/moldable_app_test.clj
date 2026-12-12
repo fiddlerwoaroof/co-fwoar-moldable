@@ -525,7 +525,21 @@
         (is (true? (get-in d3 ["records" "reuse"])) "unchanged root returns single reuse stub")
         (is (< (count (:body r3)) (count (:body r2))))
         (is (some #(true? (get % "reuse")) (tree-seq map? #(get % "children") (get d2 "records")))
-            "unchanged sibling subtree emits reuse stub"))
+            "unchanged sibling subtree emits reuse stub")
+        ;; ticket:950f4105 — the server keeps what it drew for every client: one that
+        ;; first draws a state holding part of it must leave nothing of its own behind
+        (let [st3    {"type" "=type"}
+              stubs  (fn [d] (set (keep #(when (true? (get % "reuse")) (get % "uid"))
+                                        (tree-seq map? #(get % "children") (get d "records")))))
+              ask    (fn [known] (json/read-str (:body (call :post "/api/ui-records" {"name" "browse" "state" st3 "known" known} reader))))
+              first-client  (ask known)
+              second-client (ask {})
+              one     (first (stubs first-client))
+              third-client (ask {one (get known one)})]
+          (is (seq (stubs first-client)) "the client that holds something is sent stubs")
+          (is (empty? (stubs second-client)) "a client that holds nothing is sent every record whole")
+          (is (= #{one} (stubs third-client)) "a client is sent stubs for what it holds itself, and no other's")
+          (is (= (stubs first-client) (stubs (ask known))) "and the first, asking again, its own")))
       (finally
         (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
 
