@@ -2186,7 +2186,41 @@
         (is (= 1 @calls) "non-nil :cap-version caches :text across draws")
         (is (= 1 (:hits @s-v1b 0)))
         (is (str/includes? (:html (ui/render snap md {:text text-fn :cache c :cap-version 2 :stats s-v2})) "Heading"))
-        (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))))
+        (is (= 2 @calls) "bumped :cap-version invalidates :text cache")))
+    (testing "an application's capability that says its answers arrive is gated the same way"
+      (ui/capability! :zz-arriving "(fn []) -> something whoever draws fetches"
+                      (fn [env] (fn [] (when-let [f (:zz-arriving (:given env))] (f))))
+                      {:arrives? true})
+      (ui/register! :zz-arrival {:kind :island :doc "what arrived" :props {} :needs #{:zz-arriving}
+                                 :render (fn [{:keys [zz-arriving]} _ _] (str "<p>" (or (zz-arriving) "nothing yet") "</p>"))})
+      (try
+        (let [c     (ui/make-output-cache)
+              d     {:ui/title "A" :ui/layout [:zz-arrival]}
+              calls (atom 0)
+              held  (atom nil)
+              f     (fn [] (swap! calls inc) @held)]
+          (ui/render snap d {:zz-arriving f :cache c})
+          (ui/render snap d {:zz-arriving f :cache c})
+          (is (= 2 @calls) "no :cap-version: never kept")
+          (reset! calls 0)
+          (is (str/includes? (:html (ui/render snap d {:zz-arriving f :cache c :cap-version 0})) "nothing yet"))
+          (ui/render snap d {:zz-arriving f :cache c :cap-version 0})
+          (is (= 1 @calls) "kept while the drawing holds the same answers")
+          (reset! held "arrived")
+          (is (str/includes? (:html (ui/render snap d {:zz-arriving f :cache c :cap-version 1})) "arrived")
+              "what was drawn before it arrived is not what is shown after")
+          (testing "and so is a view an inspector finds: the inspector does not name what its views need"
+            (let [c2  (ui/make-output-cache)
+                  lib {:zz-arrival-view {:presents :entity :title "Arrival" :order 1
+                                         :props {:object {:type :object :required true}}
+                                         :layout [:zz-arrival]}}
+                  ins {:ui/title "I" :ui/state {:o "ada"} :ui/layout [:inspector {:slot :o}]}]
+              (reset! held nil)
+              (is (str/includes? (:html (ui/render snap ins {:zz-arriving f :cache c2 :library lib :cap-version 0})) "nothing yet"))
+              (reset! held "arrived")
+              (is (str/includes? (:html (ui/render snap ins {:zz-arriving f :cache c2 :library lib :cap-version 1})) "arrived")))))
+        (finally (swap! ui/registry dissoc :zz-arrival)
+                 (swap! ui/capabilities dissoc :zz-arriving))))))
 
 (deftest a-pane-tree-leaves-out-the-panes-its-caller-holds
   (adapt!)
