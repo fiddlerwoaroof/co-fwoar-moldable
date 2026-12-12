@@ -125,15 +125,42 @@
   (or @shell-ui
       (reset! shell-ui (or (some-> ($ "#shell-ui") .-textContent not-empty js/JSON.parse js->clj (get "table")) {}))))
 
+(defonce ^{:doc "The mode the page is in, where a tool has put it in one (the
+  designer, designing): {:table {\"commands\" {name command}} :holds {name
+  true}} — commands of its own, in force over the frame's and the shown UI's
+  while the mode lasts, and which of those that say they are conditional
+  (\"tested\") apply now: a mode's conditions are about what the tool holds in
+  the browser (a working copy with something to undo), so the tool answers them
+  (`mode-holds!`), where a document's :when is answered by the server. :lasts,
+  where the tool gave one, says whether the tool is still what is shown. nil: no
+  mode. See `mode!`."}
+  mode (atom nil))
+
+(defn- mode-now
+  "The mode the page is in, or nil: one whose tool is no longer shown (its
+  :lasts) has ended."
+  []
+  (when-let [{:keys [lasts] :as m} @mode]
+    (if (or (nil? lasts) (lasts))
+      m
+      (do (reset! mode nil) nil))))
+
+(defn- over-mode
+  "A command table with the mode's commands over its own."
+  [table]
+  (if-let [commands (get-in (mode-now) [:table "commands"])]
+    (update table "commands" merge commands)
+    table))
+
 (defn- env
   "The interaction's environment: the table of the UI that is showing (the frame's
-  own where none is), the input context, the server's answers, and what the
-  session may do where the host said."
+  own where none is) under the mode's, the input context, the server's answers
+  (and the mode's own), and what the session may do where the host said."
   []
   (cond-> (-> (select-keys @rt [:table :context :tested])
-              (update :table #(or % (shell-table)))
+              (update :table #(over-mode (or % (shell-table))))
               ;; (the answers as the interaction model reads them: the commands' with the translators')
-              (update :tested assoc "commands" (:holds @rt)))
+              (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
     (some? @session-ops) (assoc :ops @session-ops)))
 
 ;; Enablement. A command says when it applies (its operations, its :when:
@@ -191,11 +218,15 @@
   (reset! session-ops (when (some? ops) (vec ops)))
   (enablement!))
 
+(declare commands!)
+
 (defn leave!
   "No document is showing (the frame shows something that is not a UI's: a list, an
   application's own screen): the commands are the frame's own, in no state, so one
   that asks about what a document holds (a :when over a slot) does not apply."
   []
+  ;; whatever tool had the page in a mode is gone with what it showed
+  (when @mode (reset! mode nil) (commands!))
   (swap! rt assoc :name nil :table nil :state {} :tested {} :holds {}))
 
 ;; what can be done follows the running UI: its table, its answers
@@ -1004,16 +1035,18 @@
   "A command by its name: the UI's that is showing, else the shell's own (which
   every page has: the commands of the route table are there before any page)."
   [name]
-  (or (get-in @rt [:table "commands" name])
+  (or (get-in (mode-now) [:table "commands" name])
+      (get-in @rt [:table "commands" name])
       (get-in (shell-table) ["commands" name])))
 
 (defn- table-in-force
-  "The command table in force: the UI's that is showing over the shell's own (a
-  command of either is run by its name: `command-named`)."
+  "The command table in force: the mode's, where the page is in one, over the
+  UI's that is showing over the shell's own (a command of any is run by its
+  name: `command-named`)."
   []
   (let [shell (shell-table)
         ui    (:table @rt)]
-    (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands")))))
+    (over-mode (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands"))))))
 
 (defn- env-in-force
   "The interaction's environment over the table in force: what the palette asks
@@ -1030,18 +1063,49 @@
 
 (live/drawer! "toolbar"
               (fn [rows el]
-                (toolbar/items-html
-                 (toolbar/kept rows (remove str/blank? (str/split (or (dom/data el "without") "") #" "))))))
+                (toolbar/follower-html rows {"without" (dom/data el "without")
+                                             "only"    (dom/data el "only")
+                                             "idle"    (dom/data el "idle")})))
+
+(def toolbar-source
+  "The live source the commands in force that take a place in a bar are always
+  published under, whatever a frame's :commands component is called: what a
+  tool's own bar follows (data-follows, with data-rows=\"toolbar\") where it is
+  drawn by no document."
+  "commands/toolbar")
 
 (defn commands!
   "Say what the commands in force are to whatever follows them (the :commands
-  component's live source), and draw each gadget as its command now stands."
+  component's live source, and `toolbar-source`), and draw each gadget as its
+  command now stands."
   []
   (let [rows (toolbar/rows (table-in-force))]
-    (doseq [mark ($$ js/document "[data-behaviour=\"commands\"]")]
-      (when-let [source (dom/data mark "live")]
-        (live/publish! source rows))))
+    (doseq [source (distinct (cons toolbar-source
+                                   (keep #(dom/data % "live") ($$ js/document "[data-behaviour=\"commands\"]"))))]
+      (live/publish! source rows)))
   (enablement!))
+
+(defn mode!
+  "Put the page in a mode — a tool's own commands in force over the frame's and
+  the shown UI's (`table`: {\"commands\" {name command}}, as a command table
+  says them; one that names a toolbar group is in the bar) — or, given nil,
+  leave it. The mode ends by itself when what is shown is left (`leave!`), or
+  when `lasts` — (fn []) -> is the tool still what is shown? — says it is not.
+  `holds` says which of its conditional commands (\"tested\") apply now."
+  ([table] (mode! table nil nil))
+  ([table holds] (mode! table holds nil))
+  ([table holds lasts]
+   (reset! mode (when table {:table table :holds (or holds {}) :lasts lasts}))
+   (commands!)))
+
+(defn mode-holds!
+  "Say again which of the mode's conditional commands apply now ({name true}):
+  every gadget is drawn as its command now stands."
+  [holds]
+  (when @mode
+    (when (not= holds (:holds @mode))
+      (swap! mode assoc :holds holds)
+      (enablement!))))
 
 (add-watch rt ::commands
            (fn [_ _ old new]
@@ -1898,6 +1962,7 @@
   []
   (when-let [{:keys [box] :as u} @under]
     (reset! under nil)
+    (when @mode (mode! nil)) ; the designer's commands go with it
     (dom/evict-tree! box)
     (.remove box)
     u))

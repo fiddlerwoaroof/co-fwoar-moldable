@@ -359,6 +359,7 @@
    :show-graph       {:doc "show the graph explorer" :arity 0}
    :design-ui        {:doc "open a UI in the designer: one there is, or a new one of that name" :arity 1}
    :ask-for-ui       {:doc "open the designer on a new UI, for a model to draft from what was asked for" :arity 1}
+   :design-set-prop  {:doc "in the designer: give a property of the component selected a value" :arity 2}
    :navigate         {:doc "open the page" :arity 1}
    :open-window      {:doc "open its page in a new window" :arity 1}
    :describe         {:doc "show every fact about it" :arity 1}
@@ -3948,18 +3949,26 @@
    :doc "a bar of the commands in force: one button for each command that names a toolbar group (:toolbar), by group then :order, the frame's own group (\"primary\": the palette's) last — nothing in it is written here. Each is there only where its command is enabled. Given the :commands component's :toolbar as its :source, it follows the table in force: a UI document's commands that name a group are in the bar while that document is shown. A native port draws none: its platform's toolbar is made of the same commands"
    :props {:source  {:type :source :required true :doc "the commands that take a place in a toolbar: a :commands component's :toolbar"}
            :without {:type :value :doc "groups left out: [\"group\" ...] — those the frame has another control for"}
+           :only    {:type :value :doc "the groups it holds, where the bar is in several parts: [\"group\" ...] (default: every group)"}
+           :idle    {:type :string :doc "\"disabled\": an item whose command does not apply keeps its place, drawn disabled (default: it is not there)"}
            :label   {:type :string :doc "what the bar is called, for a reader who cannot see it (default: Commands)"}}
    ;; a port's toolbar is its platform's, made of the table's :toolbar commands:
    ;; the pane says only what it follows and that it is drawn from those rows (the
    ;; kind, as data-rows says it in a browser), nothing to draw in its place
    :pane (fn [_ {:keys [source]} _]
            (cond-> {} (:live source) (assoc "follows" (:live source) "rows" "toolbar")))
-   :render (fn [_ {:keys [source without label]} _]
-             (str "<div class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"" (esc (or label "Commands")) "\""
-                  (when (:live source)
-                    (str " data-follows=\"" (esc (:live source)) "\" data-rows=\"toolbar\""))
-                  (when (seq without) (str " data-without=\"" (esc (str/join " " (map str without))) "\""))
-                  ">" (toolbar/items-html (toolbar/kept (rows-of source) without)) "</div>"))})
+   :render (fn [_ {:keys [source without only idle label]} _]
+             (let [groups (fn [gs] (str/join " " (map str gs)))]
+               (str "<div class=\"ui-toolbar\" role=\"toolbar\" aria-label=\"" (esc (or label "Commands")) "\""
+                    (when (:live source)
+                      (str " data-follows=\"" (esc (:live source)) "\" data-rows=\"toolbar\""))
+                    (when (seq without) (str " data-without=\"" (esc (groups without)) "\""))
+                    (when (seq only) (str " data-only=\"" (esc (groups only)) "\""))
+                    (when (= "disabled" idle) " data-idle=\"disabled\"")
+                    ">"
+                    (toolbar/follower-html (rows-of source)
+                                           {"without" (groups without) "only" (groups only) "idle" idle})
+                    "</div>")))})
 
 ;; ------------------------------------------------------------- a frame's parts
 ;;

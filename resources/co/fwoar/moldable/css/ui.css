@@ -451,6 +451,24 @@ body.is-ui #margin-notes {
 .ui-toolbar-item[hidden] {
   display: none;
 }
+/* The items of one group are in one box. A group with nothing showing takes no
+   room, and one that shows something after another that does is set apart from
+   it by a rule. */
+.ui-toolbar-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  min-width: 0;
+}
+.ui-toolbar-group:not(:has(> .ui-toolbar-item:not([hidden]))) {
+  display: none;
+}
+.ui-toolbar-group:has(> .ui-toolbar-item:not([hidden]))
+  ~ .ui-toolbar-group:has(> .ui-toolbar-item:not([hidden])) {
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--rule);
+}
 @media (pointer: coarse) {
   .ui-toolbar-item {
     min-height: 2.5rem;
@@ -529,8 +547,28 @@ html:has(> body .ud) {
   color: var(--ink-faint);
   white-space: nowrap;
 }
-#ud-close {
-  font-size: 0.82rem;
+/* The bar's commands are the toolbar's items (the commands in force that name the
+   designer's groups), in three parts of the bar: undo and redo joined as the
+   sides' switches are, "try it", and — its items the bar's own — save, close and
+   the frame's commands. */
+.ud-group > .ui-toolbar-group,
+.ud-try > .ui-toolbar-group {
+  display: inline-flex;
+  gap: 0;
+  padding: 0;
+  border: 0;
+}
+.ud-tools,
+.ud-tools > .ui-toolbar-group {
+  display: contents;
+}
+.ud .ui-toolbar-item[data-key="designer-save"] {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
+}
+.ud .ui-toolbar-item[data-key="designer-try"][aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brass) 22%, var(--paper-card, #faf6ec));
+  border-color: var(--brass);
 }
 .ud-bad {
   color: var(--oxblood);
