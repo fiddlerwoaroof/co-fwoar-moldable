@@ -31,6 +31,14 @@
   container-type: normal;
   min-width: 4rem;
 }
+/* a button's cell is as wide as what the button says and takes no share of the
+   row: buttons side by side stay on a line, and what is beside them has the rest
+   (so the cell is no query container: one's own width cannot depend on what is
+   in it) */
+.ui-cell:has(> .ui-button, > .ui-node > .ui-button) {
+  flex: 0 0 auto;
+  container-type: normal;
+}
 .ui-cell:has(> [data-view="timeline"], > [data-view="graph"], > .ui-node > [data-view="timeline"], > .ui-node > [data-view="graph"]) {
   --ui-need: 20rem;
 }
@@ -390,12 +398,6 @@ body.is-ui #margin-notes {
   font: inherit;
   font-size: 0.85rem;
   padding: 0.3rem 0.6rem;
-}
-/* the ways to a new UI: each button as wide as what it says, not a share of the row
-   (so its cell is no query container: one's own width cannot depend on what is in it) */
-.ui-row.ui-new > .ui-cell {
-  flex: 0 0 auto;
-  container-type: normal;
 }
 /* a UI document in brief (the view document-brief, an item of the list of UIs): its
    link and its file on a line, what it is for under them */

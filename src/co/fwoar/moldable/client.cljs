@@ -390,19 +390,44 @@
                           (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
                           (when (.-stop sim) (.stop sim)))))))))))
 
+(defn- scrolled
+  "Where the window and everything around `el` that scrolls stand: [[scroller top]]."
+  [el]
+  (cons [js/window (.-scrollY js/window)]
+        (for [e (take-while some? (iterate #(.-parentElement %) (.-parentElement el)))
+              :when (pos? (.-scrollTop e))]
+          [e (.-scrollTop e)])))
+
 (defn- show-tab!
-  "An inspector shows one of its views at a time."
+  "An inspector shows one of its views at a time. A tab chosen by hand stays where
+  it was pressed: a view shorter than the one it replaces would shorten what
+  scrolls and so move the tabs from under the pointer, so the inspector keeps the
+  height that leaves them in place — until the next tab is shown."
   [inspector name remember?]
   (when inspector
     (let [mine (fn [sel] (filter #(= inspector (dom/closest % ".ui-inspector")) ($$ inspector sel)))]
       (when (some #(= name (dom/data % "tab")) (mine ".ui-tabs [data-tab]"))
-        (doseq [b (mine ".ui-tabs [data-tab]")]
-          (dom/class! b "active" (= name (dom/data b "tab"))))
-        (doseq [panel (mine ".ui-tab-panel")]
-          (set! (.-hidden panel) (not= name (dom/data panel "tab")))
-          (when (and (not (.-hidden panel)) (not (dom/data panel "hydrated")))
-            (dom/data! panel "hydrated" "1")
-            (hydrate! panel true)))
+        (let [bar    (when remember? (first (mine ".ui-tabs")))
+              top    (fn [] (.-top (.getBoundingClientRect bar)))
+              before (when bar (top))
+              stood  (when bar (doall (scrolled inspector)))]
+          (set! (.. inspector -style -minHeight) "")
+          (doseq [b (mine ".ui-tabs [data-tab]")]
+            (dom/class! b "active" (= name (dom/data b "tab"))))
+          (doseq [panel (mine ".ui-tab-panel")]
+            (set! (.-hidden panel) (not= name (dom/data panel "tab")))
+            (when (and (not (.-hidden panel)) (not (dom/data panel "hydrated")))
+              (dom/data! panel "hydrated" "1")
+              (hydrate! panel true)))
+          (when bar
+            (let [moved (- (top) before)]
+              (when (> moved 1)
+                (set! (.. inspector -style -minHeight)
+                      (str (+ (.-height (.getBoundingClientRect inspector)) moved) "px"))
+                (doseq [[scroller at] stood]
+                  (if (= scroller js/window)
+                    (.scrollTo js/window (.-scrollX js/window) at)
+                    (set! (.-scrollTop scroller) at)))))))
         (when remember?
           (swap! tabs assoc (dom/data inspector "type") name))))))
 
