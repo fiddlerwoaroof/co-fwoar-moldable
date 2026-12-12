@@ -194,10 +194,12 @@
   table is scrolled — `:offset n` draws only those: rows n … n+max-rows, as
   <tr>s to add to the table.
 
-  A caller that draws the table for a component may take over three things (the
+  A caller that draws the table for a component may take over these (the
   graph API passes none of them, so a table it draws is as it always was):
   `:cell` (fn [column ref]) -> the HTML of an entity's cell in place of its
-  link, or nil to leave the link; `:limit`, how many rows are drawn (else
+  link, or nil to leave the link; `:value-cell` (fn [column value type]) -> the
+  same for a plain value in a column given a presentation type (`types`);
+  `:limit`, how many rows are drawn (else
   `max-rows`); and `:order` (fn [m]) -> {:head :more}, told how the table stands
   ({:col the column sorted by, :desc, :shown rows drawn, :total rows}) and
   answering what it draws for it — `:head` (fn [column]) -> attributes for that
@@ -205,7 +207,7 @@
   a table that has more rows than it shows. With `:order` the headings carry no
   data-col and the line no data-total: nothing asks the graph API to draw the
   table again, since it could not draw the cells."
-  [ctx info rows {:keys [sort desc types offset headings cell limit order]}]
+  [ctx info rows {:keys [sort desc types offset headings cell value-cell limit order]}]
   (let [kinds (node-columns ctx info rows)
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
         ;; what a column is headed: what the view was told (`headings`), else its
@@ -221,12 +223,18 @@
         limit (if (and (integer? limit) (pos? limit)) limit max-rows)
         shown (take limit (drop (or offset 0) keyed))
         ;; an entity's cell as the caller draws it (a view of it), else its link
+        ;; (and a plain value's, in a column given a presentation type: a view of that type)
         drawn (fn [i v]
-                (or (when cell
-                      (when-let [eid (when-let [kind (nth kinds i nil)] (as-eid ctx v kind))]
-                        (when-let [ref (:ref ((:info ctx) eid))]
-                          (cell i ref))))
-                    (typed-cell ctx v (nth kinds i nil) (nth types i nil))))
+                (let [kind (nth kinds i nil)
+                      type (nth types i nil)
+                      eid  (when kind (as-eid ctx v kind))]
+                  (or (cond
+                        eid  (when cell
+                               (when-let [ref (:ref ((:info ctx) eid))]
+                                 (cell i ref)))
+                        (and value-cell type (some? v) (not (coll? v)))
+                        (value-cell i (json-value v) type))
+                      (typed-cell ctx v kind type))))
         body  (apply str (for [r shown]
                            (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (drawn i v) "</td>")) r))
                                 "</tr>")))

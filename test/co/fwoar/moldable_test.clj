@@ -435,8 +435,15 @@
             (is (= {"class" "push-button" "label" "more" "activate" ["set-slot" "order" "=1 asc 2"]} (get-in t ["order" "more"])))
             (is (= [1 2] ((juxt #(get % "shown") #(get % "total")) (get t "order")))))
           (is (= 2 (count (get (nth (kids {:order "=1 desc 2"}) 1) "rows")))))
-        (is (nil? (get (nth (kids {}) 2) "order")) "with no slot the pane says no order: a port sorts what it has")
-        (is (nil? (get (nth (kids {}) 0) "order")) "nor does a table with no views")))
+        (testing "with views and no slot the pane stands as the drawing does, and nothing can change it"
+          (is (= {"column" 1 "desc" false "shown" 2 "total" 2} (get (nth (kids {}) 2) "order"))
+              "how it stands, and no gadget: neither a heading's nor more")
+          (is (= ["Ada" "Grace"] (map title (get (nth (kids {}) 2) "rows"))))
+          (with-redefs [ui/view-rows 1]
+            (let [t (nth (kids {}) 2)]
+              (is (= ["Ada"] (map title (get t "rows"))) "the rows the drawing shows, not every row with a view's pane each")
+              (is (= {"column" 1 "desc" false "shown" 1 "total" 2} (get t "order"))))))
+        (is (nil? (get (nth (kids {}) 0) "order")) "a table with no views says no order: a port sorts what it has")))
     (testing "a port is given every row: a cell shown by a view is its presentation, with the view's pane"
       (let [rows (get (nth (kids {}) 1) "rows")]
         (is (= 2 (count rows)))
@@ -445,6 +452,73 @@
         (is (some? (get-in rows [0 0 "object"])) "and the object still, to point at and sort by")
         (is (string? (get-in rows [0 1])) "a plain cell is as it was"))
       (is (nil? (get-in (nth (kids {}) 3) ["rows" 0 0 "view"]))))))
+
+(deftest plain-values-are-shown-by-views-of-their-type
+  (adapt!)
+  (let [library {:name-card {:presents :name :title "Named" :props {:object {:type :object}}
+                             :sources {:who {:query '[:find ?p :in $ ?n :where [?p :person/name ?n]] :inputs [[:prop :object]]}}
+                             :layout [:list {:source :who}]}}
+        doc     {:ui/title "Names" :ui/state {:order nil}
+                 :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}
+                              :names  {:query '[:find ?n :where [_ :person/name ?n]]}}
+                 :ui/layout [:stack
+                             [:table {:source :people :presents [nil :name] :views [nil "name-card"] :sort :order}]
+                             [:table {:source :people :views [nil "name-card"] :sort :order}]
+                             [:table {:source :people :presents [nil :word] :views [nil "name-card"] :sort :order}]
+                             [:list {:source :names :presents :name :view "name-card"}]
+                             [:list {:source :names :view "name-card"}]
+                             [:list {:source :names :presents :word :view "name-card"}]]}
+        snap    {:db db :schema {}}
+        html    (:html (ui/render snap doc {:library library}))
+        tables  (vec (re-seq #"(?s)<table class=\"g-table\">.*?</table>" html))
+        lists   (vec (rest (str/split html #"data-source=\"names\"")))
+        kids    (get-in (ui/panes snap doc {:library library}) ["root" "children"])
+        whose   (fn [text] (map second (re-seq #"data-source=\"name-card.who.1\"[^>]*data-in=\"\[&quot;(Ada|Grace)&quot;\]\"" text)))]
+    (is (empty? (ui/check doc library)))
+    (testing "a table's column of plain values that says its type: each value by a view that presents the type"
+      (is (= ["Ada" "Grace"] (whose (tables 0))) "the view's query is given the value")
+      (is (= 2 (count (re-seq #"<td><a class=\"wl g-ent\"" (tables 0)))) "the column of objects, given no view, is as it was")
+      (let [rows (get (nth kids 0) "rows")]
+        (is (= ["name-card" "name-card"] (map #(get-in % [1 "view"]) rows)))
+        (is (= "list" (get-in rows [0 1 "pane" "tag"])) "a port is given the view's pane beside the value")
+        (is (= {"object" "Ada" "type" "name" "value" true "text" "Ada"}
+               (select-keys (get-in rows [0 1]) ["object" "type" "value" "text"]))
+            "and the value still, a presentation of its type")
+        (is (= ["Ada"] (map #(get-in % ["item" "title"]) (get-in rows [0 1 "pane" "items"]))))))
+    (testing "a value with no type is no presentation, and one of a type the view does not present is as :presents draws it"
+      (is (= 2 (count (re-seq #"<td>(Ada|Grace)</td>" (tables 1)))))
+      (is (nil? (get-in (nth kids 1) ["rows" 0 1 "view"])))
+      (is (= 2 (count (re-seq #"<td><span class=\"g-val\" data-pt=\"word\"" (tables 2)))))
+      (is (nil? (get-in (nth kids 2) ["rows" 0 1 "view"]))))
+    (testing "a list's values the same way, by the type the list says they present"
+      (is (= ["Ada" "Grace"] (whose (lists 0))))
+      (is (= ["name-card" "name-card"] (map #(get % "view") (get (nth kids 3) "items"))))
+      (is (= "list" (get-in (nth kids 3) ["items" 0 "pane" "tag"])))
+      (is (= "Ada" (get-in (nth kids 3) ["items" 0 "item" "object"])))
+      (is (empty? (whose (lists 1))) "with no type, the value as it was")
+      (is (nil? (get-in (nth kids 4) ["items" 0 "view"])))
+      (is (str/includes? (lists 2) "<li><span class=\"g-val\" data-pt=\"word\" data-pobj=\"Ada\""))
+      (is (nil? (get-in (nth kids 5) ["items" 0 "view"]))))))
+
+(deftest an-attributes-json-is-written-as-the-browser-writes-it
+  ;; JSON.stringify escapes neither: a view given such a value as its input was
+  ;; drawn with other bytes by the server than by the browser
+  (is (= "[&quot;gruyère&quot;,&quot;/ui/browse&quot;]" (ui/attr-json ["gruyère" "/ui/browse"])))
+  (is (= "[&quot;a\\&quot;b&quot;,1,null]" (ui/attr-json ["a\"b" 1 nil]))))
+
+(deftest a-table-with-views-and-no-sort-slot-is-warned-of
+  (let [table  [:table {:source :people :views [nil "name-card"]}]
+        doc    {:ui/title "t" :ui/state {:order nil}
+                :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+                :ui/layout [:stack [:panel {:title "People"} table]]}]
+    (is (= [{:path [:ui/layout :stack 0 :panel 0 :table :views] :warning true
+             :message "a table with :views and no :sort slot cannot be sorted and shows only its first 100 rows: give it :sort, a slot of :ui/state"}]
+           (ui/warnings (:ui/layout doc) [:ui/layout])))
+    (is (empty? (ui/check doc {})) "it is no problem: the document is drawn")
+    (is (empty? (ui/warnings [:stack (assoc-in table [1 :sort] :order)] [])) "given the slot, nothing to say")
+    (is (empty? (ui/warnings [:stack [:table {:source :people}] [:table {:source :people :views [nil nil]}]] []))
+        "nor of a table that names no view")
+    (is (empty? (ui/warnings nil [])))))
 
 (deftest a-view-has-commands-and-translators-of-its-own
   (adapt!)

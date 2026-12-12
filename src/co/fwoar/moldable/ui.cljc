@@ -1862,8 +1862,14 @@
 
 (def esc "HTML-escape text." views/esc)
 
-(defn attr-json "A value as JSON, escaped for an attribute." [v]
-  (esc #?(:clj (json/write-str v) :cljs (js/JSON.stringify (clj->js v)))))
+(defn attr-json
+  "A value as JSON, escaped for an attribute. Written as JavaScript's
+  JSON.stringify writes it — a slash and a letter outside ASCII as themselves —
+  so the server's attribute and the browser's are the same bytes (a view given
+  \"gruyère\" as its input, a command given an address)."
+  [v]
+  (esc #?(:clj (json/write-str v :escape-unicode false :escape-slash false :escape-js-separators false)
+          :cljs (js/JSON.stringify (clj->js v)))))
 
 (def ^:private object-ref? (fn [x] (and (vector? x) (= 2 (count x)) (= :object (first x)))))
 
@@ -3974,25 +3980,49 @@
 
 (defn- item-view
   "Of an object's views, the first of `names` it has; with `names` [\"*\"], the
-  first it has at all (the most specific). nil where it has none of them."
-  [{:keys [inspect once]} names ref]
-  (when (and (seq names) (string? ref))
-    (once [::item-view names ref]
-          (fn []
-            (let [views (:views (inspect ref))]
-              (if (= names ["*"])
-                (first views)
-                (first (keep (fn [n] (first (filter #(= (name (:tag %)) n) views))) names))))))))
+  first it has at all (the most specific). nil where it has none of them. A
+  plain value (marked: \"=egg\") is asked about as a presentation of `type`,
+  and its views are the ones that present that type."
+  ([ctx names ref] (item-view ctx names ref nil))
+  ([{:keys [inspect once]} names ref type]
+   (when (and (seq names) (string? ref) (or type (not (value? ref))))
+     (once [::item-view names ref type]
+           (fn []
+             (let [views (:views (if type (inspect ref type) (inspect ref)))]
+               (if (= names ["*"])
+                 (first views)
+                 (first (keep (fn [n] (first (filter #(= (name (:tag %)) n) views))) names)))))))))
+
+(defn- value-ref
+  "A plain value of a result (as `records` and `data-cells` carry it) as a slot
+  or an address names it: marked (\"=egg\", \"=1815\"). nil for what is no
+  single value."
+  [v]
+  (when (and (some? v) (not (coll? v)))
+    (str value-mark (if (keyword? v) (str v) v))))
+
+(defn- type-key
+  "A presentation type as written in a prop (:year) or carried in a cell
+  (\"year\") -> the keyword, or nil."
+  [type]
+  (cond (keyword? type) type
+        (and (string? type) (not (str/blank? type))) (keyword type)))
 
 (defn- row-refs
   "The ref of the entity in the first column of each row of a source's result (nil
-  where the row has none there), in the order `cells` gives the rows."
-  [source]
-  (mapv (fn [r] (let [x (first r)] (when (map? x) (:ref x)))) (:rows ((:records source)))))
+  where the row has none there), in the order `cells` gives the rows. Given a
+  presentation type (`presents`, what the first column's plain values are), a
+  row that begins with a plain value has that value's, marked (\"=egg\")."
+  ([source] (row-refs source nil))
+  ([source presents]
+   (mapv (fn [r] (let [x (first r)]
+                   (cond (map? x) (:ref x)
+                         presents (value-ref x))))
+         (:rows ((:records source))))))
 
 (def ^:private item-view-prop
   {:type :value :is "views"
-   :doc "a view to show each item by, in place of its link: the name of a component that presents the item's type (\"wine-brief-view\"), or several ([\"wine-brief-view\" \"review-brief\"]) where the items are of more than one kind — each item is shown by the first that is a view of it, and one none of them presents is its link"})
+   :doc "a view to show each item by, in place of its link: the name of a component that presents the item's type (\"wine-brief-view\"), or several ([\"wine-brief-view\" \"review-brief\"]) where the items are of more than one kind — each item is shown by the first that is a view of it, and one none of them presents is its link. Where the component says what its plain values present (:presents), a value is shown the same way, by a view that presents that type"})
 
 (def ^:private tile-sizes "How wide a tile is at least, by name." #{"small" "medium" "large"})
 
@@ -4555,7 +4585,7 @@
                  :columns  {:type :value
                             :doc "what each column is headed, one per column: [\"type\" \"objects\"]; a column with none (nil) is headed by its variable's name"}
                  :views    {:type :value
-                            :doc "a view per column to show its objects by, in place of their links: [nil \"wine-brief-view\"] — the name of a component that presents the object's type, or several ([\"wine-brief-view\" \"review-brief\"]) where a column holds more than one kind; nil leaves the column as it is. An object none of a column's views presents is its link. A table with views is drawn through the document, so it is sorted and shown further only where it is given a :sort slot"}
+                            :doc "a view per column to show its objects by, in place of their links: [nil \"wine-brief-view\"] — the name of a component that presents the object's type, or several ([\"wine-brief-view\" \"review-brief\"]) where a column holds more than one kind; nil leaves the column as it is. An object none of a column's views presents is its link. A column of plain values that says their type (:presents) is shown the same way, by a view that presents that type. A table with views is drawn through the document, so it is sorted and shown further only where it is given a :sort slot: without one it shows its first hundred rows and no more"}
                  :sort     {:type :slot
                             :doc "with :views, the slot that holds how the table is sorted and how far it is shown (\"1 desc\", \"1 desc 200\"): a column's heading and the line under a long table are then commands that put that there, and the order is in the address"})
    :render (fn [ctx {:keys [source title presents columns views sort]} _]
@@ -4575,6 +4605,10 @@
                                                       {:cell  (fn [i ref]
                                                                 (when-let [found (item-view ctx (nth per i nil) ref)]
                                                                   ((:draw found))))
+                                                       ;; a plain value in a column that says its type: a view of that type
+                                                       :value-cell (fn [i v type]
+                                                                     (when-let [found (item-view ctx (nth per i nil) (value-ref v) (type-key type))]
+                                                                       ((:draw found))))
                                                        :order (fn [{:keys [col desc shown total]}]
                                                                 {:head (fn [i]
                                                                          (when slot
@@ -4591,13 +4625,14 @@
    :pane (fn [ctx {:keys [source title presents columns views sort]} _]
            (let [types (when presents (mapv #(when % (name %)) presents))
                  per   (column-views views)
-                 ;; held in a slot, how the table stands is the document's: the pane
-                 ;; carries the rows the drawing shows, in its order, and the gadgets
-                 ;; that change it (its headings, "more") — a port sorts nothing itself
+                 ;; a table with views is the document's to draw: the pane carries the
+                 ;; rows the drawing shows, in its order, and says how it stands — a
+                 ;; port sorts nothing itself. Held in a slot, how it stands can be
+                 ;; changed: the gadgets that do (its headings, "more") come with it
                  slot  (when (and per sort) (name (:name sort)))]
              (cond-> (view-pane source (fn [source]
                                          (let [{:keys [rows order] cols :columns}
-                                               (if slot
+                                               (if per
                                                  (data-cells source types (merge {:limit view-rows} (table-order sort)))
                                                  (data-cells source types))
                                                {:keys [col desc shown total]} order]
@@ -4612,23 +4647,49 @@
                                                      (mapv (fn [row]
                                                              (vec (map-indexed
                                                                    (fn [i cell]
-                                                                     (let [ref   (when (and (map? cell) (not (get cell "value"))) (get cell "object"))
-                                                                           found (item-view ctx (nth per i nil) ref)]
+                                                                     (let [value (and (map? cell) (get cell "value"))
+                                                                           ref   (when (map? cell)
+                                                                                   (if value (value-ref (get cell "object")) (get cell "object")))
+                                                                           found (item-view ctx (nth per i nil) ref
+                                                                                            (when value (type-key (get cell "type"))))]
                                                                        (cond-> cell
                                                                          found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
                                                                    row)))
                                                            rows))}
                                             ;; (a component's own data answers no order: it is as it was)
-                                            (and slot order)
-                                            (assoc "order" (cond-> {"column" col "desc" desc "shown" shown "total" total
-                                                                    ;; a heading: sorted by its column (the other way if it is already)
-                                                                    "heads" (vec (for [i (range (count cols))]
+                                            (and per order)
+                                            (assoc "order" (cond-> {"column" col "desc" desc "shown" shown "total" total}
+                                                             ;; a heading: sorted by its column (the other way if it is already)
+                                                             slot
+                                                             (assoc "heads" (vec (for [i (range (count cols))]
                                                                                    (gadget "push-button"
-                                                                                           :activate ["set-slot" slot (order-value i (and (= i col) (not desc)) nil)])))}
-                                                             (> total shown)
+                                                                                           :activate ["set-slot" slot (order-value i (and (= i col) (not desc)) nil)]))))
+                                                             (and slot (> total shown))
                                                              (assoc "more" (gadget "push-button" :label "more"
                                                                                    :activate ["set-slot" slot (order-value col desc (+ shown view-rows))]))))))))
                title (assoc "title" title))))})
+
+(defn warnings
+  "What a layout says that is well formed and likely not meant -> [{:path
+  :message :warning true} ...]. They are no problems: the document is drawn all
+  the same, and only a check lists them. `layout` is a document's or a
+  composite's, as written (composites are not expanded: each is asked about by
+  itself); `path` is where it is.
+
+  - a `:table` with `:views` and no `:sort` slot: it cannot be sorted and shows
+    only its first rows."
+  [layout path]
+  (letfn [(walk [node path]
+            (when (and (vector? node) (keyword? (first node)))
+              (let [[tag props children] (node-parts node)
+                    path (conj path tag)]
+                (concat
+                 (when (and (= :table tag) (column-views (:views props)) (nil? (:sort props)))
+                   [{:path (conj path :views) :warning true
+                     :message (str "a table with :views and no :sort slot cannot be sorted and shows only its first "
+                                   view-rows " rows: give it :sort, a slot of :ui/state")}])
+                 (apply concat (map-indexed (fn [i c] (walk c (conj path i))) children))))))]
+    (vec (walk layout path))))
 
 (defn- render-as
   "A view drawn by `co.fwoar.moldable.views` as `view` (a timeline, a tree): its
@@ -4753,12 +4814,12 @@
                (view-figure ctx source {:title title :explorer "table"}
                             (fn [source]
                               (let [{:keys [rows]} (cells source (when presents [presents]))
-                                    refs (if names (row-refs source) (repeat nil))]
+                                    refs (if names (row-refs source (type-key presents)) (repeat nil))]
                                 (if (empty? rows)
                                   no-results
                                   (str "<ul class=\"ui-list" (when names " ui-list-views") "\">"
                                        (apply str (map (fn [[head & more] ref]
-                                                         (let [found (item-view ctx names ref)]
+                                                         (let [found (item-view ctx names ref (when (value? ref) (type-key presents)))]
                                                            (str "<li>" (if found ((:draw found)) head)
                                                                 (when (seq more)
                                                                   (str " <span class=\"ui-note\">" (str/join " · " more) "</span>"))
@@ -4769,9 +4830,9 @@
            (let [names (view-names view)]
              (cond-> (view-pane source (fn [source]
                                          (let [{:keys [rows]} (data-cells source (when presents [presents]))
-                                               refs (if names (row-refs source) (repeat nil))]
+                                               refs (if names (row-refs source (type-key presents)) (repeat nil))]
                                            {"items" (vec (map (fn [[head & more] ref]
-                                                                (let [found (item-view ctx names ref)]
+                                                                (let [found (item-view ctx names ref (when (value? ref) (type-key presents)))]
                                                                   (cond-> {"item" head}
                                                                     (seq more) (assoc "note" (vec more))
                                                                     found      (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
