@@ -2186,6 +2186,79 @@
             (is (map? (get-in paned ["root" "presentation"])))
             (is (pos? @p-calls) "panes realizes native presentation map")))))))
 
+(deftest a-slot-holds-a-sequence
+  (adapt!)
+  (let [doc  {:ui/title "Drill" :ui/state {:path nil :who nil}
+              :ui/slots {:path {:type [:person]}}
+              :ui/sources {:people {:query '[:find ?p :where [?p :person/name]]}}
+              :ui/commands {:drill {:doc "Open in the next pane" :args [[:object :entity]] :do [[:drill :path :object]]}}
+              :ui/layout [:stack [:choose {:source :people :slot :path}] [:columns {:slot :path}]]}
+        snap {:db db :schema {}}
+        html (fn [doc state] (:html (ui/render snap doc {:state state})))
+        tree (fn [doc state] (ui/panes snap doc {:state state}))]
+    (testing "the one rule a sequence is written by, in an address"
+      (is (= ["a" "b" "c"] (interact/path-refs "a|b|c")) "an address written before the rule reads as it did")
+      (is (= ["a|b" "c"] (interact/path-refs "a\\|b|c")) "a ref that holds a | is one ref")
+      (is (= ["a\\" "b"] (interact/path-refs "a\\\\|b")))
+      (is (= ["a\\b"] (interact/path-refs "a\\b")) "a \\ before anything else is itself")
+      (is (= ["a" "b"] (interact/path-refs "|a||b|")))
+      (is (= [] (interact/path-refs nil)))
+      (is (= ["a" "b"] (interact/path-refs ["a" "" "b"])) "a vector is the refs already")
+      (is (= "a|b" (interact/path-text ["a" "b"])))
+      (doseq [refs [["a|b" "c"] ["a\\" "|" "\\|"] ["x\\\\|y"] ["plain"]]]
+        (is (= refs (interact/path-refs (interact/path-text refs))) "what is written is read back")))
+    (testing "the slot says so, and is checked"
+      (is (empty? (ui/check doc nil)))
+      (is (= {:path :person} (ui/sequence-slots doc)))
+      (is (= {} (ui/slot-types doc)) "it holds no one object")
+      (is (= 1 (count (ui/check (assoc doc :ui/slots {:path {:type [:person :year]}}) nil))))
+      (is (= 1 (count (ui/check (assoc doc :ui/slots {:path {:type ["person"]}}) nil))))
+      (is (= [[:ui/layout :stack 1 :columns :slot]]
+             (map :path (ui/check (assoc doc :ui/slots {:path {:type :person}}) nil)))
+          "a drill-down's slot that says it holds one object is refused")
+      (is (empty? (ui/check (dissoc doc :ui/slots) nil)) "a slot that says nothing is as it was"))
+    (testing "in the state it is a vector, however it came; nil while empty"
+      (is (= ["ada" "grace"] (:path (ui/state doc {:path "ada|grace"}))))
+      (is (= ["ada" "grace"] (:path (ui/state doc {:path ["ada" "grace"]}))))
+      (is (= ["a|b"] (:path (ui/state doc {:path "a\\|b"}))))
+      (is (nil? (:path (ui/state doc {:path ""}))))
+      (is (nil? (:path (ui/state doc {}))))
+      (is (= ["ada"] (:path (ui/state (assoc-in doc [:ui/state :path] "ada") {}))) "the document's own beginning too")
+      (is (= "ada|grace" (:path (ui/state (dissoc doc :ui/slots) {:path "ada|grace"}))) "a slot that says nothing holds what it was given")
+      (is (= ["ada" "grace"] (get-in (tree doc {:path "ada|grace"}) ["state" "path"])) "a port is told the vector"))
+    (testing "it is drawn the same from the text and from the vector, declared or not"
+      (let [h (html doc {:path "ada|grace"})]
+        (is (= 2 (count (re-seq #"class=\"ui-pane\"" h))))
+        (is (= h (html doc {:path ["ada" "grace"]})))
+        (is (= h (html (dissoc doc :ui/slots) {:path "ada|grace"})))
+        (is (= h (html (dissoc doc :ui/slots) {:path ["ada" "grace"]})))
+        (is (str/includes? h "data-command=\"[&quot;set-slot&quot;,&quot;path&quot;,&quot;ada&quot;]\"") "closing the second pane puts the path up to it back"))
+      (is (= (get-in (tree doc {:path "ada|grace"}) ["root" "children"])
+             (get-in (tree (dissoc doc :ui/slots) {:path ["ada" "grace"]}) ["root" "children"]))))
+    (testing "a component that knows one value is handed the path's text: a path of one object is that object"
+      (is (str/includes? (html doc {:path ["ada"]}) "<option value=\"ada\" selected"))
+      (is (= (html doc {:path "ada"}) (html doc {:path ["ada"]})))
+      (is (not (str/includes? (html doc {:path ["ada" "grace"]}) " selected"))))
+    (testing "a drill extends it as a vector, from either"
+      (is (= ["a"] (interact/drill nil nil "a")))
+      (is (= ["a" "b"] (interact/drill "a" 0 "b")))
+      (is (= ["a" "b" "c"] (interact/drill ["a" "b"] 1 "c")))
+      (is (= ["a|b" "c"] (interact/drill ["a|b"] 0 "c")) "a ref that holds a | is not split")
+      (is (= ["a|b"] (interact/drill ["a|b" "c"] 1 "a|b")) "and is found again, to rewind to")
+      (is (nil? (interact/drill ["a" "b"] 0 "b"))))
+    (testing "and it goes in the address by the rule, an empty one not at all"
+      (is (= "path=a|b" (str/replace (interact/state-query {"path" ["a" "b"]}) "%7C" "|")))
+      (is (= (interact/state-query {"path" "a|b"}) (interact/state-query {"path" ["a" "b"]})) "as the text always was")
+      (is (= ["a|b" "c"] (interact/path-refs (get (interact/parse-query (interact/state-query {"path" ["a|b" "c"]})) "path"))))
+      (is (= "" (interact/state-query {"path" []}))))
+    (testing "the designer says it: a type in brackets"
+      (let [plain (dissoc doc :ui/slots)
+            typed (ui/edit plain nil ["set-slot-type" "path" "[person]"])]
+        (is (= {:path {:type [:person]}} (:ui/slots typed)))
+        (is (= {:path {:type :person}} (:ui/slots (ui/edit typed nil ["set-slot-type" "path" "person"]))))
+        (is (= {:path {:type [:agent]}} (:ui/slots (ui/edit typed nil ["set-slot-type" "path" "[:agent]"]))))
+        (is (not (contains? (ui/edit typed nil ["set-slot-type" "path" ""]) :ui/slots)))))))
+
 (deftest a-slot-says-what-it-holds
   (let [doc {:ui/title "t"
              :ui/state {:who nil :word nil}

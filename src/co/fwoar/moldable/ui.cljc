@@ -669,11 +669,30 @@
                              (translators-of doc library)))}
            (some? *operations*) (assoc :ops (vec (sort (map str *operations*))))))))
 
+(defn sequence-slots
+  "The slots of a document that say they hold a sequence of a presentation type
+  (`:ui/slots {path {:type [:entity]}}`: a drill-down's path) -> {slot the type
+  each of its items is}."
+  [doc]
+  (into {} (for [[slot d] (when (map? (:ui/slots doc)) (:ui/slots doc))
+                 :let [t (when (map? d) (:type d))]
+                 :when (and (vector? t) (= 1 (count t)) (keyword? (first t)))]
+             [slot (first t)])))
+
+(defn- held
+  "What a slot holds as a component or a query that knows one value is given it:
+  a sequence as its text by the one rule (`interact/path-text` — what such a slot
+  always held, so a path of one object is that object), nil while it is empty;
+  anything else as it is."
+  [v]
+  (if (sequential? v) (not-empty (interact/path-text v)) v))
+
 (defn- object
   "A state value or a translator's object as a query sees it: the entity, when it
   is a node's ref (or an integer eid string); a marked value (\"=egg\"), the value itself."
   [db v]
-  (cond (value? v)  (slot-value v)
+  (cond (sequential? v) (recur db (held v))
+        (value? v)  (slot-value v)
         (string? v) (or (g/entid db v)
                         (when (re-matches #"\d+" v)
                           #?(:clj (Long/parseLong v) :cljs (js/parseInt v 10)))
@@ -755,10 +774,17 @@
 
 (defn state
   "The state a UI is drawn in: the document's slots with their initial values,
-  overridden by `given` ({slot value}) for the slots it declares."
+  overridden by `given` ({slot value}) for the slots it declares. A slot that
+  says it holds a sequence (`sequence-slots`) holds a vector of refs."
   [doc given]
-  (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})]
-    (merge slots (select-keys given (keys slots)))))
+  (let [slots (if (map? (:ui/state doc)) (:ui/state doc) {})
+        held  (merge slots (select-keys given (keys slots)))]
+    ;; a slot that says it holds a sequence holds a vector, however it came: as
+    ;; text from an address (the one rule, `interact/path-refs`) or as a vector
+    ;; from a port; nil while it is empty
+    (reduce (fn [m slot] (if (contains? m slot) (update m slot #(not-empty (interact/path-refs %))) m))
+            held
+            (keys (sequence-slots doc)))))
 
 (defn moment
   "The moment a document is to be drawn as of: what its :ui/as-of slot holds in `state`
@@ -815,8 +841,9 @@
         (for [[slot d] declared
               :let [msg (cond
                           (not (contains? slots slot)) (str "no slot " slot " in :ui/state")
-                          (not (and (map? d) (keyword? (:type d))))
-                          "must be {:type type}: the presentation type the slot holds, a keyword"
+                          (not (and (map? d) (or (keyword? (:type d))
+                                                 (and (vector? (:type d)) (= 1 (count (:type d))) (keyword? (first (:type d)))))))
+                          "must be {:type type}: the presentation type the slot holds, a keyword — or [type], for a slot that holds a sequence of them (a path)"
                           (some #(not (#{:type :doc} %)) (keys d)) "unknown key (known: :doc :type)"
                           (and (contains? d :doc) (not (string? (:doc d)))) ":doc must be a string")]
               :when msg]
@@ -1552,8 +1579,9 @@
         (some #(named-node % name) children)))))
 
 (defn- check-node
-  "`env`: what a node may refer to — :sources, :slots (of :ui/state), :commands."
-  [{:keys [sources slots commands] :as env} path node]
+  "`env`: what a node may refer to — :sources, :slots (of :ui/state), :holds (the
+  slots that say they hold one object of a type -> the type), :commands."
+  [{:keys [sources slots holds commands] :as env} path node]
   (if-not (and (vector? node) (keyword? (first node)))
     [{:path path :message (str "a layout node is a vector starting with a component keyword, not " (pr-str node))}]
     (let [[tag props children] (node-parts node)
@@ -1581,8 +1609,13 @@
                :let [msg (case (:type (spec k))
                            :source  (when (and (keyword? v) (not (contains? sources v)))
                                       (str "no source " v " in :ui/sources"))
-                           :slot    (when (and (keyword? v) (not (contains? slots v)))
-                                      (str "no slot " v " in :ui/state"))
+                           :slot    (cond
+                                      (and (keyword? v) (not (contains? slots v)))
+                                      (str "no slot " v " in :ui/state")
+                                      ;; a path is shown: a slot that says it holds one object is not one
+                                      (and (:sequence (spec k)) (keyword? v) (contains? holds v))
+                                      (str "shows a sequence of objects (a path), and the slot " v " says it holds one "
+                                           (get holds v) ": say :ui/slots {" (name v) " {:type [" (get holds v) "]}}"))
                            :command (when (and (vector? v) (keyword? (first v)) (not (contains? commands (first v))))
                                       (str "no command " (first v)))
                            nil)]
@@ -1940,7 +1973,7 @@
          ;; a misused composite expands into nonsense: report it, not what follows from it
          (empty? expansion)
          (concat
-          (check-node {:sources (:ui/sources expanded) :slots slots :commands (commands-of doc library)}
+          (check-node {:sources (:ui/sources expanded) :slots slots :holds (slot-types doc) :commands (commands-of doc library)}
                       [:ui/layout] (:ui/layout expanded))
           ;; a component's data comes from a node there is, that provides it
           (for [[k src] (:ui/sources expanded)
@@ -2196,7 +2229,7 @@
   "The capability to read one slot of the state: its name, its value, and the
   value drawn as a presentation when it is an object."
   [snapshot state slot type]
-  (let [v (get state slot)]
+  (let [v (held (get state slot))]
     {:name    slot
      :value   v
      ;; the presentation type the document says the slot holds (:ui/slots), if it says
@@ -5397,14 +5430,16 @@
                    empty (str "<p class=\"g-empty\">" (esc empty) "</p>")
                    :else "")))})
 
-(defn path-refs "A path slot's value (refs joined by |) -> the refs." [v]
-  (if (string? v) (vec (remove str/blank? (str/split v #"\|"))) []))
+(def path-refs
+  "A path slot's value -> the refs: a vector as it is, text by the one rule an
+  address holds a sequence by (`co.fwoar.moldable.interact/path-refs`)."
+  interact/path-refs)
 
 (register! :columns
   {:kind :control
    :doc "a drill-down: the path of objects a slot holds, one inspector pane each, left to right"
    :needs #{:inspect}
-   :props {:slot  {:type :slot :required true :doc "the slot holding the path (refs joined by |; the :drill effect extends it)"}
+   :props {:slot  {:type :slot :required true :sequence true :doc "the slot holding the path: a sequence of objects, which the :drill effect extends (:ui/slots {path {:type [:entity]}} says so; in an address the refs are joined by |)"}
            :empty {:type :string :doc "what to say while the path is empty"}}
    :render (fn [{:keys [inspect]} {:keys [slot empty]} _]
              (let [refs (path-refs (:value slot))]
@@ -5421,7 +5456,7 @@
                                          "\" data-command=\""
                                          (attr-json (if (zero? i)
                                                       ["clear-slot" (name (:name slot))]
-                                                      ["set-slot" (name (:name slot)) (str/join "|" (take i refs))]))
+                                                      ["set-slot" (name (:name slot)) (interact/path-text (take i refs))]))
                                          "\">✕</button>"
                                          (inspect-object inspect ref nil) "</div>"))
                                   refs)))
@@ -5437,7 +5472,7 @@
                                              "close" (gadget "push-button" :label "close"
                                                              :activate (if (zero? i)
                                                                          ["clear-slot" slot-name]
-                                                                         ["set-slot" slot-name (str/join "|" (take i refs))]))))
+                                                                         ["set-slot" slot-name (interact/path-text (take i refs))]))))
                                     refs))}
                (empty? refs) (assoc "empty" (or empty "nothing to inspect yet")))))})
 
@@ -5672,7 +5707,11 @@
       "set-slot-type"
       (let [[n t] args
             slot  (kw n)
-            type  (when-not (str/blank? (str t)) (kw (str/trim (str t))))]
+            ;; a type, or [type] for a slot that holds a sequence of them
+            text  (str/trim (str (if (sequential? t) (str "[" (first t) "]") t)))
+            many? (and (str/starts-with? text "[") (str/ends-with? text "]"))
+            text  (if many? (str/trim (subs text 1 (dec (count text)))) text)
+            type  (when-not (str/blank? text) (cond-> (kw text) many? vector))]
         (when-not (contains? (:ui/state doc) slot) (fail (str "no slot " slot)))
         (let [types (if type
                       (assoc-in (:ui/slots doc) [slot :type] type)
