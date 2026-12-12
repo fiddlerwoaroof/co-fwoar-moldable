@@ -20,6 +20,7 @@
     :moldable/address    of a document: the address it is shown at, by the route table
     :moldable/required   of a view or component: the props it must be given
     :moldable/needs      of a component: the capabilities it is granted
+    :moldable/command    of a view: the commands of its own (its :commands)
 
   `schema` is those attributes, for an application to add to its own; and
   `transaction` what there is, read from the store and the registries, for it
@@ -52,6 +53,8 @@
                           ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
      ":moldable/exemplifies" (a "Of a document: the components and views it is an example of (its :ui/exemplifies)."
                                 ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
+     ":moldable/command" (a "Of a view: a command of its own, run only from inside it (command:<view>.<name>)."
+                            ":db/valueType" ":db.type/ref" ":db/cardinality" ":db.cardinality/many")
      ":moldable/address" (a "Of a document: the address it is shown at, by the frame's route table.")
      ":moldable/required" (a "Of a view or component: a prop it must be given."
                              ":db/cardinality" ":db.cardinality/many")
@@ -179,6 +182,12 @@
          (array-map ":moldable/ident" (ident "view" (name tag)) ":moldable/uses" u))
        (for [[n d] docs :let [u (uses (:ui/layout d))] :when (seq u)]
          (array-map ":moldable/ident" (ident "document" n) ":moldable/uses" u))
+       ;; a view's own commands (in the table they are marked with their view)
+       (for [[tag _] views
+             :let [own (vec (for [[cmd spec] (sort-by key cmds) :when (= (name tag) (get spec "view"))]
+                              [":moldable/ident" (ident "command" (str cmd))]))]
+             :when (seq own)]
+         (array-map ":moldable/ident" (ident "view" (name tag)) ":moldable/command" own))
        ;; what a document says it is an example of (:ui/exemplifies)
        (for [[n d] docs
              :let [x (vec (for [t (:ui/exemplifies d) :when (and (keyword? t) (known t))]

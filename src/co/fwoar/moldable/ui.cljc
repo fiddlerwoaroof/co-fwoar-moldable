@@ -2348,15 +2348,55 @@
                   ia       (str (subs html 0 ia) (esc id) (subs html ib))
                   :else    (str (subs html 0 at) " id=\"" (esc id) "\"" (subs html at)))))))))
 
+(def ^:private void-elements
+  "The elements that hold nothing, and so are never closed."
+  #{"area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "source" "track" "wbr"})
+
+(defn- top-tags
+  "The opening tags of the elements at the top of a piece of HTML — those inside
+  no other element of it — as `open-tags` gives them, in order. An element is
+  inside the last one opened and not yet closed; a void element, one closed in its
+  own tag (`/>`) and a script or a style hold none. Plain string code."
+  [html]
+  (let [closings (fn [from to]
+                   (loop [i from n 0]
+                     (let [at (str/index-of html "</" i)]
+                       (if (and at (< at to)) (recur (+ at 2) (inc n)) n))))]
+    (loop [tags (open-tags html) from 0 depth 0 out []]
+      (if-let [{:keys [name at end] :as tag} (first tags)]
+        (let [depth (max 0 (- depth (closings from (- at (count name) 1))))
+              raw?  (contains? #{"script" "style"} name)
+              leaf? (or raw? (contains? void-elements name)
+                        (and (> end at) (= \/ (.charAt html (dec end)))))]
+          (recur (rest tags)
+                 ;; (a script's text is not markup: read on from after its end)
+                 (if raw?
+                   (if-let [c (str/index-of html (str "</" name) end)] (+ c 2) (count html))
+                   end)
+                 (if leaf? depth (inc depth))
+                 (cond-> out (zero? depth) (conj tag))))
+        out))))
+
 (defn- scoped-html
-  "What a node drew, its first element saying the views with a table of their own
-  it is the drawing of (`scope`: innermost first): `data-scope=\"inner outer\"`.
-  A presentation's views are read off the elements it is inside. Nothing drawn,
-  or no scope, nothing changed."
+  "What a node drew, saying the views with a table of their own it is the drawing
+  of (`scope`: innermost first): `data-scope=\"inner outer\"` on every element at
+  the top of it — one, for a component that draws one element; each of them where
+  it drew several side by side, so none is left outside the view. A presentation's
+  views are read off the elements it is inside. An element that says views already
+  (what an inner view drew, put elsewhere) says these after its own, each once.
+  Nothing drawn, or no scope, nothing changed."
   [html scope]
-  (if-let [{:keys [at]} (and (seq scope) (string? html) (first (open-tags html)))]
-    (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))
-    html))
+  (if-not (and (seq scope) (string? html))
+    html
+    ;; (from the last to the first: what is put in moves nothing before it)
+    (reduce (fn [html {:keys [at end]}]
+              (if-let [[a b] (attr-span html at end "data-scope")]
+                (let [has  (set (str/split (subs html a b) #" "))
+                      more (remove has (map esc scope))]
+                  (str (subs html 0 b) (apply str (map #(str " " %) more)) (subs html b)))
+                (str (subs html 0 at) " data-scope=\"" (esc (str/join " " scope)) "\"" (subs html at))))
+            html
+            (reverse (top-tags html)))))
 
 (def ^:private gadget-attributes
   "The attributes by which an element names the command it runs (as the browser's
@@ -2452,8 +2492,13 @@
   (if (empty? scope)
     pane
     (walk/postwalk (fn [x]
-                     (if (and (map? x) (contains? x "object") (contains? x "type"))
-                       (assoc x "views" (into (vec (get x "views")) scope))
+                     (if (and (map? x)
+                              (or (and (contains? x "object") (contains? x "type"))
+                                  ;; an HTML island: its presentations are in its
+                                  ;; markup, where no key can be put on them, so the
+                                  ;; pane says the views for them all
+                                  (and (contains? x "tag") (string? (get x "html")))))
+                       (assoc x "views" (into (vec (get x "views")) (remove (set (get x "views"))) scope))
                        x))
                    pane)))
 
@@ -2549,6 +2594,9 @@
    (fn []
      (let [[tag props children] (node-parts node)
            {:keys [render kind main]} (@registry tag)
+           ;; the views with a table of their own this is drawn inside, innermost
+           ;; first: what it draws elsewhere (a :region) says them
+           env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
                       (scoped-html (record-scope node))
                       (disabled-html (some-> (:disabled env) deref)))
@@ -3064,7 +3112,9 @@
 
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
-  (fn [env] (fn [name html] (vswap! (:regions env) assoc name html) nil)))
+  ;; (what is put elsewhere is no longer inside the elements of the views it was
+  ;; drawn in, so it says them itself: their own translators apply there too)
+  (fn [env] (fn [name html] (vswap! (:regions env) assoc name (scoped-html html (:views env))) nil)))
 
 (capability! :commands
   "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
@@ -5184,9 +5234,18 @@
 (register! :button
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
-           :label   {:type :string :doc "the button's text (default: the command's name)"}}
-   :prepare (fn [_ {:keys [command label]} _]
-              {"gadget" (gadget "push-button" :label (or label (name (first command))) :activate (plain command))})
+           :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}}
+   :needs #{:commands}
+   :prepare (fn [{:keys [commands]} {:keys [command label]} _]
+              (let [n   (name (first command))
+                    cmd (get (commands) n)]
+                {"gadget" (gadget "push-button"
+                                  :label (or label
+                                             ;; a view's own: in the table it is <view>.<name>
+                                             (when-let [v (get cmd "view")]
+                                               (when (str/starts-with? n (str v ".")) (subs n (inc (count v)))))
+                                             n)
+                                  :activate (plain command))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose

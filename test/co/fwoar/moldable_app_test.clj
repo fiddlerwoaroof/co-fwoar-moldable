@@ -627,6 +627,9 @@
                  (q "[:find ?t :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/translator ?t]]")))
           (is (= [["Hail it" "what:item" "describe" "item select -> [\"item-hail.hail\" \"object\"]"]]
                  (q "[:find ?doc ?arg ?fx ?t :where [?c :moldable/ident \"command:item-hail.hail\"] [?c :moldable/doc ?doc] [?c :moldable/arg ?arg] [?c :moldable/effect ?fx] [?c :moldable/translator ?t]]")))
+          (is (= [["command:item-hail.hail"]]
+                 (q "[:find ?i :where [?v :moldable/ident \"view:item-hail\"] [?v :moldable/command ?c] [?c :moldable/ident ?i]]"))
+              "an edge from the view to its command (ticket:5b66bfa3)")
           (is (= "Hail it" (get-in (body (get* "/api/ui/describe")) ["table" "commands" "item-hail.hail" "doc"]))
               "and in the table of a document the server draws"))
         (is (some #{"type"} (map first (q "[:find ?s :where [?d :moldable/ident \"document:browse\"] [?d :moldable/slot ?s]]"))))

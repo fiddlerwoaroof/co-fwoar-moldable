@@ -181,10 +181,13 @@
   finds them, at the top level) and whose `onto` is a type of the target ->
   [{:t translator} ...], best first — the more specific `onto` breaking a tie the
   dragged object's own order leaves. None: the target is no place to drop it."
-  [env dragged {:keys [type value? also]}]
+  [env dragged {:keys [type value? also views]}]
   (let [onto (ancestors-of (:table env) type value? also)
-        at   (fn [t] (first (keep-indexed (fn [i a] (when (= a (get t "onto")) i)) onto)))]
+        at   (fn [t] (first (keep-indexed (fn [i a] (when (= a (get t "onto")) i)) onto)))
+        ;; a view's own applies inside the view: where it is let go as where it came from
+        in?  (fn [t] (or (nil? (get t "view")) (some #{(get t "view")} views)))]
     (->> (applicable (assoc env :context "command") dragged "drop")
+         (filter (fn [{:keys [t]}] (in? t)))
          (keep-indexed (fn [i {:keys [t] :as hit}] (when-let [d (at t)] [i d hit])))
          (sort-by (fn [[i d]] [i d]))
          (mapv #(nth % 2)))))
@@ -193,9 +196,12 @@
   "Could something be dropped on presentation `target`: does a translator of the
   :drop gesture name one of its types as `onto`? (What is dragged is known only
   when it is dropped; this says where to offer a drop at all.)"
-  [table {:keys [type value? also]}]
+  [table {:keys [type value? also views]}]
   (let [onto (set (ancestors-of table type value? also))]
-    (boolean (some #(and (= "drop" (get % "gesture")) (onto (get % "onto"))) (get table "translators")))))
+    (boolean (some #(and (= "drop" (get % "gesture")) (onto (get % "onto"))
+                         ;; a view's own: only a target drawn inside the view
+                         (or (nil? (get % "view")) (some #{(get % "view")} views)))
+                   (get table "translators")))))
 
 (defn label
   "What a translator does, in words."
