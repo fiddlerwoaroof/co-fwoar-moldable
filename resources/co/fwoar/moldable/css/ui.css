@@ -1233,19 +1233,19 @@ html:has(> body .ud) {
   color: var(--ink-soft);
 }
 
-/* a drop target for sources (the :upload gadget): files are held until its
-   button issues the upload command */
-.ui-upload {
+/* files to give a command (the :files gadget): a drop target that is also the
+   chooser's label, the files held listed under it, and what became of them */
+.ui-files {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-  align-items: stretch;
-  max-width: 40rem;
+  gap: 0.4rem;
 }
-.ui-drop {
+.ui-files-drop {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0.6rem;
   min-height: 9rem;
   padding: 1rem;
   border: 2px dashed var(--rule);
@@ -1255,29 +1255,46 @@ html:has(> body .ud) {
   cursor: pointer;
   text-align: center;
 }
-.ui-drop.ui-drop-over {
+.ui-files.ui-files-over .ui-files-drop {
   border-color: var(--ink);
   color: var(--ink);
 }
-.ui-drop-files {
+.ui-files-list {
   margin: 0;
   padding-left: 1.2rem;
   font-size: 0.78rem;
 }
-.ui-drop-files:empty {
+.ui-files-list:empty,
+.ui-files-said:empty {
   display: none;
+}
+.ui-files-said {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+@media (pointer: coarse) {
+  .ui-files-choose {
+    min-height: 2.75rem;
+    padding: 0.6rem 1rem;
+    font-size: 1rem;
+  }
+}
+/* the wiki's upload box (components/upload.edn): the files, a name and a note, and
+   its button */
+.ui-upload {
+  max-width: 40rem;
 }
 .ui-upload textarea,
 .ui-upload input[type="text"] {
   width: 100%;
   box-sizing: border-box;
 }
-.ui-upload .ui-button {
+.ui-upload > .ui-button {
   align-self: flex-start;
 }
-.ui-upload-status {
-  font-size: 0.72rem;
-  color: var(--ink-soft);
+.ui-upload p:empty {
+  display: none;
 }
 
 /* a sheet: a surface over the UI (the :dialog component; a command asking for its

@@ -1,0 +1,11 @@
+;; Files, chosen to give a command. It :edits the kind of value "files" — what a command's
+;; argument may say it is (`[:files :any "files"]`) — so wherever files are asked for (an
+;; :acceptor of "files", the sheet a command's signature makes) they are asked for here: a
+;; drop target and the platform's chooser (the :files gadget). Whoever draws it holds the
+;; files themselves; what it gives is their names, one a line.
+{:doc     "files, dropped or chosen with the platform's chooser, to give a command"
+ :edits   "files"
+ :title   "Files"
+ :value   :chosen
+ :sources {:chosen {:from :files :relation :value}}
+ :layout  [:files {:as :files}]}

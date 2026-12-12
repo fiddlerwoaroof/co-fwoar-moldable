@@ -1,0 +1,12 @@
+;; A kind of value some view edits — what an :acceptor asks for (its :type, a prop that
+;; says it holds an "accepted-kind"). It completes among the kinds the views of the graph
+;; edit (:moldable/edits) and accepts nothing else: a value is asked for only as some view
+;; accepts it, so the designer offers no other.
+{:doc     "a kind of value some view edits: what can be asked for"
+ :edits   "accepted-kind"
+ :title   "Kind of value"
+ :props   {:value {:type :string :doc "the kind as it stands"}}
+ :value   :chosen
+ :sources {:kinds  {:query [:find ?k :where [?v :moldable/edits ?k]]}
+           :chosen {:from :kind :relation :value}}
+ :layout  [:field {:as :kind :source :kinds :strict true :value [:prop :value]}]}

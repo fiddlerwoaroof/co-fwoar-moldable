@@ -13,6 +13,7 @@
     :moldable/doc        what it is for
     :moldable/component-kind  of a component: container, view, text, control, island, behaviour
     :moldable/presents   of a view: the type whose objects it shows
+    :moldable/edits      of a view: the kind of value it edits
     :moldable/builtin    true of a document or view the application comes with
     :moldable/internal   true of a UI document that is an internal template rather than a destination
     :moldable/uses       of a document or view: the components its layout is made of
@@ -45,6 +46,7 @@
      ":moldable/doc"   (a "What it is for.")
      ":moldable/component-kind" (a "Of a component: container, view, text, control, island or behaviour.")
      ":moldable/presents" (a "Of a view: the type whose objects it shows.")
+     ":moldable/edits" (a "Of a view: the kind of value it edits, wherever one of that kind is edited or asked for.")
      ":moldable/builtin"  (a "true of a document or a view the application comes with, where it has not made its own.")
      ":moldable/internal" (a "true of a UI document that is an internal template or view host rather than a standalone destination.")
      ":moldable/uses"  (a "Of a document or a view: the components its layout is made of."
@@ -151,11 +153,12 @@
                  ":moldable/prop" (vec (map name (sort (keys props))))
                  ":moldable/required" (required props)
                  ":moldable/provides" (vec (map name (sort (keys provides))))))
-       (for [[tag {when-q :when :keys [doc title presents props sources]}] views]
+       (for [[tag {when-q :when :keys [doc title presents props sources edits]}] views]
          (entity "view" (name tag) title
                  ":moldable/title" title
                  ":moldable/doc" doc
                  ":moldable/presents" (when presents (name presents))
+                 ":moldable/edits" (when (string? edits) edits)
                  ":moldable/when" (when when-q (pr-str when-q))
                  ":moldable/prop" (vec (map name (sort (keys props))))
                  ":moldable/required" (required props)

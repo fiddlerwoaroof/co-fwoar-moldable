@@ -21,6 +21,7 @@
   (:require [co.fwoar.moldable.cut :as cut]
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.dom :as dom]
+            [co.fwoar.moldable.files]
             [co.fwoar.moldable.ui :as ui]
             [shadow.cljs.modern :refer [js-await]]))
 

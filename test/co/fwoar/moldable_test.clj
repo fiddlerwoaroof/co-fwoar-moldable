@@ -1300,6 +1300,66 @@
     (is (not-any? #(= [:edit] (:path %)) (ui/check-components)))
     (is (= :container (:kind (@ui/registry :edit))))))
 
+(deftest a-value-is-asked-for-by-an-acceptor-of-its-kind
+  (adapt!)
+  (let [snap {:db db :schema {}}
+        files (ui/parse (slurp (clojure.java.io/resource "co/fwoar/moldable/app/ui/components/files-chooser.edn")))
+        kinds (ui/parse (slurp (clojure.java.io/resource "co/fwoar/moldable/app/ui/components/kind-chooser.edn")))
+        lib  {:files-chooser files
+              :kind-chooser kinds
+              ;; a view that accepts a command where it stands: its own button for it
+              :giving {:doc "files given, with a note" :accepts :give :title "Give"
+                       :props {}
+                       :args {:files :chosen-files :note :why}
+                       :sources {:chosen-files {:from :chosen :relation :value}
+                                 :why          {:from :note :relation :value}}
+                       :layout [:stack
+                                [:acceptor {:type "files" :as :chosen :label "Files"}]
+                                [:field {:as :note :label "note"}]
+                                [:button {:command [:give]}]]}
+              ;; and one that asks for the same in a sheet
+              :give-values {:doc "a note" :accepts :give :title "Give" :props {}
+                            :args {:note :why} :sources {:why {:from :note :relation :value}}
+                            :layout [:field {:as :note}]}}
+        doc  {:ui/title "t"
+              :ui/commands {:give {:doc "Give files" :args [[:files :any "files"] [:note :any]] :do [[:set :note :note]]}}
+              :ui/state {:note nil}
+              :ui/layout [:stack [:giving]]}
+        opts {:library lib :state (:ui/state doc)}
+        html (:html (ui/render snap doc opts))]
+    (testing "expanded, it is the view that edits its kind, named for it, holding nothing and running nothing"
+      (is (empty? (ui/check doc lib)))
+      (let [node (->> (tree-seq vector? seq (:ui/layout (:doc (ui/expand doc lib))))
+                      (filter #(and (vector? %) (= :acceptor (first %)))) first)]
+        (is (= [:acceptor {:type "files" :label "Files" :live "chosen/value"} [:files {:as :chosen}]] node))))
+    (testing "drawn: the files gadget under its name, and the button told where the view holds the command's arguments"
+      (is (str/includes? html "<div class=\"ui-acceptor\" data-acceptor-live=\"chosen/value\"><span class=\"ui-label\">Files</span><div class=\"ui-files\" data-files=\"chosen/value\">"))
+      (is (str/includes? html "<input type=\"hidden\" data-live=\"chosen/value\" value=\"\" />"))
+      (is (str/includes? html "data-follows=\"chosen/files\" data-rows=\"files\""))
+      (is (str/includes? html (str "<button class=\"ui-button\" data-accept-command=\"[&quot;give&quot;]\""
+                                   " data-accept-args=\"{&quot;files&quot;:&quot;chosen/value&quot;,&quot;note&quot;:&quot;note/value&quot;}\">give</button>"))))
+    (testing "a port is told the same: what the acceptor's child holds what is chosen under, and each argument's place in order"
+      (let [tree (ui/panes snap doc opts)
+            nodes (->> (tree-seq coll? seq (get tree "root")) (filter map?))
+            acceptor (first (filter #(= "acceptor" (get % "tag")) nodes))
+            button (first (filter #(= "button" (get % "tag")) nodes))]
+        (is (empty? (get tree "problems")))
+        (is (= ["chosen/value" "files" "Files"] (map acceptor ["accepts" "kind" "label"])))
+        (is (= {"class" "file-chooser" "label" "Drop files here" "button" "Choose files…"
+                "live" "chosen/value" "list" "chosen/files" "said" "chosen/said"}
+               (get-in acceptor ["children" 0 "gadget"])))
+        (is (= [{"arg" "files" "live" "chosen/value"} {"arg" "note" "live" "note/value"}]
+               (get-in button ["gadget" "accept"])))))
+    (testing "a view with its own button for the command is no sheet's: the sheet is asked by the other"
+      (is (= :give-values (first (ui/accepting lib :give)))))
+    (testing "only a kind some view edits can be asked for: no field stands in for one"
+      (let [bad (assoc doc :ui/layout [:acceptor {:type "no-such" :as :x}])]
+        (is (= [[:ui/layout :acceptor :type]] (map :path (ui/check bad lib))))
+        (is (str/includes? (:message (first (ui/check bad lib))) "no view accepts a value of the kind \"no-such\""))))
+    (testing "its :type says it holds a kind that can be accepted: the designer offers the kind chooser for it"
+      (is (= "accepted-kind" (get-in @ui/registry [:acceptor :props :type :is])))
+      (is (= :kind-chooser (first (ui/editing lib "accepted-kind")))))))
+
 (deftest an-edit-reads-its-value-from-a-source
   (adapt!)
   (let [snap {:db db :schema {}}

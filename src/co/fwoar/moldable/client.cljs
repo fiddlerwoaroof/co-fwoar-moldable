@@ -23,6 +23,7 @@
   (:require [clojure.string :as str]
             [shadow.cljs.modern :refer [js-await]]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
+            [co.fwoar.moldable.files :as files]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.grid]
@@ -1943,6 +1944,100 @@
                      (remember! dragged)
                      (run-command! command {"object" dragged "target" p} (:el p)))))))))
 
+;; ------------------------------------------------------------ files held
+
+(defonce ^{:doc "The files each :files gadget holds, by its live name (what its node is
+  called: `<as>/value`) -> [File ...], in the order they were given. Nothing else
+  finds them: an effect asks for them by the names the gadget gave (`files-named`)."}
+  held-files (atom {}))
+
+(defn- files-live
+  "A :files gadget's other live names, from the one its names are read under
+  (`<as>/value`): what it holds (`<as>/files`) and what was said of them (`<as>/said`)."
+  [live relation]
+  (str (subs live 0 (- (count live) (count "value"))) relation))
+
+(defn- show-files!
+  "Say what a :files gadget holds: its names, one a line, in the box a command
+  reads them from (as a field's text), and each file in the list that follows it."
+  [live]
+  (let [files (get @held-files live [])]
+    (doseq [box ($$ js/document "input[type=hidden][data-live]") :when (= live (dom/data box "live"))]
+      (set! (.-value box) (str/join "\n" (map #(.-name %) files))))
+    (live/publish! (files-live live "files") (mapv (fn [f] [(.-name f) (.-size f)]) files))))
+
+(defn files-said!
+  "Say what became of the files a :files gadget holds (`live`, its names' live
+  name): the line under them follows it."
+  [live text]
+  (live/publish! (files-live live "said") [[(str text)]]))
+
+(defn- hold-files!
+  "Add files dropped on or chosen in a :files gadget to those it holds (one of the
+  same name taken in place of the one held)."
+  [live file-list]
+  (when (and (seq live) file-list)
+    (let [fresh (vec (array-seq file-list))
+          names (set (map #(.-name %) fresh))]
+      (when (seq fresh)
+        (swap! held-files update live (fn [held] (into (vec (remove #(names (.-name %)) held)) fresh)))
+        (show-files! live)
+        (files-said! live "")))))
+
+(defn files-named
+  "The files held under the names a :files gadget gave (its value, one a line) ->
+  {:live (the gadget's live name) :files [File ...]}, of the gadget that holds every
+  one of them; nil where none does."
+  [names]
+  (let [want (vec (distinct names))]
+    (when (seq want)
+      (some (fn [[live files]]
+              (let [by-name (into {} (map (fn [f] [(.-name f) f])) files)]
+                (when (every? by-name want)
+                  {:live live :files (mapv by-name want)})))
+            (sort-by key @held-files)))))
+
+(defn files-holders
+  "The live names of the :files gadgets that hold nothing — where a command given
+  no files says so."
+  []
+  (vec (for [el ($$ js/document "[data-files]")
+             :let [live (dom/data el "files")]
+             :when (empty? (get @held-files live))]
+         live)))
+
+(defn release-files!
+  "Let go of the files a :files gadget holds (they were given to what took them)."
+  [live]
+  (swap! held-files dissoc live)
+  (show-files! live))
+
+(live/drawer! "files" (fn [rows _] (files/list-html rows)))
+(live/drawer! "files-said" (fn [rows _] (files/said-html rows)))
+
+(defn- files-dropped!
+  "A :files gadget is a drop target for files and its chooser's box gives what is
+  chosen: what either gives is held (`hold-files!`), in the one listener's root."
+  [root]
+  (let [zone (fn [ev] (when (owned? (.-target ev) root)
+                        (some-> (.-target ev) target-el (dom/closest "[data-files]"))))
+        files? (fn [ev] (some #{"Files"} (some-> ev .-dataTransfer .-types array-seq)))]
+    (dom/on! root "dragover"
+             (fn [ev]
+               (when-let [z (zone ev)]
+                 (when (files? ev)
+                   (.preventDefault ev)
+                   (dom/class! z "ui-files-over" true)))))
+    (dom/on! root "dragleave"
+             (fn [ev] (when-let [z (zone ev)] (dom/class! z "ui-files-over" false))))
+    (dom/on! root "drop"
+             (fn [ev]
+               (when-let [z (zone ev)]
+                 (when (files? ev)
+                   (.preventDefault ev)
+                   (dom/class! z "ui-files-over" false)
+                   (hold-files! (dom/data z "files") (some-> ev .-dataTransfer .-files))))))))
+
 (defn- after-long-press?
   "Is this the click a finger makes on lifting from a long press? It opened the
   menu; it is not also a click on what was pressed, nor one that closes the menu."
@@ -2126,6 +2221,11 @@
                                                           {"value" (str file)})
                                                     {} picker)))
                              (.catch (fn [e] (pointer-doc! (str "not kept: " (.-message e))))))))
+                     ;; a :files gadget's chooser: what is chosen is held, not sent
+                     (when-let [picker (dom/closest target "input[type=file][data-files-choose]")]
+                       (when-let [z (dom/closest picker "[data-files]")]
+                         (hold-files! (dom/data z "files") (.-files picker))
+                         (set! (.-value picker) "")))
                      (when-let [mem (dom/closest target "select[data-remember]")]
                        (when-not (dom/closest mem "dialog.ui-accepting-values")
                          (try (.setItem js/localStorage (dom/data mem "remember") (.-value mem))
@@ -2220,6 +2320,7 @@
                                            {} gadget)))))))))
       (long-press! root presentation-at)
       (drag-and-drop! root presentation-at)
+      (files-dropped! root)
       (doseq [[_ f] @attached] (f root)))))
 
 (defn hear!

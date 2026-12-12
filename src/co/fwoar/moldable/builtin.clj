@@ -18,7 +18,9 @@
   its card (document-card …) and the small views the list is made of
   (document-brief, component-props, component-examples); and, as the way a kind of
   value is edited (:edits), text-editor (prose: an attribute whose role is text) and
-  object-chooser (another object: an attribute that holds one). An application
+  object-chooser (another object: an attribute that holds one), files-chooser (files
+  given to a command: the :files gadget) and kind-chooser (a kind of value some view
+  edits: what an :acceptor asks for). An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
   :builtin-components); one of its own by the same name takes a document's
   place, and a view of its own that presents the same type under the same title
@@ -46,6 +48,6 @@
                               "document-card" "view-card" "component-card"
                               "command-card" "tx-card"
                               ;; how a kind of value is edited, wherever one is asked for
-                              "text-editor" "object-chooser"]
+                              "text-editor" "object-chooser" "files-chooser" "kind-chooser"]
                            :let [t (text (str "components/" n ".edn"))] :when t]
                        [n t])))

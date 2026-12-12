@@ -1509,24 +1509,82 @@
           (update :sources (fn [m] (into {} (for [[k src] m]
                                              [k (cond-> src (= from (:from src)) (assoc :from as))]))))))))
 
-(declare editing live-name)
+(declare editing live-name accepted-command)
+
+(defn- editor-node
+  "The view that :edits a `kind` of value, as a node named `as` — so the value it
+  holds is read under a name of its own — given `value` where it has a :value
+  prop -> [node relation] (the relation its value is read by), or nil where no
+  view edits the kind (or it says none). What `:edit` and `:acceptor` are both
+  made of."
+  [defs kind as value]
+  (when-let [[tag d] (when (and (string? kind) (seq kind)) (editing defs kind))]
+    (when-let [relation (:relation (get (:sources d) (:value d)))]
+      [[tag (cond-> {:as as} (and (contains? (:props d) :value) (some? value)) (assoc :value value))]
+       relation])))
 
 (defn- edit-in-place
   "An `[:edit {:is kind :value v :command c}]` node made whole: its child is the
-  view that :edits that kind of value — named, so the value it holds is read under
-  a name of its own — or, where no view edits the kind (or it says none), a
-  `:field`; and the node says the live name that value is read under (`:live`).
-  `as` is the name: the node's own `:as`, else one made for it. -> the node.
-  With `:current` (a source) the view's value is that source's first, read when
-  it is drawn (`[:source name]`), not text written here."
+  view that :edits that kind of value (`editor-node`) — or, where no view edits
+  the kind (or it says none), a `:field`; and the node says the live name that
+  value is read under (`:live`). `as` is the name: the node's own `:as`, else one
+  made for it. -> the node. With `:current` (a source) the view's value is that
+  source's first, read when it is drawn (`[:source name]`), not text written here."
   [props defs as]
   (let [value   (if (keyword? (:current props)) [:source (:current props)] (:value props))
-        [tag d] (when (and (string? (:is props)) (seq (:is props))) (editing defs (:is props)))
-        relation (when d (:relation (get (:sources d) (:value d))))
-        child   (if (and d relation)
-                  [tag (cond-> {:as as} (and (contains? (:props d) :value) (some? value)) (assoc :value value))]
-                  [:field (cond-> {:as as} (some? value) (assoc :value value))])]
-    [:edit (-> props (dissoc :as) (assoc :live (live-name as (or relation :value)))) child]))
+        [child relation] (or (editor-node defs (:is props) as value)
+                             [[:field (cond-> {:as as} (some? value) (assoc :value value))] :value])]
+    [:edit (-> props (dissoc :as) (assoc :live (live-name as relation))) child]))
+
+(defn- acceptor-node
+  "An `[:acceptor {:type kind :as name}]` node made whole: its child is the view
+  that :edits that kind of value (`editor-node`, as an `:edit`'s is), given no
+  value and running no command, and the node says the live name what is chosen
+  is read under (`:live`) — the instance's name, so another view's source
+  `{:from <name> :relation …}` reads it. -> the node, or nil where no view edits
+  the kind: a value is asked for only as some view accepts it (no field stands
+  in)."
+  [props defs as]
+  (when-let [[child relation] (editor-node defs (:type props) as nil)]
+    [:acceptor (-> props (dissoc :as) (assoc :live (live-name as relation))) child]))
+
+(defn- accepted-reads
+  "Where a view that :accepts a command reads each argument it supplies: {argument
+  live-name}, from its `:args` and the sources they name — a node of an instance
+  named `named` read under the instance's name (`instance-name`) where `inner` (the
+  view's own node names) has it."
+  [d named inner]
+  (into {} (for [[arg src] (:args d)
+                 :let [{:keys [from relation]} (get (:sources d) src)]
+                 :when (and from relation)]
+             [(name arg) (live-name (if (and named (contains? inner from)) (instance-name named from) from)
+                                    relation)])))
+
+(defn- own-buttons
+  "A layout with each `:button` naming `command` told where the view it is in holds
+  the command's arguments (`:accept`, {argument live-name}): pressed, it accepts the
+  command there, as a sheet's button does."
+  [node command reads]
+  (if-not (and (vector? node) (keyword? (first node)))
+    node
+    (let [[tag props kids] (node-parts node)
+          props (cond-> props
+                  (and (= :button tag) (sequential? (:command props))
+                       (= (name command) (some-> (first (:command props)) name)))
+                  (assoc :accept reads))]
+      (into (if (seq props) [tag props] [tag]) (map #(own-buttons % command reads) kids)))))
+
+(defn issues-own?
+  "Does a view that :accepts a command have a button of its own for it? Then it
+  is drawn where it stands, in a page, and is no sheet's."
+  [d]
+  (when-let [{:keys [command]} (accepted-command d)]
+    (boolean (some (fn [node]
+                     (and (vector? node) (= :button (first node))
+                          (let [[_ props] (node-parts node)]
+                            (and (sequential? (:command props))
+                                 (= (name command) (some-> (first (:command props)) name))))))
+                   (tree-seq vector? (fn [n] (nth (node-parts n) 2)) (:layout d))))))
 
 (defn expand
   "Replace every composite instance in a document's layout with what it is made
@@ -1582,7 +1640,12 @@
                                 ;; a named instance: its nodes' data is read under its name
                                 (and named (contains? inner (:from src))) (update :from #(instance-name named %))))))
                   (let [scoped? (own-table? d)
-                        out     (-> (cond-> (:layout d) scoped? (scope-commands tag d defs))
+                        ;; a view that accepts a command and has its own button for it:
+                        ;; the button is told where the view holds each argument
+                        accepted (when (and (issues-own? d) (seq (:args d))) (:command (accepted-command d)))
+                        out     (-> (cond-> (:layout d)
+                                      accepted (own-buttons accepted (accepted-reads d named (or inner (node-names (:layout d)))))
+                                      scoped? (scope-commands tag d defs))
                                     (local-sources rename defs)
                                     (substitute values)
                                     (cond-> named (name-nodes named))
@@ -1602,6 +1665,17 @@
                   (-> (edit-in-place props defs as)
                       (walk (pop path) depth nil epath)
                       mark))
+
+                ;; a value asked for: the view that edits that kind of value, and only
+                ;; that — a kind no view accepts is a problem, not a field
+                (and (= :acceptor tag) (empty? kids) (not (:live props)))
+                (let [as (if (keyword? (:as props)) (:as props) (keyword (str "acceptor-" (vswap! counter inc))))]
+                  (if-let [node (acceptor-node props defs as)]
+                    (-> node (walk (pop path) depth nil epath) mark)
+                    (do (problem! (conj path :type)
+                                  (str "no view accepts a value of the kind " (pr-str (:type props))
+                                       " (none :edits it)"))
+                        [:stack])))
 
                 :else
                 (let [kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
@@ -3950,11 +4024,17 @@
     {:keys [button-class]}]
    (case class
      "push-button"
-     (let [attr (cond (get g "submit") "data-submit-command"
+     (let [accept (get g "accept")
+           attr (cond (get g "submit") "data-submit-command"
                       (get g "form")   "data-form-command"
+                      accept           "data-accept-command"
                       :else            "data-command")]
-       (str "<button class=\"" (esc (or button-class "ui-button")) "\" " attr "=\"" (attr-json activate) "\">"
-            (esc label) "</button>"))
+       (str "<button class=\"" (esc (or button-class "ui-button")) "\" " attr "=\"" (attr-json activate) "\""
+            ;; (a view that accepts the command holds its arguments: where, by name)
+            (when accept
+              (str " data-accept-args=\""
+                   (attr-json (into (sorted-map) (for [{:strs [arg live]} accept :when live] [arg live]))) "\""))
+            ">" (esc label) "</button>"))
 
      ("text-field" "text-area")
      (let [area?  (= "text-area" class)
@@ -4922,6 +5002,24 @@
                (string? value)   (assoc "value" value)
                label             (assoc "label" label))))})
 
+(register! :acceptor
+  {:kind :container
+   :doc "a value of a kind asked for, through the view that edits that kind: [:acceptor {:type \"files\" :as :chosen}] shows the view that :edits a \"files\", holding nothing yet and running no command, and offers what is chosen in it under its name, as any component's data is read ({:from :chosen :relation :value}: an argument of a view that :accepts a command). Where an :edit changes a value that stands, this asks for a new one. Only a kind some view edits can be asked for: there is no plain field in its place. It takes no children: the view is put in it when the document is expanded"
+   :props {:type  {:type :string :required true :is "accepted-kind" :doc "the kind of value asked for: what the view that :edits it is found by — one that some view edits"}
+           :label {:type :string :doc "a label before it"}
+           :live  {:type :string :doc "the live name what is chosen is read under: the framework's own, set when the document is expanded (name the node with :as to choose it)"}}
+   :render (fn [{:keys [draw]} {:keys [label live]} children]
+             (str "<div class=\"ui-acceptor\"" (when live (str " data-acceptor-live=\"" (esc live) "\"")) ">"
+                  (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                  (apply str (map draw children))
+                  "</div>"))
+   ;; for a port: the name its child holds what is chosen under (\"accepts\")
+   :pane (fn [_ {:keys [label live type]} _]
+           (cond-> {}
+             live         (assoc "accepts" live)
+             (string? type) (assoc "kind" type)
+             label        (assoc "label" label)))})
+
 (defn- option-value
   "What a row's first column is as an option's value: an entity its ref, anything
   else as it is written."
@@ -5100,7 +5198,9 @@
   [tag definition], or nil. `ui`: the document the command is run in, where the
   port says — a view that accepts that document's own command (`:accepts
   {:command <name> :ui <document>}`) comes before one that accepts the name
-  alone, and is found for no other document. Of two, the first by tag."
+  alone, and is found for no other document. Of two, the first by tag. A view
+  with a button of its own for the command (`issues-own?`) is drawn where it
+  stands, and is never a sheet's."
   ([library command] (accepting library command nil))
   ([library command ui]
    (when (seq (some-> command name))
@@ -5108,7 +5208,7 @@
            ui      (some-> ui name not-empty keyword)
            views   (for [[tag d] (sort-by key library)
                          :let [a (accepted-command d)]
-                         :when (= command (:command a))]
+                         :when (and (= command (:command a)) (not (issues-own? d)))]
                      [tag d (:ui a)])
            found   (or (when ui (first (filter (fn [[_ _ of]] (= ui of)) views)))
                        (first (filter (fn [[_ _ of]] (nil? of)) views)))]
@@ -5715,20 +5815,28 @@
                 "</label>"))})
 
 (register! :button
-  {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing"
+  {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing — or, in a view that :accepts the command, read where the view holds them"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
-           :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}}
+           :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}
+           :accept  {:type :value :doc "where the view it is in holds the command's arguments, {argument live-name}: the framework's own, set when the document is expanded for a button in a view that :accepts its command"}}
    :needs #{:commands}
-   :prepare (fn [{:keys [commands]} {:keys [command label]} _]
+   :prepare (fn [{:keys [commands]} {:keys [command label accept]} _]
               (let [n   (name (first command))
-                    cmd (get (commands) n)]
+                    cmd (get (commands) n)
+                    ;; the arguments it lacks, in the command's order, each with where
+                    ;; the view holds it (none: asked for as any is)
+                    reads (when (map? accept)
+                            (vec (for [[arg] (drop (dec (count command)) (get cmd "args"))]
+                                   (cond-> {"arg" (name arg)}
+                                     (get accept (name arg)) (assoc "live" (get accept (name arg)))))))]
                 {"gadget" (gadget "push-button"
                                   :label (or label
                                              ;; a view's own: in the table it is <view>.<name>
                                              (when-let [v (get cmd "view")]
                                                (when (str/starts-with? n (str v ".")) (subs n (inc (count v)))))
                                              n)
-                                  :activate (plain command))}))
+                                  :activate (plain command)
+                                  :accept reads)}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 (register! :choose
