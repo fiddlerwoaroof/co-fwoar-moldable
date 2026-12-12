@@ -779,6 +779,47 @@
                                                opts])))))
       (.then (fn [out] (get out "result")))))
 
+(defn- choice-of
+  "The choice a field that accepts only what it offers (data-strict) holds -> a
+  promise of the value what was typed names, nil where it names none (or more
+  than one), or the field is empty. What a field offers is its datalist's
+  options; one that holds only some of them (data-complete-q) is settled by the
+  store, among all of them."
+  [el]
+  (let [typed (.-value el)
+        local (fn []
+                (interact/resolve-option
+                 (for [o (some-> (.-list el) (.-options) array-seq)]
+                   {"value" (.-value o) "text" (or (not-empty (.-label o)) (.-value o))})
+                 typed))]
+    (cond
+      (str/blank? typed) (js/Promise.resolve nil)
+      (dom/data el "complete-q")
+      (-> (field-options el {"text" typed "limit" 1 "resolve" true})
+          (.then (fn [out] (get out "value")))
+          ;; (not answered: among what it holds)
+          (.catch (fn [_] (local))))
+      :else (js/Promise.resolve (local)))))
+
+(defn- settled-choice!
+  "A field that accepts only what it offers, changed where its choice runs a
+  command (a menu of more than a menu holds; a value edited in place) -> a promise
+  of the value it names — which the field then holds — \"\" where it is empty, or
+  nil where what was typed is none of its choices: it is then marked
+  (aria-invalid) and the line says so."
+  [el]
+  (if (str/blank? (.-value el))
+    (do (.removeAttribute el "aria-invalid") (js/Promise.resolve ""))
+    (-> (choice-of el)
+        (.then (fn [value]
+                 (if (nil? value)
+                   (do (.setAttribute el "aria-invalid" "true")
+                       (pointer-doc! (str "“" (.-value el) "” is not one of the choices"))
+                       nil)
+                   (do (.removeAttribute el "aria-invalid")
+                       (set! (.-value el) value)
+                       value)))))))
+
 (defn- strict-fields-settled!
   "Every field of a sheet that accepts only what it offers (data-strict) holds
   one of its choices — what was typed is replaced by the value it names — or is
@@ -1711,9 +1752,22 @@
                      (when-let [edit (dom/closest target "[data-edit-command]")]
                        (when-let [held (dom/closest target "[data-live]")]
                          (when (and (.contains edit held) (= (dom/data edit "edit-live") (dom/data held "live")))
-                           (run-command! (conj (js->clj (js/JSON.parse (dom/data edit "edit-command")))
-                                               {"value" (.-value held)})
-                                         {} edit))))
+                           (let [run (fn [text]
+                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data edit "edit-command")))
+                                                           {"value" text})
+                                                     {} edit))]
+                             (if (dom/matches? held "input[data-strict]")
+                               (-> (settled-choice! held) (.then (fn [value] (when (some? value) (run value)))))
+                               (run (.-value held)))))))
+                     ;; a menu of more than a menu holds (a field that accepts only what
+                     ;; it offers, naming a command): its command is run with the choice
+                     ;; what was typed names — as a menu's, an option's own value
+                     (when-let [choice (dom/closest target "input[data-choice-command]")]
+                       (-> (settled-choice! choice)
+                           (.then (fn [value]
+                                    (when (seq value)
+                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data choice "choice-command"))) value)
+                                                    {} choice))))))
                      (when-let [control (dom/closest target "[data-value-command]")]
                        (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
                                            ;; text typed into a field is a plain value, tagged as one

@@ -3525,22 +3525,34 @@
          ;; source holds more than is sent with it (\"complete\": the query to ask)
          ;; comes with the first of them and is a gadget typed into: its command asks
          ;; the store for those that fit, and the datalist is drawn again
-         (let [list-id  (when (and live (seq options)) (str "ui-options-" (str/replace (str live) #"[^A-Za-z0-9_-]" "-")))
-               search   (when (and list-id complete (not value-changed)) complete)
+         ;; A field that accepts only what it offers and names a command (a :menu
+         ;; of more than a menu is sent with) runs it with the choice, not with what
+         ;; was typed: the one listener settles it first (data-choice-command).
+         (let [choice?  (boolean (and strict value-changed (seq options)))
+               list-key (when (seq options)
+                          (cond live    (str live)
+                                choice? (str/join "-" (map #(if (map? %) (get % "value") %) value-changed))))
+               list-id  (when list-key (str "ui-options-" (str/replace list-key #"[^A-Za-z0-9_-]" "-")))
+               search   (when (and list-id complete (or choice? (not value-changed))) complete)
                options  (if search (take interact/completion-limit options) options)]
            (str "<input type=\"text\""
                 live-a
                 (cond value-changed     (str " value=\"" (esc (str value)) "\"")
                       (seq (str value)) (str " value=\"" (esc (str value)) "\""))
                 (when list-id (str " list=\"" (esc list-id) "\""))
-                (when (and live strict) " data-strict=\"1\"")
+                (when (and strict (or live choice?)) " data-strict=\"1\"")
+                ;; what it holds decides what a sheet asks beside it: changed, its
+                ;; command has the sheet made again
+                (when (and live decides (not value-changed))
+                  (str " data-decides=\"1\" data-value-command=\"" (attr-json ["sheet-follow"]) "\""))
                 (when search
                   (str " data-typing-command=\"" (attr-json ["complete-field"]) "\""
                        " data-complete-q=\"" (esc (str (get search "q"))) "\""
                        " data-complete-in=\"" (attr-json (get search "in")) "\""))
-                (if cmd-a
-                  (str cmd-a hint)
-                  (str hint " spellcheck=\"false\" autocomplete=\"off\""))
+                (cond choice? (str " data-choice-command=\"" (attr-json value-changed) "\"" hint
+                                   " spellcheck=\"false\" autocomplete=\"off\"")
+                      cmd-a   (str cmd-a hint)
+                      :else   (str hint " spellcheck=\"false\" autocomplete=\"off\""))
                 " />"
                 (when list-id
                   (str "<datalist id=\"" (esc list-id) "\">" (options-html options) "</datalist>"))))))
@@ -4453,14 +4465,36 @@
   [v]
   (str (if (map? v) (:ref v) v)))
 
+(defn- long-menu?
+  "Is a menu's source more than a menu is sent with (`interact/completion-limit`)?
+  A query's result only: a component's data is all there is, and is not asked for."
+  [source rows]
+  (boolean (and (:text source) (> (count rows) interact/completion-limit))))
+
 (defn- menu-choice
   "What a menu begins on: the first value of `initial` (a source) where it is among
-  `source`'s, else the first row's."
+  `source`'s, else the first row's — of a long source (`long-menu?`: no menu, a
+  field that is searched), nothing."
   [source initial]
   (let [rows   (rows-of source)
         values (map (comp option-value first) rows)
         want   (some-> initial rows-of ffirst option-value)]
-    (or (some #{want} values) (first values))))
+    (or (some #{want} values) (when-not (long-menu? source rows) (first values)))))
+
+(defn- long-menu
+  "The gadget of a menu over more than a menu is sent with: a field that
+  completes among the source's rows and accepts nothing else — sent the first
+  fifty, the rest asked of the store as it is typed (as a :field with a :source
+  that is :strict; `value-changed`, the command a choice runs, for a menu that acts)."
+  [source rows {:keys [value live value-changed]}]
+  (let [options (views/row-options rows)]
+    (gadget "text-field"
+            :value (str (or value ""))
+            :options options
+            :strict true
+            :complete {"q" (:text source) "in" (vec (:inputs source)) "total" (count options)}
+            :value-changed value-changed
+            :live live)))
 
 (register! :menu
   {:kind :view
@@ -4477,7 +4511,9 @@
    :prepare (fn [_ {:keys [source label as initial remember command current]} _]
               (cond-> (view-pane source
                                  (fn [source]
-                                   (let [options (vec (for [[value shown] (rows-of source)]
+                                   (let [rows    (rows-of source)
+                                         long?   (long-menu? source rows)
+                                         options (vec (for [[value shown] (when-not long? rows)]
                                                         {"value" (option-value value)
                                                          "text"  (str (cond (map? shown)  (or (:title shown) (:ref shown))
                                                                             (some? shown) shown
@@ -4488,12 +4524,20 @@
                                                  ;; another choice runs the command with both
                                                  command
                                                  (let [now  (when current (some-> (rows-of current) ffirst option-value))
-                                                       held (when (some #(= now (get % "value")) options) now)]
-                                                   (gadget "option-pane"
-                                                           :value-changed (plain (cond-> command current (conj now)))
-                                                           :options options
-                                                           :none (when-not held "")
-                                                           :value held))
+                                                       held (when (some #(= now (option-value (first %))) rows) now)
+                                                       run  (plain (cond-> command current (conj now)))]
+                                                   (if long?
+                                                     (long-menu source rows {:value held :value-changed run})
+                                                     (gadget "option-pane"
+                                                             :value-changed run
+                                                             :options options
+                                                             :none (when-not held "")
+                                                             :value held)))
+                                                 ;; more than a menu is sent with: a field searched as it is typed
+                                                 long?
+                                                 (long-menu source rows {:value (menu-choice source initial)
+                                                                    :live (when as (live-name as :value))})
+                                                 :else
                                                  (gadget "option-pane"
                                                          :options options
                                                          :value (menu-choice source initial)
@@ -4501,7 +4545,7 @@
                                                          :live (when as (live-name as :value))))})))
                 label (assoc "label" label)))
    :html (fn [{:strs [label] g "gadget"} _ {:keys [as]} _]
-           (str "<label class=\"ui-input ui-select\">"
+           (str "<label class=\"ui-input " (if (= "text-field" (get g "class")) "ui-field" "ui-select") "\">"
                 (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
                 (gadget-html (or g (gadget "option-pane" :options [] :live (when as (live-name as :value)))))
                 "</label>"))})

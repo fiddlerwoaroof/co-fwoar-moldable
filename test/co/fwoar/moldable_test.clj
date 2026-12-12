@@ -1133,6 +1133,64 @@
         (is (nil? (interact/resolve-option options "nobody")))
         (is (nil? (interact/resolve-option options "")))))))
 
+(deftest a-menu-over-a-long-source-is-a-field-that-is-searched
+  ;; ticket:6a2d885c
+  (adapt!)
+  (let [many (d/db-with db (for [i (range 60)]
+                             {:person/id (format "p%02d" i) :person/name (str "Person " (format "%02d" i))
+                              :entity/isa "person"}))
+        doc  {:ui/title "t"
+              :ui/state {:who nil}
+              :ui/sources {:people {:query '[:find ?e :where [?e :entity/isa "person"]]}
+                           :one    {:query '[:find ?e :where [?e :person/id "p41"]]}
+                           :read   {:from :pick :relation :value}
+                           :read2  {:from :begun :relation :value}}
+              :ui/layout [:stack
+                          [:menu {:as :pick :source :people :label "who"}]
+                          [:menu {:as :begun :source :people :initial :one}]
+                          [:menu {:source :people :command [:set-slot :who]}]
+                          [:menu {:source :people :current :one :command [:change "task:a" ":task/owner"]}]
+                          [:table {:source :read}] [:table {:source :read2}]]}
+        q    "[:find ?e :where [?e :entity/isa \"person\"]]"
+        html (fn [db] (:html (ui/render {:db db :schema {}} doc {})))
+        gadgets (fn [db] (->> (tree-seq coll? seq (get (ui/panes {:db db :schema {}} doc {}) "root"))
+                              (filter map?) (keep #(get % "gadget")) vec))
+        h    (html many)
+        few  (d/db-with db [{:person/id "ada" :entity/isa "person"} {:person/id "grace" :entity/isa "person"}])]
+    (is (empty? (ui/check doc nil)))
+    (testing "a source of no more than a menu is sent with: a select of its rows, as it was"
+      (is (= 4 (count (re-seq #"<select" (html few)))))
+      (is (not (str/includes? (html few) "data-complete-q")))
+      (is (= ["option-pane" "option-pane" "option-pane" "option-pane"] (map #(get % "class") (gadgets few)))))
+    (testing "more: no select, but a field that completes among them and accepts nothing else — sent the first fifty"
+      (is (not (str/includes? h "<select")))
+      (is (= (* 4 interact/completion-limit) (count (re-seq #"<option " h))))
+      (is (str/includes? h (str "<label class=\"ui-input ui-field\"><span class=\"ui-label\">who</span>"
+                                "<input type=\"text\" data-live=\"pick/value\" list=\"ui-options-pick-value\" data-strict=\"1\""
+                                " data-typing-command=\"[&quot;complete-field&quot;]\""
+                                " data-complete-q=\"" (str/replace q "\"" "&quot;") "\" data-complete-in=\"[]\"")))
+      (is (not (str/includes? h "Person 57")) "the rest are asked for as it is typed"))
+    (testing "it begins empty — on its :initial where that is one of them, though it was not sent"
+      (is (str/includes? h "<input type=\"text\" data-live=\"begun/value\" value=\"p41\" list=\"ui-options-begun-value\""))
+      (is (str/includes? h "<td>p41</td>") "and provides what it begins on")
+      (is (= 1 (count (re-seq #"<td>" h))) "one that begins empty provides nothing"))
+    (testing "a menu that acts: its command is run with the choice, settled first (not with what was typed)"
+      (is (str/includes? h (str "<input type=\"text\" value=\"\" list=\"ui-options-set-slot-who\" data-strict=\"1\""
+                                " data-typing-command=\"[&quot;complete-field&quot;]\""
+                                " data-complete-q=\"" (str/replace q "\"" "&quot;") "\" data-complete-in=\"[]\""
+                                " data-choice-command=\"[&quot;set-slot&quot;,&quot;who&quot;]\"")))
+      (is (not (str/includes? h "data-value-command")))
+      (is (str/includes? h (str "<input type=\"text\" value=\"p41\" list=\"ui-options-change-task-a--task-owner-p41\" data-strict=\"1\""))
+          "with :current it shows what is held, and the command is given it")
+      (is (str/includes? h "data-choice-command=\"[&quot;change&quot;,&quot;task:a&quot;,&quot;:task/owner&quot;,&quot;p41&quot;]\"")))
+    (testing "a port is told every option, that only they are accepted, and what to ask the store"
+      (let [[a b c d] (gadgets many)]
+        (is (= ["text-field" "text-field" "text-field" "text-field"] (map #(get % "class") [a b c d])))
+        (is (= [60 true {"q" q "in" [] "total" 60} "pick/value" ""] (map #(% a) [#(count (get % "options")) #(get % "strict") #(get % "complete") #(get % "live") #(get % "value")])))
+        (is (= "p41" (get b "value")))
+        (is (= [["set-slot" "who"] nil true] (map c ["value-changed" "live" "strict"])))
+        (is (= [["change" "task:a" ":task/owner" "p41"] "p41"] (map d ["value-changed" "value"])))))))
+
 (deftest a-completing-field-searches-beyond-what-it-holds
   ;; ticket:c425d2f6
   (adapt!)
@@ -1193,10 +1251,12 @@
                                         :picked {:from :chosen :relation :value}}
                               :value   :picked
                               :layout  [:menu {:as :chosen :source :people :label [:prop :label]}]}}
-            class (fn [opts] (get-in (ui/accept-panes snap lib "" {} (merge {:specs [["who" "friend"]] :doc "Pick"} opts))
-                                     ["root" "children" 0 "gadget" "class"]))]
-        (is (= "text-field" (class {})) "the server is not told the document: the default field")
-        (is (= "option-pane" (class {:types {:ui/types {:friend {:isa :person}}}})))))))
+            ;; (the view's menu is over more than a menu holds: it too is a field —
+            ;; ticket:6a2d885c — so the two are told apart by the name the value is held under)
+            live  (fn [opts] (get-in (ui/accept-panes snap lib "" {} (merge {:specs [["who" "friend"]] :doc "Pick"} opts))
+                                     ["root" "children" 0 "gadget" "live"]))]
+        (is (= "arg-0/value" (live {})) "the server is not told the document: the default field")
+        (is (= "arg-0.chosen/value" (live {:types {:ui/types {:friend {:isa :person}}}})))))))
 
 (def ^:private a-person
   "A view that accepts a person: a menu of the people, read under the instance's name."
