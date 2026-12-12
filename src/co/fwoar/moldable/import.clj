@@ -1,6 +1,7 @@
 ;; (the mapping of rows to entities of what was wiki.graph.records)
 (ns co.fwoar.moldable.import
-  "Importing data: the rows of a table — a CSV file, a JSON array of objects, or
+  "Importing data: the rows of a table — a CSV file, a JSON array of objects (or
+  JSON Lines: an object a line), or
   whatever a plugin's reader makes rows of (`reader!`: the events of a calendar
   file) — as entities of the graph, by a *mapping* that says how. No code per kind of data:
   a new table is a new mapping.
@@ -33,6 +34,18 @@
       {\"ns\": \"composer\", \"each\": \"Composers\", \"id\": \"{Composers}\", \"slug\": true,
        \"title\": \"{Composers}\"}
       \":concert/composer\": {\"ref\": \"composer:{Composers}\", \"slug\": true, \"each\": \"Composers\"}
+
+  **Lists in JSON.** A JSON value that is a list is such a cell: one value of each
+  of its elements. Where the elements are objects, `each` gives each one's fields
+  to the spec, named `Column.field`:
+
+      \":issue/blocked-by\": {\"each\": \"dependencies\", \"where\": {\"dependencies.type\": \"blocks\"},
+                           \"ref\": \"issue:{dependencies.depends_on_id}\"}
+
+  **Only some rows.** `\"where\": {\"Column\": \"value\"}` (or a list of values; every
+  column named must match) on an entity makes it only of the rows that match — a
+  file that holds several kinds of thing — and on a spec with `each`, a value only
+  of the elements that match.
 
   A row may make several entities (a purchase and the wine bought). Tables are
   read in order and an entity met again is added to: a later table's value for an
@@ -78,15 +91,28 @@
                                   false false)
             :else          (recur (inc i) (.append field c) row rows false true)))))))
 
+(declare many-sep)
+
 (defn- cell
-  "A JSON value as a cell's text, or nil for nothing: a nested value is its JSON."
+  "A JSON value as a cell's text, or nil for nothing: a list is a cell of several
+  values (one of each element), an object its JSON."
   [v]
-  (cond (nil? v)     nil
-        (string? v)  v
-        (boolean? v) (str v)
-        (integer? v) (str v)
-        (number? v)  (let [d (double v)] (if (== d (Math/rint d)) (str (long d)) (str d)))
-        :else        (json/write-str v :escape-slash false :escape-unicode false)))
+  (cond (nil? v)        nil
+        (string? v)     v
+        (boolean? v)    (str v)
+        (integer? v)    (str v)
+        (number? v)     (let [d (double v)] (if (== d (Math/rint d)) (str (long d)) (str d)))
+        (sequential? v) (when-let [vs (seq (keep cell v))] (str/join many-sep vs))
+        :else           (json/write-str v :escape-slash false :escape-unicode false)))
+
+(defn- json-documents
+  "Every JSON document a text holds, one after another: one, for a JSON file;
+  one a line, for JSON Lines."
+  [^String text]
+  (let [rdr (java.io.PushbackReader. (java.io.StringReader. text) 64)]
+    (loop [docs []]
+      (let [doc (json/read rdr :eof-error? false :eof-value ::end)]
+        (if (= ::end doc) docs (recur (conj docs doc)))))))
 
 (defn- json-objects
   "The rows a JSON document holds: an array of objects, or — in an object — the
@@ -97,6 +123,15 @@
     (map? doc)        (or (some (fn [[_ v]] (when (and (sequential? v) (seq v) (every? map? v)) v)) doc)
                           [doc])
     :else             []))
+
+(defn- json-rows
+  "The rows a JSON text holds: those of its one document, or — where it holds
+  several (JSON Lines) — each document that is an object."
+  [text]
+  (let [docs (json-documents text)]
+    (if (= 1 (count docs))
+      (json-objects (first docs))
+      (filter map? docs))))
 
 ;; A cell that holds several values holds them joined by this (a character no
 ;; text has): what a file repeats, or lists, is one cell of its row.
@@ -140,7 +175,7 @@
          {:columns (vec columns)
           :rows (vec (map-indexed (fn [i pairs] (clean (inc i) pairs)) rows))})
        (= "json" kind)
-       (let [objects (vec (json-objects (json/read-str text)))
+       (let [objects (vec (json-rows text))
              columns (vec (distinct (mapcat keys objects)))]
          {:columns columns
           :rows (vec (map-indexed (fn [i o] (clean (inc i) (for [c columns] [c (cell (get o c))]))) objects))})
@@ -152,11 +187,14 @@
 
 (defn kind-of
   "What a file is, by its name: its extension where there is a reader for it
-  (\"json\", or one a plugin registered), else \"csv\"."
+  (\"json\" — and \"jsonl\" or \"ndjson\", which are read as JSON is — or one a
+  plugin registered), else \"csv\"."
   [file-name]
   (let [ext (second (re-matches #"(?s).*\.([A-Za-z0-9]+)" (str file-name)))
         ext (some-> ext str/lower-case)]
-    (if (or (= "json" ext) (contains? (readers) ext)) ext "csv")))
+    (cond (contains? (readers) ext)          ext
+          (#{"json" "jsonl" "ndjson"} ext) "json"
+          :else                              "csv")))
 
 ;; ------------------------------------------------------------------ mapping
 
@@ -183,6 +221,25 @@
          (map str/trim)
          (remove str/blank?)
          distinct)))
+
+(defn- with-part
+  "A row with one of the values its cell `col` holds in that cell's place; and,
+  where the value is an object (a JSON list of objects), its fields too, each as
+  the column `col.field`."
+  [row col part]
+  (let [fields (when (str/starts-with? part "{")
+                 (try (let [o (json/read-str part)] (when (map? o) o)) (catch Exception _ nil)))]
+    (into (assoc row col part)
+          (for [[k v] fields :let [c (cell v)] :when (some? c)] [(str col "." k) c]))))
+
+(defn- holds?
+  "Whether a row is one a `where` asks for: every column it names holds the
+  value (or one of the values) it gives. No `where` asks for every row."
+  [where row]
+  (every? (fn [[col want]]
+            (let [v (get row col)]
+              (if (sequential? want) (boolean (some #{v} want)) (= v want))))
+          where))
 
 (defn- fill
   "A template with {Column} places filled from a row -> text, or nil when a
@@ -233,9 +290,14 @@
   (cond
     (string? spec)        (one (get row spec))
     ;; one value of each the cell holds: the attribute has many
-    (get spec "each")     (let [col (get spec "each")
-                                vs  (vec (keep #(value (dissoc spec "each" "sep") (assoc row col %) ident)
-                                               (parts row col (get spec "sep"))))]
+    (get spec "each")     (let [{:strs [each sep where]} spec
+                                spec (dissoc spec "each" "sep" "where")
+                                vs   (->> (parts row each sep)
+                                          (map #(with-part row each %))
+                                          (filter #(holds? where %))
+                                          (keep #(value spec % ident))
+                                          distinct
+                                          vec)]
                             (when (seq vs) vs))
     (get spec "ref")      (when-let [ref (fill-ref (get spec "ref") row (get spec "slug"))] [ident ref])
     (get spec "template") (fill (get spec "template") row)
@@ -270,9 +332,10 @@
                                   kvs))))]
     (doseq [{:keys [rows] src :from mapped :entities} tables
             row rows
-            {:strs [ns id attrs each sep] title-template "title" slug? "slug"} mapped
+            {:strs [ns id attrs each sep where] title-template "title" slug? "slug"} mapped
             ;; an entity of each value a cell holds (a composer of each a concert names)
-            row (if each (map #(assoc row each %) (parts row each sep)) [row])
+            row (if each (map #(with-part row each %) (parts row each sep)) [row])
+            :when (holds? where row)
             :let [row-id (when-let [v (fill id row)] (if slug? (slug v) v))]
             :when (seq row-id)]
       (put! (ref ns row-id)

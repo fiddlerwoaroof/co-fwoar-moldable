@@ -126,7 +126,8 @@ is rebuilt from the files.
 
 ## Bringing data in
 
-**Import** takes a CSV or JSON file and shows one row per column. For each you
+**Import** takes a CSV or JSON file (an array of objects, or JSON Lines: an object
+a line) and shows one row per column. For each you
 say:
 
 - whether to **keep** it and what the **attribute** is called;

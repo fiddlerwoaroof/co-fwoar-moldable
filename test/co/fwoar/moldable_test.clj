@@ -164,6 +164,57 @@
                             {"column" "Maker" "attr" "wine/maker" "as" "string" "use" true}
                             {"column" "Year" "attr" ":wine/year" "as" "long" "use" true}]})))))))
 
+(deftest json-lines-lists-and-only-some-rows
+  ;; a file of several kinds of thing, one JSON object a line; a list is a cell of several
+  ;; values, and a list of objects gives each one's fields to what is made of it
+  (let [imp   (fn [sym] @(requiring-resolve (symbol "co.fwoar.moldable.import" (name sym))))
+        sep   (imp 'many-sep)
+        shape {:ident ":object/id" :always (fn [ns] [[":object/type" ns]]) :title ":object/title"}
+        text  (str "{\"_type\":\"memory\",\"key\":\"k1\",\"value\":\"a note\"}\n"
+                   "{\"_type\":\"issue\",\"id\":\"t-1\",\"title\":\"One\",\"priority\":2,\"labels\":[\"ui\",\"docs\"]}\n"
+                   "\n"
+                   "{\"_type\":\"issue\",\"id\":\"t-2\",\"title\":\"Two\",\"labels\":[],"
+                   "\"dependencies\":[{\"depends_on_id\":\"t-1\",\"type\":\"blocks\"},"
+                   "{\"depends_on_id\":\"t-0\",\"type\":\"parent-child\"},"
+                   "{\"depends_on_id\":\"t-3\",\"type\":\"blocks\"}]}\n")
+        t     ((imp 'table) text "json")]
+    (testing "JSON Lines is read a document a line, and a JSON file as it always was"
+      (is (= ["json" "json" "json" "csv"] (mapv (imp 'kind-of) ["a.json" "a.JSONL" "a.ndjson" "a.txt"])))
+      (is (= 3 (count (:rows t))))
+      (is (= ["_type" "key" "value" "id" "title" "priority" "labels" "dependencies"] (:columns t)))
+      (is (= [{"#" "1" "a" "1"} {"#" "2" "a" "2"}] (:rows ((imp 'table) "[{\"a\":1},{\"a\":2}]" "json"))))
+      (is (= [{"#" "1" "a" "1"}] (:rows ((imp 'table) "{\"a\":1}\n" "json"))) "a lone object is one row")
+      (is (= [{"#" "1" "n" "x"}] (:rows ((imp 'table) "{\"rows\":[{\"n\":\"x\"}]}" "json")))))
+    (testing "a list is a cell of several values; an empty one is no cell"
+      (is (= (str "ui" sep "docs") (get-in t [:rows 1 "labels"])))
+      (is (not (contains? (get-in t [:rows 2]) "labels")))
+      (is (= 3 (count (str/split (get-in t [:rows 2 "dependencies"]) (re-pattern sep))))))
+    (testing "an entity is made only of the rows its `where` asks for; `each` over a list of objects reads their fields"
+      (let [out ((imp 'entities)
+                 [{:rows (:rows t)
+                   :entities [{"ns" "issue" "id" "{id}" "title" "{title}" "where" {"_type" "issue"}
+                               "attrs" {":issue/priority" {"column" "priority" "as" "long"}
+                                        ":issue/label" {"each" "labels" "ref" "label:{labels}"}
+                                        ":issue/blocked-by" {"each" "dependencies" "where" {"dependencies.type" "blocks"}
+                                                             "ref" "issue:{dependencies.depends_on_id}"}
+                                        ":issue/parent" {"each" "dependencies" "where" {"dependencies.type" ["parent-child"]}
+                                                         "ref" "issue:{dependencies.depends_on_id}"}
+                                        ":issue/edge-kind" {"each" "dependencies" "column" "dependencies.type"}}}
+                              {"ns" "note" "id" "{key}" "where" {"_type" ["memory" "lesson"]} "attrs" {":note/text" "value"}}
+                              {"ns" "edge" "each" "dependencies" "where" {"dependencies.type" "blocks"}
+                               "id" "{id}-{dependencies.depends_on_id}" "attrs" {}}]}]
+                 shape)]
+        (is (= [{":object/id" "note:k1" ":object/type" "note" ":note/text" "a note"}
+                {":object/id" "issue:t-1" ":object/type" "issue" ":object/title" "One"
+                 ":issue/label" [[":object/id" "label:ui"] [":object/id" "label:docs"]] ":issue/priority" 2}
+                {":object/id" "issue:t-2" ":object/type" "issue" ":object/title" "Two"
+                 ":issue/blocked-by" [[":object/id" "issue:t-1"] [":object/id" "issue:t-3"]]
+                 ":issue/edge-kind" ["blocks" "parent-child"]
+                 ":issue/parent" [[":object/id" "issue:t-0"]]}
+                {":object/id" "edge:t-2-t-1" ":object/type" "edge"}
+                {":object/id" "edge:t-2-t-3" ":object/type" "edge"}]
+               out))))))
+
 (deftest a-plugin-reads-another-kind-of-file-and-a-cell-may-hold-several-values
   ;; a format is a reader a plugin registers; what a file repeats or lists is one cell of
   ;; several values, which a mapping makes several values, or several things, of
