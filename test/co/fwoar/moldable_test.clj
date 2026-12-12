@@ -2337,6 +2337,48 @@
               (is (= (:html (ui/render snap doc {:state {:a "ada" :b "ada"}}))
                      (wrap (ui/record->html (:records r3) (fn [u k] (get (collect-html (:records r2) by-uk) [u k])))))))))))))
 
+;; ticket:950f4105 — the cache is shared by every client of a document, so what it keeps
+;; of a record says nothing of what one client held when it was drawn
+(deftest a-cached-record-holds-no-clients-stubs
+  (adapt!)
+  (let [doc   {:ui/title "Rec"
+               :ui/state {:a "ada" :b "grace"}
+               :ui/sources {:qa {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                                 :inputs [[:object [:state :a]]]}
+                            :qb {:query '[:find ?n :in $ ?p :where [?p :person/name ?n]]
+                                 :inputs [[:object [:state :b]]]}}
+               :ui/layout [:stack
+                           [:row
+                            [:table {:source :qa :title "A"}]
+                            [:table {:source :qb :title "B"}]]
+                           [:region {:name "aside"} [:label {:source :qa} "Side:"]]]}
+        snap  {:db db :schema {}}
+        cache (ui/make-output-cache)
+        wrap  #(str "<div class=\"ui-root\">" % "</div>")
+        tokens (fn tokens [rec] (cond-> (into {} (map tokens) (get rec "children"))
+                                  (get rec "token") (assoc (get rec "uid") (get rec "token"))))
+        stubs  (fn stubs [rec] (if (get rec "reuse") [(get rec "uid")] (mapcat stubs (get rec "children"))))
+        moved  {:a "ada" :b "ada"}
+        full   (:html (ui/render snap doc {:state moved}))
+        ;; one client draws, then draws again holding what it was sent: its parents are
+        ;; drawn anew around the stubs of what it holds
+        mine   (tokens (:records (ui/render-records snap doc {:state {:a "ada" :b "grace"} :cache cache})))
+        again  (:records (ui/render-records snap doc {:state moved :cache cache :known-tokens mine}))]
+    (is (seq (stubs again)) "the first client is sent stubs for what it holds")
+    (testing "a client that holds nothing is sent nothing to reuse"
+      (let [{:keys [records regions]} (ui/render-records snap doc {:state moved :cache cache})]
+        (is (empty? (stubs records)))
+        (is (= full (wrap (ui/record->html records))))
+        (is (= (:regions (ui/render snap doc {:state moved})) regions))))
+    (testing "a client that holds something else is sent stubs for that alone"
+      (let [theirs  {"0.0" (get mine "0.0")}
+            records (:records (ui/render-records snap doc {:state moved :cache cache :known-tokens theirs}))]
+        (is (= ["0.0"] (stubs records)))))
+    (testing "and the first client, asking again, is still sent its own"
+      (let [held    (merge mine (tokens again))
+            records (:records (ui/render-records snap doc {:state moved :cache cache :known-tokens held}))]
+        (is (true? (get records "reuse")))))))
+
 (deftest clim-incremental-redisplay-conformance-and-benchmark
   (adapt!)
   (let [doc {:ui/title "CLIM Benchmark Dashboard"
