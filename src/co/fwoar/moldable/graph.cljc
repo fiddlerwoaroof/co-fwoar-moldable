@@ -618,11 +618,17 @@
         out      (if (some meta? out)
                    out
                    (conj out (assoc stamp :db/id "datomic.tx")))
-        minted   @minted]
-    (when (seq minted)
-      (warn "minted " (count minted) " node(s) with no page: "
-            (str/join ", " (take 8 minted))
-            (when (> (count minted) 8) ", …")))
+        minted   @minted
+        ;; an object the transaction itself describes (an entity map saying more of it than
+        ;; its name) is no dangling reference: only what it names and nothing describes is said
+        described (set (keep (fn [item] (when (and (map? item) (not (meta? item)) (> (count (dissoc item :db/id)) 1))
+                                          (get item ident)))
+                             out))
+        dangling (remove described minted)]
+    (when (seq dangling)
+      (warn "minted " (count dangling) " node(s) with no page: "
+            (str/join ", " (take 8 dangling))
+            (when (> (count dangling) 8) ", …")))
     {:tx       out
      :mint-tx  (mapv mint minted)
      :minted   minted
