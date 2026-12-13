@@ -26,6 +26,7 @@
             [co.fwoar.moldable.files :as files]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.kept :as kept]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.live :as live]
             [co.fwoar.moldable.replay :as replay]
@@ -501,21 +502,42 @@
 ;; renderer (`:view-html`), and the store is asked for its drawing where it has
 ;; not. Neither is a new address or a new drawing of the UI: the tab chosen stays
 ;; what the browser remembers, as it was when every view came drawn.
+;;
+;; What a view was drawn here of is kept (co.fwoar.moldable.kept), under what the
+;; last drawing of the UI said it was made over (its "basis": the graph, the
+;; document, the library, the reader): the UI drawn again over the same, a panel
+;; is drawn from what is kept and nothing is asked; another graph, object or state
+;; is asked for again.
 
 (declare load-applicable!)
 
 (defonce ^{:private true :doc "What a panel drawn here was drawn of: panel -> the object and the state, as text."}
   panel-drawn (js/WeakMap.))
 
-(defonce ^{:private true :doc "How many times the UI has been drawn: what a view drawn here read may be another after each (a fact written, a view molded)."}
+(defonce ^{:private true :doc "How many times the UI has been drawn: where a drawing said no basis, what a view drawn here read may be another after each."}
   drawings (atom 0))
 
+(defonce ^{:private true :doc "The views drawn here, kept: what each was drawn of (`drawn-of`) -> a promise of its panel's HTML (co.fwoar.moldable.kept)."}
+  views-kept (atom kept/none))
+
+(defn- asked-of
+  "What one view of the object an inspector shows is asked for with: the UI, its
+  state, the object and the view."
+  [inspector view]
+  {:name   (:name @rt)
+   :source (or (:source @rt) "")
+   :state  (into {} (remove (comp nil? val) (:state @rt)))
+   :object (dom/data inspector "ref")
+   :view   view
+   :type   (dom/data inspector "type")})
+
 (defn- drawn-of
-  "What a view of the object an inspector shows is drawn of, as text: the object,
-  the state the UI is in, and which drawing of the UI it belongs to."
-  [inspector]
-  (str (dom/data inspector "ref") "\n" @drawings "\n"
-       (js/JSON.stringify (clj->js (into (sorted-map) (remove (comp nil? val) (:state @rt)))))))
+  "What a view of the object an inspector shows is drawn of, as text: the UI, the
+  state it is in, the object, the view, and what the last drawing of the UI was
+  made over — or, where that drawing said nothing of it, which drawing it was."
+  [inspector view]
+  (kept/view-key (assoc (asked-of inspector view)
+                        :basis (or (:basis @rt) (str "drawing " @drawings)))))
 
 (defonce ^{:private true :doc "The request each panel's view was last asked with: panel -> its controller (`dom/supersede!`)."}
   panel-asking (js/WeakMap.))
@@ -524,44 +546,51 @@
   "One view of the object an inspector shows -> a promise of what its panel holds.
   `signal` aborts the request for it."
   [inspector view signal]
-  (let [asked {:name   (:name @rt)
-               :source (or (:source @rt) "")
-               :state  (into {} (remove (comp nil? val) (:state @rt)))
-               :object (dom/data inspector "ref")
-               :view   view
-               :type   (dom/data inspector "type")}]
+  (let [asked (asked-of inspector view)]
     (if-let [f (:view-html @dom/host)]
       (js/Promise.resolve (f (assoc asked :signal signal)))
       (-> (dom/post-json (dom/api "ui-view") (assoc asked :draw true) {:signal signal})
           (.then (fn [out] (get out "html")))))))
 
 (defn- draw-panel!
-  "Draw the view a panel is for, of the object its inspector now shows. A panel
-  asked for again before it came is drawn once, with what was asked last: the
-  request it was first asked with is aborted (and an answer that came all the
-  same is not drawn)."
+  "Draw the view a panel is for, of the object its inspector now shows. Kept, it is
+  drawn from what is kept, and nothing is asked (co.fwoar.moldable.kept); drawn of
+  this already, or on its way, it is left. A panel asked for again before it came is
+  drawn once, with what was asked last: the request it was first asked with is
+  aborted (and an answer that came all the same is not drawn)."
   [inspector panel]
-  (let [of (drawn-of inspector)]
-    (when (not= of (.get panel-drawn panel))
+  (let [view (dom/data panel "tab")
+        of   (drawn-of inspector view)]
+    ;; (the drawing of the UI put it back as it came, empty: drawn again)
+    (when-not (and (= of (.get panel-drawn panel)) (not= "1" (dom/data panel "pending")))
       (.set panel-drawn panel of)
-      (when (dom/data panel "pending")
-        (dom/data! panel "pending" "asked")
-        (dom/draw! panel "<p class=\"g-empty ui-waiting\">…</p>"))
-      (-> (busy! (view-html inspector (dom/data panel "tab") (dom/supersede! panel-asking panel)))
-          (.then (fn [html]
-                   ;; (still there, and still wanted of this object in this state)
-                   (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
-                     (.removeAttribute panel "data-pending")
-                     (dom/draw! panel (or html "<p class=\"g-empty\">this view does not apply here</p>")
-                                {:opaque   opaque-selector
-                                 :replaced (fn [el] (hydrate! el true))})
-                     (load-applicable! (or (dom/closest panel ".ui-root") panel)))))
-          (.catch (fn [e]
-                    ;; (aborted: it was asked again, and that one draws it)
-                    (when (and (not (dom/aborted? e)) (.-isConnected panel) (= of (.get panel-drawn panel)))
-                      ;; (asked again the next time its tab is chosen)
-                      (.delete panel-drawn panel)
-                      (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))
+      (let [held (kept/recall @views-kept of)
+            html (or held
+                     (let [p (busy! (view-html inspector view (dom/supersede! panel-asking panel)))]
+                       (swap! views-kept kept/remember of p)
+                       ;; (what failed is not kept: asked again)
+                       (.catch p (fn [_] (swap! views-kept kept/forget of p)))
+                       p))]
+        (when (and (dom/data panel "pending") (not held))
+          (dom/data! panel "pending" "asked")
+          (dom/draw! panel "<p class=\"g-empty ui-waiting\">…</p>"))
+        (-> html
+            (.then (fn [html]
+                     ;; (still there, and still wanted of this object in this state)
+                     (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                       (.removeAttribute panel "data-pending")
+                       (dom/draw! panel (or html "<p class=\"g-empty\">this view does not apply here</p>")
+                                  {:opaque   opaque-selector
+                                   :replaced (fn [el] (hydrate! el true))})
+                       (load-applicable! (or (dom/closest panel ".ui-root") panel)))))
+            (.catch (fn [e]
+                      (when (and (.-isConnected panel) (= of (.get panel-drawn panel)))
+                        ;; (asked again the next time its tab is chosen — or now, where
+                        ;; another panel's request it shared was the one aborted)
+                        (.delete panel-drawn panel)
+                        (if (dom/aborted? e)
+                          (draw-panel! inspector panel)
+                          (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))))
 
 (defn- scrolled
   "Where the window and everything around `el` that scrolls stand: [[scroller top]]."
@@ -727,7 +756,7 @@
   `root` using CLIM keyed reconciliation, hydration, and column scroll alignment.
   (A designer trying its working copy draws the copy again with it.)"
   [root ui]
-  (swap! rt assoc :state (get ui "state"))
+  (swap! rt assoc :state (get ui "state") :basis (get ui "basis"))
   (swap! drawings inc)
   ;; which of its commands that say :when apply in this state
   (when (contains? ui "tested")
@@ -2526,8 +2555,8 @@
 (defn start!
   "Run a drawn UI: its table and state, hydration, the listener, the tested
   translators. `more` is merged into the runtime (a designer's :draw, :source)."
-  [root {:strs [state table tested]} name more]
-  (reset! rt (merge {:name name :table table :state state :context "command" :accepting nil
+  [root {:strs [state table tested basis]} name more]
+  (reset! rt (merge {:name name :table table :state state :basis basis :context "command" :accepting nil
                      :tested {} :holds (get tested "commands" {})
                      :draw nil :source nil :history (replay/create-history)
                      :href (address)}
