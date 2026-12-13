@@ -920,6 +920,8 @@
   [outcome clears held]
   (if-not (contains? #{"shown" "done"} outcome)
     {"release" {} "clear" []}
-    (let [lives   (vec (sort (distinct clears)))
+    ;; (any collection of names: in JavaScript `distinct` takes its first by position,
+    ;; which a set has not — so the names are made a set, then sorted)
+    (let [lives   (vec (sort (set clears)))
           release (into (sorted-map) (for [l lives :let [fs (get held l)] :when (seq fs)] [l (vec fs)]))]
       {"release" release "clear" (vec (remove #(contains? release %) lives))})))
