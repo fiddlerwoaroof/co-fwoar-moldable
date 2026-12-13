@@ -483,6 +483,9 @@
                 ;; back through the command loop on that node's presentation
                 (fn [eid & [ev]] (node-click! fig eid ev)))]
        (when (and res (.-then res))
+         ;; (a graph's layout — its script loaded, its simulation started — is the
+         ;; page's doing: counted, so `when-drawn` says when it is laid out)
+         (busy! res)
          (.then res (fn [sim]
                       (when sim
                         (if (.-isConnected fig)
