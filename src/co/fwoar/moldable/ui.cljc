@@ -798,7 +798,8 @@
                                     (:args c))]
                      (not-empty
                       (into {} (for [k keys
-                                     :when (and type (fits? type k) (ask q (fill (object db k))))]
+                                     ;; (no graph: nothing to ask, and no object to find)
+                                     :when (and db type (fits? type k) (ask q (fill (object db k))))]
                                  [k true]))))
                    (when (ask q (fill nil)) true))))}))
 

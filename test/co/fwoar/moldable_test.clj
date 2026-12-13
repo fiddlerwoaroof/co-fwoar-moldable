@@ -3709,6 +3709,8 @@
       (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
              (ui/enabled-commands snap doc {} library ["ada"]))
           "answered for them as for the objects on the page")
+      (is (= {} (ui/enabled-commands {:db nil} (assoc-in doc [:ui/commands :call :args 0 1] :any) {} library ["ada"]))
+          "no graph (one being rebuilt): nothing holds, and nothing is looked up")
       (let [env (fn [tested] {:table table :context "command" :tested tested :state {"who" "grace"}})
             tested (get (ui/panes snap doc {:state {:who "grace"} :library library}) "tested")]
         (is (not (interact/enabled? (env tested) "person-card.visit" ["grace"] nil))
