@@ -239,7 +239,8 @@
                                                       :cache output-cache
                                                       :doc-key (hash [name (hash text) stamp])
                                                       :authority (or (:authority (meta grant)) mg/*granted*)
-                                                      :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                      :state (into {} (for [[k v] given] [(keyword k) v]))}))))
+          table (ui/table (if bad? {} doc) (:db snapshot) components)]
       {"name"     name
        "title"    title
        "html"     html
@@ -248,9 +249,12 @@
        "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                          {"path" (mapv pr-str path) "message" message}))
        "state"    (ui/plain (or state {}))
-       "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
-       ;; its commands that say :when, answered for the state it was drawn in
-       "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}
+       "table"    table
+       ;; its commands that say :when, answered for the state it was drawn in (and
+       ;; one that asks about the object it is given, for what its gadgets give)
+       "tested"   {"commands" (if (or bad? (seq found)) {}
+                                (ui/enabled-commands snapshot doc state components
+                                                     (ui/gadget-objects table [html regions])))}
        ;; what it was drawn over: a view drawn apart from it is kept while this is the same
        "basis"    (basis snapshot text stamp grant)
        "source"   text})))
@@ -278,7 +282,8 @@
                                                   :doc-key      (hash [name (hash text) stamp])
                                                   :authority    (or (:authority (meta grant)) mg/*granted*)
                                                   :known-tokens (or known-tokens {})
-                                                  :state        (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                  :state        (into {} (for [[k v] given] [(keyword k) v]))}))))
+           table (ui/table (if bad? {} doc) (:db snapshot) components)]
        {"name"     name
         "title"    title
         "records"  records
@@ -286,8 +291,10 @@
         "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                           {"path" (mapv pr-str path) "message" message}))
         "state"    (ui/plain (or state {}))
-        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
-        "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}
+        "table"    table
+        "tested"   {"commands" (if (or bad? (seq found)) {}
+                                 (ui/enabled-commands snapshot doc state components
+                                                      (ui/gadget-objects table [records regions])))}
         "basis"    (basis snapshot text stamp grant)}))))
 
 (defn panes
@@ -585,7 +592,9 @@
                                {"path" (mapv pr-str path) "message" message}))
              "state"    (ui/plain (or state {}))
              "table"    (ui/table doc (:db snapshot) components)
-             "tested"   {"commands" (if (seq found) {} (ui/enabled-commands snapshot doc state components))}
+             "tested"   {"commands" (if (seq found) {}
+                                      (ui/enabled-commands snapshot doc state components
+                                                           (ui/gadget-objects (ui/table doc (:db snapshot) components) html)))}
              "outline"  (ui/outline doc components)
              ;; the properties a view edits, each drawn through :edit
              "editors"  (if-let [outline (ui/outline doc components)]
