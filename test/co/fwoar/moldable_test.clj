@@ -3676,7 +3676,43 @@
         (is (not (contains? (menu grace) "person-card.visit")))))
     (testing "the view's button names the command with the object the view presents"
       (is (str/includes? (:html (ui/render snap doc {:state {:who "ada"} :library library}))
-                         "data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\"")))))
+                         "data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\"")))
+    ;; ticket:61dd39a1: the server draws it as the browser's command loop would
+    ;; (the gadget's own object is known where it is drawn), and the drawing comes
+    ;; with the answers for what its gadgets give
+    (testing "a gadget whose command asks about its object arrives drawn as it stands"
+      (let [visit (fn [h] (let [i (str/index-of h "data-command=\"[&quot;person-card.visit&quot;")]
+                            (subs h (str/last-index-of h "<" i) (str/index-of h ">" i))))
+            off?  #(str/includes? (visit %) "data-command-disabled")
+            draw  (fn [who & [cache]] (:html (ui/render snap doc (cond-> {:state {:who who} :library library}
+                                                                    cache (assoc :cache cache :doc-key "people")))))]
+        (is (not (off? (draw "ada"))) "Ada knows somebody: enabled")
+        (is (off? (draw "grace")) "Grace knows nobody: drawn disabled, not marked later")
+        (is (str/includes? (visit (draw "grace")) " aria-disabled=\"true\"") "with the browser's marks")
+        (let [cache (ui/make-output-cache)]
+          (is (off? (draw "grace" cache)))
+          (is (not (off? (draw "ada" cache))) "a kept drawing is the drawing of its object's answer")
+          (is (off? (draw "grace" cache))))
+        (is (= (:html (ui/render snap doc {:state {:who "grace"} :library library}))
+               (str "<div class=\"ui-root\">"
+                    (ui/record->html (:records (ui/render-records snap doc {:state {:who "grace"} :library library})))
+                    "</div>"))
+            "the records say it as the page does")))
+    (testing "the objects a drawing's gadgets give, and the answers a drawing comes with"
+      (is (= ["grace"] (ui/gadget-objects table (:html (ui/render snap doc {:state {:who "grace"} :library library})))))
+      (is (= ["ada"] (ui/gadget-objects table (ui/panes snap doc {:state {:who "ada"} :library library})))
+          "a pane tree's: its gadgets' commands and its islands' HTML")
+      (is (nil? (ui/gadget-objects (ui/table {:ui/layout [:stack]} db) "<button data-command=\"[&quot;x&quot;,&quot;ada&quot;]\">"))
+          "no command asks about an object: nothing to look for")
+      (is (= ["ada"] (ui/gadget-objects table "<a data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\">x</a><a data-command=\"[&quot;person-card.visit&quot;,&quot;ada&quot;]\">y</a><a data-command=\"[&quot;other&quot;,&quot;grace&quot;]\">z</a>"))
+          "each once, and only what a command that asks about one is given")
+      (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
+             (ui/enabled-commands snap doc {} library ["ada"]))
+          "answered for them as for the objects on the page")
+      (let [env (fn [tested] {:table table :context "command" :tested tested :state {"who" "grace"}})
+            tested (get (ui/panes snap doc {:state {:who "grace"} :library library}) "tested")]
+        (is (not (interact/enabled? (env tested) "person-card.visit" ["grace"] nil))
+            "a port's loop, given what the pane tree came with, says what the server drew")))))
 (deftest a-row-keeps-no-room-for-its-children
   (let [db   (d/db-with (d/empty-db {}) [])
         draw (fn [props] (:html (ui/render {:db db :schema {}}

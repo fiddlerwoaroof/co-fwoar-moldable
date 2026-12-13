@@ -67,6 +67,7 @@
   a share's cut-down snapshot — draws the same UI. Portable for that reason:
   keep JVM-only calls inside reader conditionals."
   (:require #?(:clj [clojure.edn :as edn] :cljs [cljs.reader :as edn])
+            #?(:clj [clojure.data.json :as data-json])
             [co.fwoar.moldable.json :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -753,6 +754,54 @@
 
 (declare state)
 
+(defn- command-answerer
+  "What `enabled-commands` answers with, for one command at a time: (fn [c keys])
+  -> for a command whose :when asks about an object it is given, {object-key
+  true} for those of `keys` it holds for (nil where none does); for any other,
+  true where its :when finds anything in the state (else nil). `given` is the
+  state, over the document's initial values; :held is that state."
+  [{:keys [db]} doc given]
+  (let [held  (state doc (into {} (for [[k v] given] [(keyword k) v])))
+        ask   (fn [q vals]
+                (and db
+                     (not-any? nil? vals)
+                     (try (let [r (apply g/run-query db (pr-str q) vals)]
+                            (some? (if (coll? r) (first (flatten (seq r))) r)))
+                          (catch #?(:clj Exception :cljs :default) _ false))))
+        lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
+        kind  (memoize (fn [key]
+                         (when-let [eid (and db (not (value? key)) (g/entid db key))]
+                           (presented db eid))))
+        ;; is the object one the argument could be: of its type (an entity), or
+        ;; a value where the argument is one
+        fits? (fn [type key]
+                (cond
+                  (= :any type) true
+                  (value? key)  (boolean (some #{(get @lattice "value-root")}
+                                               (interact/chain-from #(get-in @lattice ["types" %]) (get @lattice "root") [(name type)])))
+                  :else         (when-let [p (kind key)]
+                                  (boolean (some #{(name type)}
+                                                 (interact/ancestors-of @lattice (get p "type") false (get p "also")))))))]
+    {:held   held
+     :answer (fn [c keys]
+               (let [w       (:when c)
+                     source? (and (map? w) (contains? w :query))
+                     q       (if source? (:query w) w)
+                     ins     (if source? (vec (:inputs w)) [])
+                     about   (when-about c)
+                     fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
+                                                           (arg-ref? i)   obj
+                                                           :else          i))
+                                             ins))]
+                 (if about
+                   (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
+                                    (:args c))]
+                     (not-empty
+                      (into {} (for [k keys
+                                     :when (and type (fits? type k) (ask q (fill (object db k))))]
+                                 [k true]))))
+                   (when (ask q (fill nil)) true))))}))
+
 (defn enabled-commands
   "Which of the document's commands that say `:when` apply in a state -> {name
   true} (by the names `table` gives them; absent where it does not hold). A
@@ -768,58 +817,27 @@
   name]`: `table` says \"about\") is answered for each object it could be given
   -> {name {object-key true}}: every object a slot of the state holds (each of a
   path's), and each of `refs` (the objects on the page, as a port asks about
-  them) — those that are of the argument's type."
+  them; the objects a drawing's gadgets give, `gadget-objects`) — those that are
+  of the argument's type."
   ([snapshot doc given] (enabled-commands snapshot doc given nil nil))
   ([snapshot doc given library] (enabled-commands snapshot doc given library nil))
-  ([{:keys [db]} doc given library refs]
-   (let [held  (state doc (into {} (for [[k v] given] [(keyword k) v])))
-         ask   (fn [q vals]
-                 (and db
-                      (not-any? nil? vals)
-                      (try (let [r (apply g/run-query db (pr-str q) vals)]
-                             (some? (if (coll? r) (first (flatten (seq r))) r)))
-                           (catch #?(:clj Exception :cljs :default) _ false))))
+  ([snapshot doc given library refs]
+   (let [{:keys [held answer]} (command-answerer snapshot doc given)
          ;; what the commands could be given: what the slots hold, then the page's
          in-slots (for [v (vals held) :when (and (string? v) (seq v))
                         r (if (value? v) [v] (remove str/blank? (str/split v #"\|")))]
-                    r)
-         lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
-         kind  (memoize (fn [key]
-                          (when-let [eid (and db (not (value? key)) (g/entid db key))]
-                            (presented db eid))))
-         ;; is the object one the argument could be: of its type (an entity), or
-         ;; a value where the argument is one
-         fits? (fn [type key]
-                 (cond
-                   (= :any type) true
-                   (value? key)  (boolean (some #{(get @lattice "value-root")}
-                                                (interact/chain-from #(get-in @lattice ["types" %]) (get @lattice "root") [(name type)])))
-                   :else         (when-let [p (kind key)]
-                                   (boolean (some #{(name type)}
-                                                  (interact/ancestors-of @lattice (get p "type") false (get p "also")))))))]
+                    r)]
      (into {}
            (for [[n c] (commands-of doc library)
                  :when (and (map? c) (contains? c :when))
-                 :let [w       (:when c)
-                       source? (and (map? w) (contains? w :query))
-                       q       (if source? (:query w) w)
-                       ins     (if source? (vec (:inputs w)) [])
-                       about   (when-about c)
-                       fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
-                                                             (arg-ref? i)   obj
-                                                             :else          i))
-                                               ins))
-                       out     (if about
-                                 (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
-                                                  (:args c))
-                                       keys (distinct
-                                             (concat (keep #(interact/held-key (some-> type name) %) in-slots)
-                                                     (filter #(and (string? %) (seq %)) refs)))]
-                                   (not-empty
-                                    (into {} (for [k keys
-                                                   :when (and type (fits? type k) (ask q (fill (object db k))))]
-                                               [k true]))))
-                                 (when (ask q (fill nil)) true))]
+                 :let [about (when-about c)
+                       type  (when about
+                               (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
+                                     (:args c)))
+                       out   (answer c (when about
+                                         (distinct
+                                          (concat (keep #(interact/held-key (some-> type name) %) in-slots)
+                                                  (filter #(and (string? %) (seq %)) refs)))))]
                  :when out]
              [(plain n) out])))))
 
@@ -1501,7 +1519,7 @@
            (mapv (fn [s] [s (get (:state env) s)]) (sort slots))
            ;; a gadget is drawn as its command stands: the commands that are not
            ;; enabled for this session, in this state
-           (some-> (:disabled env) deref)
+           (some-> (:disabled env) deref (dissoc :off?))
            ;; and whether the session is known: what is there for a command's
            ;; sake alone is shown or hidden for it only then
            (some? *operations*)])))))
@@ -2767,7 +2785,7 @@
 (def ^:private gadget-attributes
   "The attributes by which an element names the command it runs (as the browser's
   command loop reads them: co.fwoar.moldable.client/enablement!)."
-  ["data-command" "data-value-command" "data-form-command" "data-submit-command"])
+  ["data-command" "data-value-command" "data-form-command" "data-submit-command" "data-accept-command"])
 
 (defn- attr-names
   "The names of a tag's attributes (`html` from `at` to `end`) -> a set. What is
@@ -2794,23 +2812,75 @@
       (when-let [close (str/index-of value "&quot;" (count open))]
         (subs value (count open) close)))))
 
+(defn- unescaped
+  "An attribute's value as `esc` wrote it, what it did undone."
+  [v]
+  (-> v (str/replace "&quot;" "\"") (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&amp;" "&")))
+
+(defn- written-command
+  "The command a gadget's attribute holds, as written ([name arg ...], as
+  `attr-json` wrote it), or nil."
+  [value]
+  (let [c (try #?(:clj (data-json/read-str (unescaped value))
+                  :cljs (js->clj (js/JSON.parse (unescaped value))))
+               (catch #?(:clj Exception :cljs :default) _ nil))]
+    (when (and (vector? c) (string? (first c))) c)))
+
+(defn- gadget-commands
+  "The commands the gadgets drawn in `html` name, each as written -> a seq of
+  [name arg ...]."
+  [html]
+  (when (and (string? html) (str/includes? html "-command=\""))
+    (for [{:keys [at end]} (open-tags html)
+          attr gadget-attributes
+          :let [[a b] (attr-span html at end attr)
+                c     (when a (written-command (subs html a b)))]
+          :when c]
+      c)))
+
+(defn gadget-objects
+  "The objects a drawing's gadgets give the commands of `table` whose :when asks
+  about one (\"about\") -> their keys (`interact/about`, asked of each command as
+  written), distinct, in order: what such a command is answered for with the
+  drawing (`enabled-commands`'s refs), as the browser asks about what the gadgets
+  on the page give. A drawing is HTML, or a pane tree: its islands' HTML and its
+  gadgets' commands (\"activate\", \"value-changed\", \"file\"). Nil where no
+  command asks about an object."
+  [table drawing]
+  (let [cmds (get table "commands")]
+    (when (some #(and (map? %) (get % "about")) (vals cmds))
+      (->> (tree-seq coll? seq drawing)
+           (mapcat (fn [x]
+                     (cond (string? x) (gadget-commands x)
+                           (map? x)    (keep #(let [c (get x %)] (when (and (vector? c) (string? (first c))) c))
+                                             ["activate" "value-changed" "file"]))))
+           (keep (fn [[n & supplied]]
+                   (let [c (get cmds n)]
+                     (when (and (map? c) (get c "about"))
+                       (interact/about c supplied nil nil)))))
+           distinct
+           vec))))
+
 (defn disabled-html
   "What a node drew, every gadget in it that names a command of `off` (the names
   of the commands that are not enabled: co.fwoar.moldable.interact/disabled)
-  drawn disabled — exactly the marks the browser's command loop puts on one
+  drawn disabled — or, given `off?` (the attribute's value as written -> whether
+  its command, as written, may not be run: one whose :when asks about the object
+  the gadget gives is answered for that object), each gadget `off?` says, `off`
+  then the names worth looking for — — exactly the marks the browser's command loop puts on one
   (co.fwoar.moldable.client/enablement!), so the loop takes them away again when
   the command comes to apply: `data-command-disabled`, `aria-disabled=\"true\"`,
   the class `ui-disabled` and, on a control, `disabled`. An element drawn only for
   a command's sake (`data-when-command`) is left to be shown or hidden; one a
   component drew disabled, or that is marked already, is left as it is. Nothing
   drawn, or nothing disabled, nothing changed."
-  [html off]
+  ([html off] (disabled-html html off (let [off (set off)] #(contains? off (named-command %)))))
+  ([html off off?]
   (if-not (and (seq off) (string? html)
                ;; (most of what is drawn names no disabled command: do not walk it)
                (some #(str/includes? html (str "-command=\"[&quot;" % "&quot;")) off))
     html
-    (let [off   (set off)
-          parts (reduce
+    (let [parts (reduce
                  (fn [{:keys [from out] :as acc} {:keys [name at end]}]
                    (let [names (attr-names html at end)]
                      (if-not (and (not (names "data-when-command"))
@@ -2818,7 +2888,7 @@
                                   (not (names "disabled"))
                                   (some (fn [attr]
                                           (when-let [[a b] (attr-span html at end attr)]
-                                            (off (named-command (subs html a b)))))
+                                            (off? (subs html a b))))
                                         gadget-attributes))
                        acc
                        (let [close (if (and (> end at) (= \/ (.charAt html (dec end)))) (dec end) end)
@@ -2837,7 +2907,7 @@
                                   (-> out (conj (subs html from close)) (conj marks)))}))))
                  {:from 0 :out []}
                  (open-tags html))]
-      (apply str (conj (:out parts) (subs html (:from parts)))))))
+      (apply str (conj (:out parts) (subs html (:from parts))))))))
 
 (defn- bare-attr
   "Where a tag (`html` from `at` to `end`) says the attribute `attr` with no value
@@ -2871,9 +2941,7 @@
                  (fn [{:keys [from out] :as acc} {:keys [at end]}]
                    (let [[a b]  (attr-span html at end "data-when-command")
                          ;; (the name as written, what `esc` did to it undone)
-                         hide   (when a (hide? (-> (subs html a b)
-                                                   (str/replace "&quot;" "\"") (str/replace "&lt;" "<")
-                                                   (str/replace "&gt;" ">") (str/replace "&amp;" "&"))))
+                         hide   (when a (hide? (unescaped (subs html a b))))
                          hidden (when (some? hide) (bare-attr html at end "hidden"))]
                      (cond
                        (or (nil? hide) (= hide (some? hidden))) acc
@@ -2887,14 +2955,43 @@
       (apply str (conj (:out parts) (subs html (:from parts)))))))
 
 (defn- disabled-commands
-  "The commands of a document that may not be run in a state by the session it is
-  drawn for (co.fwoar.moldable.interact/disabled over its table, the session's
-  operations — `*operations*` — and its commands' :when answered for the state),
-  by name, sorted: what a drawing draws disabled, and so part of what a kept
-  drawing is the drawing of (`cache-key`)."
+  "What a drawing draws disabled, for a document in a state drawn for a session:
+  {:names the commands that may not be run (co.fwoar.moldable.interact/disabled
+  over its table, the session's operations — `*operations*` — and its commands'
+  :when answered for the state), by name, sorted; :off? (fn [attribute value]):
+  whether the command a gadget names, as written, may not be run — asked of
+  `interact/enabled?` as the browser's command loop asks it, so one whose :when
+  asks about the object the gadget gives is answered for that object (ticket
+  61dd39a1); :looks the names `disabled-html` looks for; :reads what of the state
+  the answers about objects read}. All but :off? is what a kept drawing is the
+  drawing of (`cache-key`)."
   [snapshot doc state library]
-  (interact/disabled {:table  (table doc (:db snapshot) library)
-                      :tested {"commands" (enabled-commands snapshot doc state library)}}))
+  (let [tbl    (table doc (:db snapshot) library)
+        off    (interact/disabled {:table tbl :tested {"commands" (enabled-commands snapshot doc state library)}})
+        cmds   (into {} (for [[n c] (commands-of doc library) :when (and (map? c) (when-about c))] [(plain n) c]))
+        held   (plain state)
+        answer (delay (:answer (command-answerer snapshot doc state)))
+        answer-for (memoize (fn [n k] ((force answer) (get cmds n) [k])))
+        off-set (set off)]
+    {:names off
+     :looks (vec (sort (into off-set (keys cmds))))
+     :reads (vec (sort-by str (distinct
+                               (for [c (vals cmds)
+                                     s (concat (keep #(when (state-ref? %) (second %)) (:inputs (:when c)))
+                                               (keep #(let [k (when (vector? %) (nth % 2 nil))] (when (map? k) (:slot k))) (:args c)))]
+                                 [s (get state s)]))))
+     :off?  (fn [v]
+              (let [n (named-command v)]
+                (cond (nil? n)           false
+                      (contains? off-set n) true
+                      (contains? cmds n)
+                      (if-let [[_ & supplied] (written-command v)]
+                        (let [k (interact/about (get-in tbl ["commands" n]) supplied nil held)]
+                          (not (interact/enabled? {:table tbl :state held
+                                                   :tested {"commands" (if k {n (answer-for n k)} {})}}
+                                                  n supplied nil)))
+                        false)
+                      :else false)))}))
 
 (defn- scoped-pane
   "A node's pane, every presentation in it ({\"object\" \"type\" …}: a cell, an
@@ -3021,14 +3118,14 @@
            env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
                       (scoped-html (record-scope node))
-                      (disabled-html (some-> (:disabled env) deref))
+                      (disabled-html (some-> (:disabled env) deref :looks) (some-> (:disabled env) deref :off?))
                       ;; and what is there for a command's sake alone is shown or
                       ;; hidden as the command stands — where the session is known:
                       ;; where nobody says what it may do, such an element stays as
                       ;; its component drew it (a gated one hidden) for the command
                       ;; loop to show
                       (cond-> (some? *operations*)
-                        (shown-html (let [off (set (some-> (:disabled env) deref))]
+                        (shown-html (let [off (set (some-> (:disabled env) deref :names))]
                                       (fn [command] (contains? off command))))))
            ;; an invisible component can still be seen, picked and moved where a UI is designed
            html   (if (and (:design? env) (= :behaviour kind))
@@ -3472,13 +3569,16 @@
                           out  (pane env (:ui/layout expanded))]
                       (when cache
                         (end-redisplay! cache mode dkey env))
-                      out))]
+                      out))
+         tbl      (table (if (seq problems) {} doc) (:db snapshot) library)]
      (cond-> {"title"    title
               "state"    (plain state)
-              "table"    (table (if (seq problems) {} doc) (:db snapshot) library)
-              ;; the commands that say :when, answered for this state: what a port
-              ;; begins with (its tested translators it asks about once it has drawn)
-              "tested"   {"commands" (if (seq problems) {} (enabled-commands snapshot doc state library))}
+              "table"    tbl
+              ;; the commands that say :when, answered for this state — and, for one
+              ;; that asks about the object it is given, for the objects its gadgets
+              ;; give: what a port begins with (its tested translators it asks about
+              ;; once it has drawn)
+              "tested"   {"commands" (if (seq problems) {} (enabled-commands snapshot doc state library (gadget-objects tbl root)))}
               "problems" (vec (for [{:keys [path message]} problems]
                                 {"path" (mapv pr-str path) "message" message}))
               ;; (named from the whole tree: a region the caller holds is still one)
