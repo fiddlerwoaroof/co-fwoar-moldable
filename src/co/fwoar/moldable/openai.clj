@@ -15,6 +15,16 @@
 
 (def ^:private client (delay (HttpClient/newHttpClient)))
 
+(defn- send-once-more
+  "Send a request; when the sending fails before any response came back (a pooled
+  connection the server had closed: \"header parser received no bytes\"), send it
+  once more on a fresh one. Nothing had reached the caller, so nothing is said
+  twice; a timeout is not sent again."
+  [^HttpClient c ^HttpRequest req handler]
+  (try (.send c req handler)
+       (catch java.net.http.HttpTimeoutException e (throw e))
+       (catch java.io.IOException _ (.send c req handler))))
+
 (defn base "An api-base without the slashes at its end." [api-base]
   (str/replace (str api-base) #"/+$" ""))
 
@@ -86,9 +96,9 @@
                    (:payload adapt) ((:payload adapt))
                    (seq tools) (assoc "tools" tools)
                    tool-choice (assoc "tool_choice" tool-choice))
-         resp    (.send ^HttpClient @client
-                        (request (str (base api-base) "/v1/chat/completions") api-key payload 600)
-                        (HttpResponse$BodyHandlers/ofLines))]
+         resp    (send-once-more @client
+                                 (request (str (base api-base) "/v1/chat/completions") api-key payload 600)
+                                 (HttpResponse$BodyHandlers/ofLines))]
      (when (>= (.statusCode resp) 400)
        (.close ^java.util.stream.Stream (.body resp))
        (throw (http-error (.statusCode resp))))

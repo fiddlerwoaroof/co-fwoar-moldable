@@ -99,6 +99,18 @@
         (sequential? content) (str/join "\n" (keep #(get % "text") content))
         :else ""))
 
+(defn- user-content
+  "A user message's content for the API: its text, or — when the caller marked a
+  part as a cache breakpoint (OpenAI's list of text parts, a part carrying
+  \"cache_control\", as OpenRouter takes them for these models) — its parts as text
+  blocks, each mark kept where the caller put it."
+  [content]
+  (if (and (sequential? content) (some #(get % "cache_control") content))
+    (vec (for [part content :let [t (get part "text")] :when (seq t)]
+           (cond-> {"type" "text" "text" t}
+             (get part "cache_control") (assoc "cache_control" (get part "cache_control")))))
+    (text-of content)))
+
 (defn- assistant-content
   "An assistant turn's content blocks: as remembered, when it called tools;
   otherwise rebuilt from its text and tool calls."
@@ -134,7 +146,7 @@
                     "assistant"
                     (let [blocks (assistant-content m)]
                       (cond-> out (seq blocks) (conj {"role" "assistant" "content" blocks})))
-                    (conj out {"role" "user" "content" (text-of content)})))
+                    (conj out {"role" "user" "content" (user-content content)})))
                 []
                 messages)]
     {:system system :messages out}))
@@ -153,7 +165,7 @@
   "The request for one completion -> MessageCreateParams. `max-tokens` below 16000
   is taken as tuned for a small local model and raised: thinking and the answer
   share the budget here, and a stream has no timeout to keep it short."
-  ^MessageCreateParams [{:keys [model messages max-tokens tools extra-body]}]
+  ^MessageCreateParams [{:keys [model messages max-tokens tools extra-body cache-tail]}]
   (let [{:keys [system messages]} (translate messages)
         effort (get extra-body "effort" "high")
         b (-> (MessageCreateParams/builder)
@@ -173,6 +185,10 @@
       (.system b (JsonValue/from [{"type" "text" "text" system "cache_control" {"type" "ephemeral"}}])))
     (when (seq tools)
       (.tools b (JsonValue/from (tool-definitions tools))))
+    (when cache-tail
+      ;; the conversation's end is a breakpoint too, moving as it grows (the API's
+      ;; automatic caching): a loop that appends reads its last step back from the cache
+      (.putAdditionalBodyProperty b "cache_control" (JsonValue/from {"type" "ephemeral"})))
     (when (= "default" (get extra-body "fallbacks"))
       (.addBeta b ^String fallback-beta)
       (.fallbacksDefault b))
@@ -195,8 +211,9 @@
   arrives, \"toolcall\" deltas in the OpenAI shape the engine assembles
   ([{\"index\" i \"id\" … \"function\" {\"name\" … \"arguments\" partial-json}}]), and
   \"usage\" once at the end ({\"prompt_tokens\" \"completion_tokens\" \"total_tokens\"},
-  cached input included). Throws ex-info when the API refuses the request or the
-  model declines to answer."
+  cached input included, with what of it was read from the cache and what written to
+  it). With `:cache-tail` the conversation's end is a cache breakpoint as well.
+  Throws ex-info when the API refuses the request or the model declines to answer."
   [{:keys [api-base api-key] :as opts} on-delta]
   (when (str/blank? api-key)
     (fail "no API key for Anthropic (set the variable the model's key_env names)"))
@@ -221,12 +238,18 @@
     (let [message (.message acc)
           usage   (.usage message)
           n       (fn [^Optional o] (long (or (opt o) 0)))
-          input   (+ (.inputTokens usage) (n (.cacheReadInputTokens usage)) (n (.cacheCreationInputTokens usage)))
+          read    (n (.cacheReadInputTokens usage))
+          written (n (.cacheCreationInputTokens usage))
+          input   (+ (.inputTokens usage) read written)
           output  (.outputTokens usage)
           content (content-json message)
           ids     (set (keep #(when (= "tool_use" (get % "type")) (get % "id")) content))]
       (when (seq ids) (remember-turn! ids content))
-      (on-delta ["usage" {"prompt_tokens" input "completion_tokens" output "total_tokens" (+ input output)}])
+      (on-delta ["usage" {"prompt_tokens" input "completion_tokens" output "total_tokens" (+ input output)
+                          ;; of the input, what was read from the cache (OpenAI's name for it)
+                          ;; and what was written to it
+                          "prompt_tokens_details" {"cached_tokens" read}
+                          "cache_creation_input_tokens" written}])
       (when (= BetaStopReason/REFUSAL (opt (.stopReason message)))
         (fail "the model declined to answer"
               (when-let [details (opt (.stopDetails message))]
