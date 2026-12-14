@@ -99,16 +99,26 @@
         (sequential? content) (str/join "\n" (keep #(get % "text") content))
         :else ""))
 
+(defn- image-block
+  "OpenAI's image part (a data: URL) as the API's image block, or nil for any other
+  part (an image by address is not fetched here)."
+  [part]
+  (when (= "image_url" (get part "type"))
+    (let [url (str (get-in part ["image_url" "url"]))
+          [_ media data] (re-find #"^data:([^;,]+);base64,(.*)$" url)]
+      (when data {"type" "image" "source" {"type" "base64" "media_type" media "data" data}}))))
+
 (defn- user-content
   "A user message's content for the API: its text, or — when the caller marked a
   part as a cache breakpoint (OpenAI's list of text parts, a part carrying
-  \"cache_control\", as OpenRouter takes them for these models) — its parts as text
-  blocks, each mark kept where the caller put it."
+  \"cache_control\", as OpenRouter takes them for these models) or gave an image (a
+  data: URL) — its parts as blocks, each mark kept where the caller put it."
   [content]
-  (if (and (sequential? content) (some #(get % "cache_control") content))
-    (vec (for [part content :let [t (get part "text")] :when (seq t)]
-           (cond-> {"type" "text" "text" t}
-             (get part "cache_control") (assoc "cache_control" (get part "cache_control")))))
+  (if (and (sequential? content) (some #(or (get % "cache_control") (= "image_url" (get % "type"))) content))
+    (vec (for [part content
+               :let [b (or (image-block part) (when (seq (get part "text")) {"type" "text" "text" (get part "text")}))]
+               :when b]
+           (cond-> b (get part "cache_control") (assoc "cache_control" (get part "cache_control")))))
     (text-of content)))
 
 (defn- assistant-content
