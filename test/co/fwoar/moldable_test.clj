@@ -3,6 +3,7 @@
   attributes of its own, told to the framework with `adapt!`. Run from the
   library's own directory, so nothing of the wiki is on the classpath."
   (:require [clojure.data.json]
+            [clojure.edn :as edn]
             [clojure.java.io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -1104,6 +1105,85 @@
         (is (str/includes? html "<textarea rows=\"4\" data-live=\"yours/value\""))
         (is (= "mine/value" (:value (ui/edit-view :prose-editor (:prose-editor lib) "x" :mine))))
         (is (seq (ui/check (assoc doc :ui/layout [:stack [:prose-editor {:as "mine"}]]) lib)) "a name is a keyword")))))
+
+(deftest an-object-is-offered-the-moves-that-apply-where-it-stands
+  ;; an attribute's moves are entities of the graph (the schema's :graph/moves); the
+  ;; composite object-moves asks which go from what an object holds, and the :moves
+  ;; gadget offers each as a button naming the change it makes
+  (adapt!)
+  (g/adapt! {:ident :person/id})
+  (let [schema {":person/id"     {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":person/name"   {":graph/layer" "base"}
+                ":person/note"   {":graph/layer" "base"}
+                ":person/rank"   {":graph/layer" "base" ":graph/writable" true
+                                  ":graph/moves" [{"from" "junior" "to" "senior" "label" "Promote"}
+                                                  {"from" ["junior" "senior"] "to" "retired" "label" "Retire" "asks" ":person/note"}
+                                                  {"from" "retired" "to" "junior"}]}
+                ":attr/ident"    {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":attr/kind"     {":graph/layer" "base"}
+                ":move/attribute" {":graph/layer" "base"}
+                ":move/from"     {":graph/layer" "base"}
+                ":move/to"       {":graph/layer" "base"}
+                ":move/label"    {":graph/layer" "base"}
+                ":move/asks"     {":graph/layer" "base"}
+                ":move/doc"      {":graph/layer" "base"}
+                ":move/order"    {":graph/layer" "base"}
+                ":tx/source"     {":graph/layer" "base"}
+                ":tx/label"      {":graph/layer" "base"}
+                ":tx/file"       {":graph/layer" "base"}}
+        db    (:db (g/build-db {:schema schema
+                                :base [[{":person/id" "ada" ":person/name" "Ada" ":person/rank" "junior"}
+                                        {":person/id" "grace" ":person/name" "Grace" ":person/rank" "retired"}
+                                        {":person/id" "alan" ":person/name" "Alan"}]]}))
+        snap  {:db db :schema schema}
+        lib   (into {} (for [[n text] (builtin/components)] [(keyword n) (edn/read-string text)]))
+        doc   {:ui/title "t" :ui/state {:who "ada"}
+               :ui/layout [:stack [:object-moves {:object [:state :who]}]]}
+        html  (fn [who] (:html (ui/render snap doc {:library lib :state {:who who}})))
+        cmd   (fn [& xs] (str "data-command=\"" (ui/attr-json (vec xs)) "\""))]
+    (testing "one entity per move, a list of values it goes from one each, in the order written"
+      (is (= #{["junior" "senior" "Promote" 0] ["junior" "retired" "Retire" 1] ["senior" "retired" "Retire" 2]
+               ["retired" "junior" "" 3]}
+             (set (d/q '[:find ?f ?t ?l ?o :where [?m :move/attribute :person/rank] [?m :move/from ?f] [?m :move/to ?t]
+                         [(get-else $ ?m :move/label "") ?l] [?m :move/order ?o]] db))))
+      (is (= #{[:person/note]} (d/q '[:find ?a :where [?m :move/asks ?a]] db))))
+    (testing "the document checks, and the moves that go from what the object holds are offered, in order"
+      (is (empty? (ui/check doc lib)))
+      (let [h (html "ada")]
+        (is (str/includes? h "<div class=\"ui-moves\" role=\"group\" aria-label=\"Moves\">"))
+        (is (str/includes? h (cmd "change" "ada" ":person/rank" "junior" "senior")))
+        (is (str/includes? h (cmd "move" "ada" ":person/rank" "junior" "retired" ":person/note")))
+        (is (< (str/index-of h "Promote") (str/index-of h "Retire…")) "a move that asks says so")
+        (is (not (str/includes? h "&quot;retired&quot;,&quot;junior&quot;")) "one that does not apply is not offered")))
+    (testing "another object, another value held: other moves"
+      (let [h (html "grace")]
+        (is (str/includes? h (cmd "change" "grace" ":person/rank" "retired" "junior")))
+        (is (str/includes? h ">junior</button>") "a move with no label is called by the value it goes to")
+        (is (not (str/includes? h "Promote"))))
+      (is (not (str/includes? (html "alan") "ui-moves")) "an object that holds none of the values: nothing")
+      (is (not (str/includes? (html nil) "ui-moves")) "and no object, nothing"))
+    (testing "a port is told the same: a button's pane for each"
+      (let [root  (get (ui/panes snap doc {:library lib :state {:who "ada"}}) "root")
+            moves (->> (tree-seq coll? seq root) (filter #(and (map? %) (= "moves" (get % "tag")))) first)]
+        (is (= ["button" "button"] (map #(get % "tag") (get moves "children"))))
+        (is (= [["change" "ada" ":person/rank" "junior" "senior"] ["move" "ada" ":person/rank" "junior" "retired" ":person/note"]]
+               (map #(get-in % ["gadget" "activate"]) (get moves "children"))))))
+    (testing "the move command asks for the value its move asks for, as a value of that attribute"
+      (let [move (get-in (ui/table {:ui/title "t" :ui/layout [:stack]} db {}) ["commands" "move"])]
+        (is (= ["value" "any" {"of" "asks" "on" "object"}] (last (get move "args"))))
+        (is (= [["change" "object" "attribute" "from" "to" "asks" "value"]] (get move "do")))
+        (is (interact/needs-sheet? move ["ada" ":person/rank" "junior" "retired" ":person/note"]))))
+    (testing "and asks in the sheet the framework's move-values makes: what the move does, over one field labelled with the attribute"
+      (let [tree (-> (ui/accept-panes snap lib "move" {"object" {"value" "ada"} "attribute" {"value" ":person/rank"}
+                                                     "from" {"value" "junior"} "to" {"value" "retired"} "asks" {"value" ":person/note"}}
+                                      {})
+                     clojure.data.json/write-str clojure.data.json/read-str)
+            gadgets (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")))
+            texts   (->> (tree-seq coll? seq (get tree "root")) (filter #(and (map? %) (= "text" (get % "tag")))) (mapcat #(get % "text")))]
+        (is (= "Make this move" (get tree "title")))
+        (is (= {"value" "value-field/value"} (get tree "args")))
+        (is (= ["text-area"] (map #(get % "class") gadgets)) "one field")
+        (is (= ["Retire: "] texts) "what the move does, as the schema says")))))
 
 (deftest a-value-of-an-attribute-is-asked-for-by-what-the-attribute-holds
   (adapt!)

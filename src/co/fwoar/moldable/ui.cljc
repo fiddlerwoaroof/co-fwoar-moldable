@@ -351,7 +351,11 @@
     [:change object attribute from to]
                         change one attribute of an object from the value it holds
                         (`from`; nil for none) to another (`to`; nil to take it
-                        away) — refused when it no longer holds `from`
+                        away) — refused when it no longer holds `from`, and, where
+                        the attribute declares its moves, when it is none of them
+    [:change object attribute from to asks value]
+                        the same, for a move that asks for a value of another
+                        attribute (`asks`): set to `value` with it
   and the palette's (every command by name, in a sheet):
     [:palette]              open it
     [:palette-filter text]  narrow its list to what was typed
@@ -376,7 +380,7 @@
    :schema-declare   {:doc "declare a kind of object: all its attributes at once" :arity 1}
    :fact-assert      {:doc "assert a fact" :arity 2}
    :fact-retract     {:doc "retract a fact" :arity 3}
-   :change           {:doc "change one attribute of an object, from the value it holds to another" :arity 4}
+   :change           {:doc "change one attribute of an object, from the value it holds to another (and set the one its move asks for)" :arity #{4 6}}
    :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
    :sheet-follow     {:doc "make the sheet that is asking again, by what its fields now hold" :arity 0}
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
@@ -483,6 +487,14 @@
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute :on :object}]]
                     :do [[:change :object :attribute :from :to]]}
+    ;; a move that asks for something (the schema's :graph/moves; the :moves gadget offers
+    ;; it): the change, and a value of the attribute it asks for — asked for in the sheet
+    ;; its signature makes, as a value of that attribute, beginning on what the object
+    ;; holds of it — set with it. The server holds the change to the move (co.fwoar.moldable.change)
+    :move          {:unlisted true :doc "Make a move that asks for a value: change an attribute of an object, giving what the move asks for"
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any] [:asks :any]
+                           [:value :any {:of :asks :on :object}]]
+                    :do [[:change :object :attribute :from :to :asks :value]]}
     ;; a field of the sheet that decides what another is (the attribute a value is of)
     ;; has changed: the sheet is made again from what its fields now hold
     :sheet-follow {:unlisted true :doc "Ask again, by what the sheet now holds" :args [[:value :any]] :do [[:sheet-follow]]}
@@ -1109,8 +1121,9 @@
                                (str "effect " eff " was renamed to " replacement)
                                (str "unknown effect" (when (vector? e) (str " " eff))
                                     " (known: " (str/join " " (sort (keys specs))) ")"))
-                             (and (some? arity) (not= arity given))
-                             (str "effect " eff " takes " arity " argument(s), got " given)
+                             (and (some? arity) (if (set? arity) (not (contains? arity given)) (not= arity given)))
+                             (str "effect " eff " takes " (if (set? arity) (str/join " or " (sort arity)) arity)
+                                  " argument(s), got " given)
                              (and slots slot? (not (contains? slots (second e))))
                              (str "no slot " (second e) " in :ui/state")
                              bad-arg
@@ -6058,6 +6071,59 @@
                                   :accept reads
                                   :clears (when (and reads (seq clears)) (vec clears)))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
+
+;; The moves that apply to an object, from what it holds now: an attribute's moves are
+;; entities of the graph (the schema's :graph/moves, co.fwoar.moldable.graph/moves), so
+;; which apply is a query — the composite `object-moves` asks it of an object — and each
+;; is offered as a button naming the change it makes. Nothing here knows an attribute.
+
+(defn- move-arg
+  "A value a move goes from or to, as a command is given it: as it is (a number stays
+  one), but text that begins with the mark of a value tagged as a value, so it is
+  never read as one."
+  [v]
+  (if (and (string? v) (str/starts-with? v value-mark)) {"value" v} v))
+
+(defn- move-name
+  "An attribute's name as a move's row gives it (a keyword, or its name) ->
+  \":ticket/status\"."
+  [a]
+  (let [s (str (if (keyword? a) (subs (str a) 1) a))]
+    (if (str/starts-with? s ":") s (str ":" s))))
+
+(defn- move-buttons
+  "The buttons that make the moves of `rows` ([attribute from to label asks order]
+  ..., in the order the schema lists them) on `object`: a move that asks for
+  nothing names the change it makes, one that asks names `move` (its value asked
+  for in a sheet) and says so (…)."
+  [object rows]
+  (vec (for [[a from to label asks] (sort-by (fn [[a _ _ _ _ order]] [(move-name a) (or order 0)]) rows)
+             :let [asks  (when (and (some? asks) (seq (str asks))) (move-name asks))
+                   label (str (if (seq (str label)) label to) (when asks "…"))]]
+         [:button {:label label
+                   :command (if asks
+                              [:move object (move-name a) (move-arg from) (move-arg to) asks]
+                              [:change object (move-name a) (move-arg from) (move-arg to)])}])))
+
+(register! :moves
+  {:kind :control
+   :doc "the moves an object may make from what it holds now, a button each — the change it makes underneath: [:moves {:source :moves :object [:prop :object]}], the source the moves that apply (rows of attribute, from, to, label, asks, order: the composite object-moves asks them of the graph). A move that asks for a value (closing a ticket as done asks what was done) asks for it in a sheet; one that does not apply is not offered"
+   :props {:source {:type :source :required true :doc "the moves that apply: rows of [attribute from to label asks order], as the composite object-moves finds them"}
+           :object {:type :object :required true :doc "the object they move: a ref, or [:state slot] for the one a slot holds"}
+           :label  {:type :string :doc "what the group of buttons is called, for a reader who cannot see it (default: Moves)"}}
+   ;; for a port: a row of buttons, each a pane as any button's (nothing new to draw)
+   :pane (fn [{:keys [pane]} {:keys [source object label]} _]
+           (cond-> {"children" (if (seq (str object))
+                                 (mapv pane (move-buttons object (rows-of source)))
+                                 [])}
+             label (assoc "label" label)))
+   :render (fn [{:keys [draw]} {:keys [source object label]} _]
+             (let [buttons (when (seq (str object)) (move-buttons object (rows-of source)))]
+               (if (empty? buttons)
+                 ""
+                 (str "<div class=\"ui-moves\" role=\"group\" aria-label=\"" (esc (or label "Moves")) "\">"
+                      (apply str (map draw buttons))
+                      "</div>"))))})
 
 (register! :choose
   {:kind :view :doc "a menu of what is in a source's first column — entities, or plain values; choosing one puts it in a slot"

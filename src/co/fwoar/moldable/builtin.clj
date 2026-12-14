@@ -22,7 +22,9 @@
   value is edited (:edits), text-editor (prose: an attribute whose role is text) and
   object-chooser (another object: an attribute that holds one), files-chooser (files
   given to a command: the :files gadget) and kind-chooser (a kind of value some view
-  edits: what an :acceptor asks for). An application
+  edits: what an :acceptor asks for); and object-moves, the moves an object may make
+  from what it holds now (its attributes' :graph/moves), a button each, and move-values,
+  the sheet a move that asks for a value asks in. An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
   :builtin-components); one of its own by the same name takes a document's
   place, and a view of its own that presents the same type under the same title
@@ -49,6 +51,8 @@
                               "document-brief" "component-props" "component-examples"
                               "document-card" "view-card" "component-card"
                               "command-card" "tx-card"
+                              ;; what an object may do from where it stands: its attributes' moves
+                              "object-moves" "move-values"
                               ;; how a kind of value is edited, wherever one is asked for
                               "text-editor" "object-chooser" "files-chooser" "kind-chooser"]
                            :let [t (text (str "components/" n ".edn"))] :when t]
