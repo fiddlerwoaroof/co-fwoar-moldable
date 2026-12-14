@@ -13,7 +13,8 @@
 
   Plain string code, portable: what draws here in the browser can draw on a
   server."
-  (:require [clojure.string :as str]
+  (:require #?(:clj [clojure.edn :as edn] :cljs [cljs.reader :as edn])
+            [clojure.string :as str]
             [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.ui :as ui]))
 
@@ -50,7 +51,20 @@
    :sources    ["name" "query" "inputs"]
    :slots      ["slot" "value" "type" "fixed" "given"]
    :keys       ["key" "text"]
-   :types      ["type"]})
+   :types      ["type"]
+   :node       ["path" "tag" "kind" "doc" "text"]
+   :fields     ["prop" "common" "set" "html"]
+   :text       ["text"]
+   :dug        ["root" "title" "type" "types" "steps" "error" "dug"]
+   :attributes ["dir" "attr" "doc" "count" "values"]})
+
+(def published
+  "The order the relations are published in: what a follower reads beside the
+  relation it follows comes before it — the State pane reads the parts and the
+  types beside the slots, the Component pane the fields beside the node, Dig the
+  attributes and the slots beside what was dug."
+  (let [followed [:slots :node :dug :text]]
+    (concat (remove (set followed) (sort (keys columns))) followed)))
 
 (defn- bare [s] (let [s (str s)] (if (str/starts-with? s ":") (subs s 1) s)))
 
@@ -62,6 +76,22 @@
           hint (str (or (get props "title") (get props "source") (get props "slot") (first text) ""))]
       (cons [(path-key path) (str tag) (subs hint 0 (min 40 (count hint))) (= selected path)]
             (mapcat #(outline-rows % selected) children)))))
+
+(defn node-at
+  "The outline node (the store's draft's \"outline\") at a path, or nil."
+  [node path]
+  (cond
+    (nil? node)   nil
+    (empty? path) node
+    :else (recur (first (filter #(= (first path) (peek (get % "path"))) (get node "children")))
+                 (rest path))))
+
+(defn spec-of
+  "The component called `tag` (bare) as the store's list says it, or nil."
+  [vocab tag]
+  (first (filter #(= (str ":" tag) (get % "tag")) vocab)))
+
+(declare field-html)
 
 (def key-names
   "The parts of the interaction a designer edits as EDN, in the order the State
@@ -88,11 +118,51 @@
     designer was opened on one (`given`: slot -> object), else nil;
   - :keys — the parts of the interaction edited as EDN (commands, translators,
     types), each with its text, as written (empty where the document has none);
-  - :types — every presentation type the copy's command table knows, by name."
-  ([draft vocab selected] (relations draft vocab selected nil))
-  ([draft vocab selected given]
-   (let [types (get-in draft ["table" "types"])]
+  - :types — every presentation type the copy's command table knows, by name;
+  - :node — the node selected, where one is: its path, tag and kind, what its
+    component is for, its text (one string a line);
+  - :fields — the selected node's properties, in its component's order: each
+    with whether it is one every component takes (an id, a class), whether the
+    node sets it, and its row drawn through :edit (the draft's \"editors\" and
+    \"fields\": `field-html`);
+  - :text — the working text, one row;
+  - :dug — what the designer has dug to (`more`'s :dig: {:root :root-title
+    :root-type :steps :data :error}): where it began, its title and type, the
+    types of what is shown, the steps taken from there ([attr dir title] each),
+    an error, whether there is anything to show; one row;
+  - :attributes — what /api/ui-attributes answered of what is shown: each
+    attribute, out of it (\"out\") or into it (\"in\"), what it is, how many
+    values, a few of them (a reference as [ref title]).
+
+  `more`: {:source the working text, :dig what was dug}."
+  ([draft vocab selected] (relations draft vocab selected nil nil))
+  ([draft vocab selected given] (relations draft vocab selected given nil))
+  ([draft vocab selected given {:keys [source dig]}]
+   (let [types (get-in draft ["table" "types"])
+         n     (when selected (node-at (get draft "outline") selected))
+         spec  (when n (spec-of vocab (get n "tag")))
+         {:keys [root root-type root-title steps data error]} dig]
      {:outline    (vec (outline-rows (get draft "outline") selected))
+      :node       (if n
+                    (let [{:strs [path tag kind text]} n]
+                      [[(path-key path) (str tag) (str kind) (str (or (get spec "doc") "")) (str/join "\n" text)]])
+                    [])
+      :fields     (if n
+                    (let [k (path-key (get n "path"))]
+                      (vec (for [p (get spec "props")
+                                 :let [prop (bare (get p "name"))]]
+                             [prop (boolean (get p "common")) (some? (get (get n "props") prop))
+                              (field-html p (get-in draft ["editors" k]) (get-in draft ["fields" k]))])))
+                    [])
+      :text       [[(str (or source (get draft "source") ""))]]
+      :dug        [[(some-> root str) (some-> root-title str) (some-> root-type str)
+                    (mapv str (get data "types"))
+                    (mapv (fn [{:strs [attr dir title]}] [(str attr) (str dir) (str title)]) steps)
+                    (some-> error str) (some? data)]]
+      :attributes (vec (for [dir ["out" "in"]
+                             {:strs [attr doc values] many "count"} (get data dir)]
+                         [dir (str attr) (str (or doc "")) many
+                          (mapv #(if (map? %) [(str (get % "ref")) (str (get % "title"))] (str %)) values)]))
    :components (vec (for [{:strs [tag kind doc presents]} vocab :when (not presents)]
                       [(bare tag) (bare kind) (str (or doc ""))]))
    :problems   (vec (for [{:strs [path message]} (get draft "problems")]
@@ -315,16 +385,138 @@
   [slots keys types]
   (str (slots-html slots types) (keys-html keys)))
 
+;; ------------------------------------------------- the last three panes
+;;
+;; The Component pane of a selected node, Dig and EDN, drawn from relations as the
+;; others are: the node and its fields, what was dug and the attributes the store
+;; answered of it, the working text.
+
+(defn field-html
+  "One property as the Component pane draws it: every property comes drawn through
+  :edit with the working copy (co.fwoar.moldable.store/draft) — one a view edits
+  (by the kind of value it holds: the draft's \"editors\", by property) under its
+  label here, and the rest (text, numbers, EDN, the menus of the sources, the
+  slots and the views of a type: the draft's \"fields\") as the pane's labelled
+  row, whole. Either way a change of the value runs the :edit's command,
+  design-set-prop, in the command loop; nothing here draws a control."
+  [{:strs [name required doc] kind "is"} editors fields]
+  (let [n (bare name)]
+    (if-let [editor (get editors n)]
+      (str "<label for=\"ud-prop-" n "\"><code>" (esc n) "</code>" (when required " *")
+           " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>"
+           "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\">" editor "</div>")
+      (get fields n ""))))
+
+(defn node-html
+  "The Component pane of the node selected (the working copy's :node row), its
+  properties (its :fields rows) each drawn as `field-html` drew it — those every
+  component takes folded away until one is set — and the gadgets that move, wrap
+  and remove it."
+  [[path tag kind doc text] fields]
+  (let [root?  (= "" path)
+        depth  (if root? 0 (count (str/split path #",")))
+        common (filter second fields)]
+    (str "<h4><code>" (esc tag) "</code> <span class=\"mono ud-doc\">" (esc kind) "</span></h4>"
+         "<p class=\"ud-doc\">" (esc doc) "</p>"
+         (when (= kind "text")
+           (str "<label for=\"ud-text\">text <span class=\"ud-doc\">one string per line</span></label>"
+                "<textarea id=\"ud-text\"" (value-gadget ["design-set-text"]) " rows=\"4\">" (esc text) "</textarea>"))
+         (apply str (map #(nth % 3) (remove second fields)))
+         (when (seq common)
+           (str "<details class=\"ud-common\"" (when (some #(nth % 2) common) " open") ">"
+                "<summary>id and class</summary>"
+                (apply str (map #(nth % 3) common))
+                "</details>"))
+         "<div class=\"ud-actions\">"
+         "<button data-move=\"-1\"" (gadget ["design-move" -1]) (when root? " disabled") " title=\"Move earlier\">↑</button>"
+         "<button data-move=\"1\"" (gadget ["design-move" 1]) (when root? " disabled") " title=\"Move later\">↓</button>"
+         "<button data-out" (gadget ["design-move-out"]) (when (< depth 2) " disabled") " title=\"Move out of its container\">⇤</button>"
+         "<button data-wrap=\"row\"" (gadget ["design-wrap" "row"]) " title=\"Put it in a row\">in row</button>"
+         "<button data-wrap=\"stack\"" (gadget ["design-wrap" "stack"]) " title=\"Put it in a stack\">in stack</button>"
+         "<button data-wrap=\"section\"" (gadget ["design-wrap" "section"]) " title=\"Put it in a section\">in section</button>"
+         "<button data-remove" (gadget ["design-remove"]) (when root? " disabled") " class=\"ud-danger\">remove</button>"
+         "</div>")))
+
+(defn slot-refs
+  "The slots that hold an object, as [slot ref], from the working copy's :slots
+  rows: the object it is drawn on, else what it starts with, read as EDN."
+  [slots]
+  (for [[slot value _ _ given] slots
+        :let [v (or given (try (edn/read-string (str value)) (catch #?(:clj Exception :cljs :default) _ nil)))]
+        :when (string? v)]
+    [slot v]))
+
+(defn dig-html
+  "The Dig pane: what was dug to (the working copy's :dug row), the attributes
+  the store answered of it (its :attributes rows) — a reference a gadget that
+  digs into it, each attribute gadgets that make the path to it a source, from
+  the slot that holds where it began (one of the :slots rows' objects) or over
+  every one of its type — and the way back along the steps taken."
+  [dug attributes slots]
+  (let [[root title type types steps error dug?] (first dug)
+        refs   (slot-refs slots)
+        rooted (first (for [[slot v] refs :when (= v root)] slot))
+        value  (fn [attr dir v]
+                 (if (vector? v)
+                   (let [[ref t] v]
+                     (str "<button class=\"ud-dig-go\" data-dig-go=\"" (esc ref) "\"" (gadget ["design-dig-into" ref]) " data-dig-attr=\"" (esc attr)
+                          "\" data-dig-dir=\"" dir "\" title=\"dig into " (esc ref) "\">" (esc t) "</button>"))
+                   (str "<span class=\"ud-dig-value\">" (esc (str v)) "</span>")))
+        row    (fn [[dir attr doc many values]]
+                 (str "<tr><td><code title=\"" (esc doc) "\">" (esc attr) "</code>"
+                      (when (and (number? many) (> many (count values))) (str " <span class=\"ud-doc\">" many "</span>"))
+                      "</td><td>" (str/join " " (map #(value attr dir %) values)) "</td><td class=\"ud-dig-make\">"
+                      (when rooted
+                        (str "<button data-dig-source=\"slot\"" (gadget ["design-dig-source" attr dir "slot"])
+                             " data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
+                             "\" title=\"a source for the " (esc rooted) " this UI holds\">＋ this</button>"))
+                      (when type
+                        (str "<button data-dig-source=\"type\"" (gadget ["design-dig-source" attr dir "type"])
+                             " data-dig-attr=\"" (esc attr) "\" data-dig-dir=\"" dir
+                             "\" title=\"a source over every " (esc type) "\">＋ every " (esc type) "</button>"))
+                      "</td></tr>"))
+        of     (fn [dir] (filter #(= dir (first %)) attributes))]
+    (str "<p class=\"ud-doc\">Dig from an object to what is worth showing: follow a reference to see what it leads to; "
+         "<strong>＋</strong> makes the path to an attribute a source.</p>"
+         "<div class=\"ud-slot\"><input id=\"ud-dig-ref\" list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"the id of an object, as its address has it\" value=\""
+         (esc (or root "")) "\" /><datalist id=\"ud-dig-refs\">"
+         (apply str (for [[slot v] refs] (str "<option value=\"" (esc v) "\">" (esc slot) "</option>")))
+         "</datalist><button data-dig-root" (gadget ["design-dig"]) ">look</button></div>"
+         (when error (str "<p class=\"g-err mono\">" (esc error) "</p>"))
+         (when dug?
+           (str "<div class=\"ud-dig-path mono\">"
+                "<button data-dig-back=\"0\"" (gadget ["design-dig-back" 0]) ">" (esc (or title root)) "</button>"
+                (apply str (map-indexed (fn [i [attr dir t]]
+                                          (str " " (if (= dir "in") "←" "→") " <code>" (esc attr) "</code> "
+                                               "<button data-dig-back=\"" (inc i) "\"" (gadget ["design-dig-back" (inc i)]) ">" (esc t) "</button>"))
+                                        steps))
+                "</div>"
+                "<p class=\"ud-doc\">" (esc (str/join " · " types))
+                (when-not rooted " — no slot of this UI holds the starting object, so a source can only be over every one of its type")
+                "</p>"
+                "<h4>Says of it</h4><table class=\"ud-dig\"><tbody>" (apply str (map row (of "out"))) "</tbody></table>"
+                (when (seq (of "in"))
+                  (str "<h4>Points at it</h4><table class=\"ud-dig\"><tbody>" (apply str (map row (of "in"))) "</tbody></table>")))))))
+
+(defn edn-html
+  "The EDN pane: the working text (the working copy's :text row) to edit whole,
+  and the gadget that takes it as the document."
+  [rows]
+  (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">" (esc (ffirst rows)) "</textarea>"
+       "<div class=\"ud-actions\"><button data-edn-apply" (gadget ["design-edn-apply"]) " class=\"ud-primary\">Apply</button></div>"))
+
 ;; ------------------------------------------------------------- the components
 ;;
-;; What a document needs to be a designer's chrome: the working copy as data (an
-;; invisible :working-copy, providing the relations above — live: the browser's
-;; designer publishes them — and the kinds of component), and a follower of each
-;; relation, drawn by the function above that draws it, here or on a server
-;; alike: an element that says what it follows and how it is drawn (data-follows,
-;; data-rows), drawn again from the rows by its difference from the last drawing
-;; (co.fwoar.moldable.live). The designer itself writes its outline's and
-;; palette's hooks with `follower-html`, as these components draw them.
+;; What a document needs to be a designer's frame (the framework's own document
+;; `designer`, co/fwoar/moldable/app/ui/designer.edn, which the designer draws
+;; with the state it holds): the working copy as data and the frame of its parts
+;; (:working-copy, providing the relations above — live: the browser's designer
+;; publishes them — and the kinds of component), a follower of each relation,
+;; drawn by the function above that draws it, here or on a server alike (an
+;; element that says what it follows and how it is drawn: data-follows,
+;; data-rows, drawn again from the rows by its difference from the last drawing —
+;; co.fwoar.moldable.live), and the parts that show what the designer holds: the
+;; head line, the proposal, the canvas, the tabs, the pane.
 
 (def ^:private relation-docs
   {:outline    "the layout's nodes, each before what it holds: path, tag, a few words of what it is of, whether it is the one selected"
@@ -333,7 +525,12 @@
    :sources    "the copy's sources: name, query and inputs, as written"
    :slots      "the copy's slots: what each starts with, the type it holds, whether that is fixed, the object it is drawn on"
    :keys       "the parts of the interaction edited as EDN: commands, translators, types, each with its text"
-   :types      "the presentation types the copy's command table knows"})
+   :types      "the presentation types the copy's command table knows"
+   :node       "the node selected: path, tag, kind, what its component is for, its text"
+   :fields     "the selected node's properties: name, whether every component takes it, whether it is set, its row drawn through :edit"
+   :text       "the working text"
+   :dug        "what was dug to: where it began, its title and type, the types of what is shown, the steps taken, an error, whether there is anything to show"
+   :attributes "what the store says of what was dug to: each attribute, out of it or into it, what it is, how many values, a few of them"})
 
 (defn follower-html
   "A follower's hook: an element (with `id` where one is given) that says the
@@ -346,32 +543,181 @@
        (apply str (for [[k v] (sort-by key attrs) :when (some? v)] (str " data-" (name k) "=\"" (esc (str v)) "\"")))
        ">" (when (seq rows) (draw rows)) "</div>"))
 
+(defn- held "What a slot's handle holds." [slot] (:value slot))
+
 (ui/register! :working-copy
-  {:kind :behaviour
-   :doc "invisible: a designer's working copy of a UI document, as data. It provides, live — kept current by the designer as the copy changes — :outline, :components, :problems, :sources, :slots, :keys and :types (co.fwoar.moldable.designing/relations), and :kinds, the kinds of component in the palette's order. Named :designer, it is what the designer publishes (\"designer/outline\" …); :design-outline, :design-palette and the panes' components follow it"
-   :props {}
+  {:kind :container
+   :browser true
+   :doc "a designer's working copy of a UI document, as data, and the frame of the parts that follow it (its children). It provides, live — kept current by the designer as the copy changes — :outline, :components, :problems, :sources, :slots, :keys, :types, :node, :fields, :text, :dug and :attributes (co.fwoar.moldable.designing/relations), and :kinds, the kinds of component in the palette's order. Named :designer, it is what the designer publishes (\"designer/outline\" …); the :design-* components follow it. Its slots say whether the designer shows only its prompt, and whether its sides are folded away"
+   :props {:prompt-first {:type :slot :doc "the slot that says the designer shows only its prompt and the result (true)"}
+           :left         {:type :slot :doc "the slot that says the left side (the outline, the components) is shown: false folds it away"}
+           :right        {:type :slot :doc "the slot that says the right side (the panes) is shown: false folds it away"}}
    :provides (assoc (into {} (for [[r cols] columns]
                                [r {:doc (relation-docs r) :columns cols :live true :rows (fn [_ _ _] [])}]))
                     :kinds {:doc "the kinds of component, in the order the palette has them, and whether each is shown opened"
                             :columns ["kind" "open"]
                             :rows (fn [_ _ _] (mapv (fn [k] [k (contains? kinds-open k)]) kinds))})
    :pane (fn [_ {:keys [as]} _] (cond-> {} as (assoc "live" (ui/live-name as :outline))))
-   :render (fn [_ {:keys [as]} _]
-             (ui/behaviour-mark "working-copy" {:live (when as (ui/live-name as :outline))}))})
+   :render (fn [{:keys [draw]} {:keys [as prompt-first left right]} children]
+             (str "<div class=\"ud" (when (true? (held prompt-first)) " ud-prompt-first")
+                  (when (false? (held left)) " ud-no-left") (when (false? (held right)) " ud-no-right") "\""
+                  " data-behaviour=\"working-copy\""
+                  (when as (str " data-live=\"" (esc (ui/live-name as :outline)) "\"")) ">"
+                  (apply str (map draw children)) "</div>"))})
+
+(ui/register! :design-head
+  {:kind :control
+   :browser true
+   :doc "a designer's head line: what is designed, how the working copy stands, and the request to a model — the box, the model picker, Ask (sent by the command design-ask)"
+   :props {:name   {:type :slot :doc "the slot that holds what is designed, as the head line names it"}
+           :status {:type :slot :doc "the slot that holds how the working copy stands, as the head line says it"}
+           :bad    {:type :slot :doc "the slot that says what the head line says is amiss (true)"}
+           :models {:type :slot :doc "the slot that holds the models one may ask, as the store lists them: {\"models\" [{\"id\" \"label\" \"available\"} ...] \"default\" id}"}
+           :ask    {:type :slot :doc "the slot that says the session may ask a model (true)"}
+           :asking {:type :slot :doc "the slot that says a request is under way (true)"}}
+   :pane (fn [_ {:keys [name]} _] (cond-> {} (some? (held name)) (assoc "label" (str (held name)))))
+   :render (fn [_ {:keys [name status bad models ask asking]} _]
+             (let [text (held status)
+                   bad? (true? (held bad))
+                   {listed "models" default "default"} (held models)
+                   can? (true? (held ask))]
+               (str "<div class=\"ud-head\">"
+                    "<strong class=\"ud-name\">" (esc (or (held name) "")) "</strong>"
+                    "<span id=\"ud-status\" class=\"mono" (when bad? " ud-bad") "\">" (esc (or text "")) "</span>"
+                    "<form id=\"ud-ask\" class=\"ud-ask\">"
+                    "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
+                    " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
+                    "<select id=\"ud-model\" aria-label=\"Model\">"
+                    (apply str (for [{:strs [id label available]} listed :when (not (false? available))]
+                                 (str "<option value=\"" (esc id) "\"" (when (= id default) " selected") ">"
+                                      (esc (or label id)) "</option>")))
+                    "</select><button class=\"ud-primary\""
+                    (cond (not can?)          " disabled title=\"this session may not ask a model (the 'ask' operation)\""
+                          (true? (held asking)) " disabled")
+                    ">Ask</button></form></div>")))})
+
+(ui/register! :design-proposal
+  {:kind :control
+   :browser true
+   :doc "a designer's proposal: what a model would do to the working copy, as the commands themselves, to accept or discard (design-accept, design-discard); nothing while there is none"
+   :props {:proposal {:type :slot :doc "the slot that holds the proposal: {\"commands\" \"model\" \"problems\"}, or nil"}}
+   :pane (fn [_ {:keys [proposal]} _] {"proposed" (some? (held proposal))})
+   :render (fn [_ {:keys [proposal]} _]
+             (if-let [{:strs [commands model problems]} (held proposal)]
+               (str "<div id=\"ud-proposal\" class=\"ud-proposal\">"
+                    "<div class=\"ud-proposal-head\"><strong>Proposed" (when (seq model) (str " by " (esc model))) "</strong> — "
+                    (count commands) " command" (when (not= 1 (count commands)) "s")
+                    (when (seq problems) (str ", leaving " (count problems) " problem" (when (> (count problems) 1) "s")))
+                    ". The canvas shows the result."
+                    "<span class=\"ud-spacer\"></span>"
+                    "<button data-accept" (gadget ["design-accept"]) " class=\"ud-primary\">Accept</button>"
+                    "<button data-discard" (gadget ["design-discard"]) ">Discard</button></div>"
+                    "<ol class=\"ud-commands mono\">"
+                    (apply str (for [c commands] (str "<li>" (esc (json/write c)) "</li>")))
+                    "</ol></div>")
+               "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"))})
+
+(ui/register! :design-body
+  {:kind :container
+   :browser true
+   :doc "a designer's body: its sides and its canvas, side by side"
+   :props {}
+   :pane (fn [_ _ _] {})
+   :render (fn [{:keys [draw]} _ children]
+             (str "<div class=\"ud-body\">" (apply str (map draw children)) "</div>"))})
+
+(ui/register! :design-side
+  {:kind :container
+   :browser true
+   :doc "a side of a designer, which folds away: \"left\" (the outline and the components) or \"right\" (the panes)"
+   :props {:side {:type :string :required true :doc "\"left\" or \"right\""}}
+   :pane (fn [_ {:keys [side]} _] {"side" (str side)})
+   :render (fn [{:keys [draw]} {:keys [side]} children]
+             (str "<aside class=\"ud-" (esc side) "\">" (apply str (map draw children)) "</aside>"))})
+
+(ui/register! :design-canvas
+  {:kind :control
+   :browser true
+   :doc "a designer's canvas: where the working copy is drawn — a picture to select and move its nodes in, or, tried, the UI running. What it holds is the designer's drawing"
+   :props {:trying   {:type :slot :doc "the slot that says the working copy is being tried (true)"}
+           :proposal {:type :slot :doc "the slot that holds a model's proposal, which the canvas shows"}}
+   :pane (fn [_ {:keys [trying]} _] {"trying" (true? (held trying))})
+   :render (fn [_ {:keys [trying proposal]} _]
+             (let [classes (cond-> [] (not (true? (held trying))) (conj "ud-designing") (some? (held proposal)) (conj "ud-proposed"))]
+               (str "<section class=\"ud-canvas\"><div id=\"ud-canvas\""
+                    (when (seq classes) (str " class=\"" (str/join " " classes) "\"")) "></div></section>")))})
+
+(def panes
+  "A designer's panes, in the order its tabs have them: [pane label]."
+  [["node" "Component"] ["sources" "Sources"] ["dig" "Dig"] ["state" "State"] ["edn" "EDN"]])
+
+(ui/register! :design-tabs
+  {:kind :control
+   :browser true
+   :doc "a designer's tabs: one for each pane, a gadget that shows it (design-pane), the one shown marked"
+   :props {:pane {:type :slot :doc "the slot that holds the pane shown"}}
+   :pane (fn [_ {:keys [pane]} _] {"pane" (str (held pane))})
+   :render (fn [_ {:keys [pane]} _]
+             (str "<div class=\"ud-tabs\">"
+                  (apply str (for [[p label] panes]
+                               (str "<button data-pane=\"" p "\"" (gadget ["design-pane" p])
+                                    (when (= p (held pane)) " class=\"active\"") ">" label "</button>")))
+                  "</div>"))})
+
+(defn pane-follows
+  "What the pane shown follows, as its element says it ({attribute value}, its
+  data-* without the prefix): `shown` the pane, `selected?` whether a node is
+  selected, `source` the source shown in Sources, and `live` the live name of
+  each relation."
+  [shown selected? source live]
+  (case shown
+    "node"    (if selected?
+                {"follows" (live :node) "rows" "design-node" "fields" (live :fields)}
+                {"follows" (live :problems) "rows" "design-problems"})
+    "sources" {"follows" (live :sources) "rows" "design-sources" "shown" source}
+    "dig"     {"follows" (live :dug) "rows" "design-dig" "attributes" (live :attributes) "slots" (live :slots)}
+    "state"   {"follows" (live :slots) "rows" "design-state" "keys" (live :keys) "types" (live :types)}
+    "edn"     {"follows" (live :text) "rows" "design-edn"}
+    {}))
+
+(def ^:private pane-attributes ["follows" "rows" "shown" "keys" "types" "fields" "attributes" "slots"])
+
+(ui/register! :design-pane
+  {:kind :control
+   :browser true
+   :doc "a designer's pane: the one its tabs show, drawn from the relation of a :working-copy that it follows — the node selected (or the problems, where none is), the sources, what was dug, the slots and the interaction, the text. It is the follower of whichever it shows, itself: nothing is put around what it holds"
+   :props {:pane     {:type :slot :doc "the slot that holds the pane shown"}
+           :selected {:type :slot :doc "the slot that holds the path of the node selected, or nil"}
+           :shown    {:type :slot :doc "the slot that holds the source shown in Sources, or nil"}
+           :designer {:type :string :required true :doc "the :working-copy's name (its :as), whose relations it follows"}}
+   :pane (fn [_ {:keys [pane]} _] {"pane" (str (held pane))})
+   :render (fn [_ {:keys [pane selected shown designer]} _]
+             (let [what (pane-follows (held pane) (some? (held selected)) (held shown)
+                                      #(ui/live-name designer %))]
+               (str "<div id=\"ud-pane\""
+                    (apply str (for [a pane-attributes :let [v (get what a)] :when (some? v)]
+                                 (str " data-" a "=\"" (esc (str v)) "\"")))
+                    "></div>")))})
 
 (defn- follower!
   "Register a component that follows a relation of the working copy: drawn by
-  `draw` ((fn [rows props] html)) from its :source's rows, the kind `kind`."
+  `draw` ((fn [rows props] html)) from its :source's rows, the kind `kind`.
+  With a :title it is headed by it (the node's :id is the hook's)."
   [tag kind doc draw & {:keys [props attrs]}]
   (ui/register! tag
     {:kind :control
+     :browser true
      :doc doc
-     :props (merge {:source {:type :source :required true :doc "the relation it follows: a :working-copy's"}} props)
-     :pane (fn [_ {:keys [source]} _]
-             (cond-> {} (:live source) (assoc "follows" (:live source) "rows" kind)))
-     :render (fn [_ {:keys [source] :as props} _]
-               (follower-html {:live (:live source) :kind kind :attrs (when attrs (attrs props))}
-                              #(draw % props) (ui/rows-of source)))}))
+     :main "div"
+     :props (merge {:source {:type :source :required true :doc "the relation it follows: a :working-copy's"}
+                    :title  {:type :string :doc "a heading over it, as a designer's side has one"}}
+                   props)
+     :pane (fn [_ {:keys [source title]} _]
+             (cond-> {} (:live source) (assoc "follows" (:live source) "rows" kind) title (assoc "title" title)))
+     :render (fn [_ {:keys [source title] :as props} _]
+               (str (when title (str "<h3>" (esc title) "</h3>"))
+                    (follower-html {:live (:live source) :kind kind :attrs (when attrs (attrs props))}
+                                   #(draw % props) (ui/rows-of source))))}))
 
 (follower! :design-outline "design-outline"
   "a designer's outline: the layout of the working copy as a tree, each node a row that selects it and can be dragged; given a :working-copy's :outline"
@@ -400,3 +746,20 @@
 (follower! :design-keys "design-keys"
   "a designer's parts of the interaction, each as EDN to edit: commands, translators, types; given a :working-copy's :keys"
   (fn [rows _] (keys-html rows)))
+
+(follower! :design-node "design-node"
+  "a designer's Component pane of the node selected: what it is, its properties each drawn through :edit, and the gadgets that move, wrap and remove it; given a :working-copy's :node, and its :fields"
+  (fn [rows {:keys [fields]}] (node-html (first rows) (ui/rows-of fields)))
+  :props {:fields {:type :source :doc "the node's properties: a :working-copy's :fields"}}
+  :attrs (fn [{:keys [fields]}] {:fields (:live fields)}))
+
+(follower! :design-dig "design-dig"
+  "a designer's Dig pane: what was dug to, what the store says of it, and the way back; given a :working-copy's :dug, its :attributes and its :slots"
+  (fn [rows {:keys [attributes slots]}] (dig-html rows (ui/rows-of attributes) (ui/rows-of slots)))
+  :props {:attributes {:type :source :doc "what the store says of what was dug to: a :working-copy's :attributes"}
+          :slots      {:type :source :doc "the slots, for those that hold where digging began: a :working-copy's :slots"}}
+  :attrs (fn [{:keys [attributes slots]}] {:attributes (:live attributes) :slots (:live slots)}))
+
+(follower! :design-edn "design-edn"
+  "a designer's EDN pane: the working text to edit whole; given a :working-copy's :text"
+  (fn [rows _] (edn-html rows)))

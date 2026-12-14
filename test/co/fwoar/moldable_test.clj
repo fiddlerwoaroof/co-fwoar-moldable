@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [co.fwoar.moldable.api]
+            [co.fwoar.moldable.builtin :as builtin]
             [co.fwoar.moldable.cut :as cut]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
@@ -1766,7 +1767,9 @@
                {"tag" ":person-card" "kind" ":composite" "doc" "a card" "presents" ":person"}]
         rel   (designing/relations draft vocab [1 0])]
     (testing "the relations, each with the columns it says"
-      (is (= #{:outline :components :problems :sources :slots :keys :types} (set (keys rel)) (set (keys designing/columns))))
+      (is (= #{:outline :components :problems :sources :slots :keys :types :node :fields :text :dug :attributes}
+             (set (keys rel)) (set (keys designing/columns))))
+      (is (= [:slots :node :dug :text] (take-last 4 designing/published)) "what a follower reads is published before what it follows")
       (is (every? (fn [[k rows]] (every? #(= (count (designing/columns k)) (count %)) rows)) rel))
       (is (= [["" false] ["0" false] ["1" false] ["1,0" true] ["1,1" false]]
              (mapv (juxt first last) (:outline rel)))
@@ -1856,6 +1859,66 @@
                     (filter #(and (map? %) (= "design-keys" (get % "tag"))))
                     first
                     (#(select-keys % ["follows" "rows"])))))))
+    (testing "the last three panes from relations (ticket:100782d4): the node selected and its fields, what was dug, the text"
+      (let [vocab (conj vocab {"tag" ":heading" "kind" ":text" "doc" "a heading"
+                               "props" [{"name" ":title" "doc" "what it says" "required" true}
+                                        {"name" ":id" "doc" "an id" "common" true}]})
+            draft (assoc draft "fields" {"0" {"title" "<input id=\"ud-prop-title\" />" "id" "<input id=\"ud-prop-id\" />"}}
+                               "editors" {})
+            rel   (designing/relations draft vocab [0] nil {:source "{:ui/title \"t\"}"
+                                                             :dig {:root "p:1" :root-title "Ada" :root-type "person"
+                                                                   :steps [{"attr" ":person/born" "dir" "out" "title" "1815" "ref" "y"}]
+                                                                   :data {"types" ["person"]
+                                                                          "out" [{"attr" ":person/name" "doc" "a name" "count" 3 "values" ["Ada" {"ref" "p:2" "title" "Byron"}]}]
+                                                                          "in" []}}})]
+        (is (= [["0" "heading" "text" "a heading" ""]] (:node rel)))
+        (is (= [["title" false true "<input id=\"ud-prop-title\" />"] ["id" true false "<input id=\"ud-prop-id\" />"]] (:fields rel)))
+        (is (= [["{:ui/title \"t\"}"]] (:text rel)))
+        (is (= [["p:1" "Ada" "person" ["person"] [[":person/born" "out" "1815"]] nil true]] (:dug rel)))
+        (is (= [["out" ":person/name" "a name" 3 ["Ada" ["p:2" "Byron"]]]] (:attributes rel)))
+        (is (= [[] []] ((juxt :node :fields) (designing/relations draft vocab nil))) "nothing selected")
+        (let [html (designing/node-html (first (:node rel)) (:fields rel))]
+          (is (str/starts-with? html "<h4><code>heading</code> <span class=\"mono ud-doc\">text</span></h4><p class=\"ud-doc\">a heading</p><label for=\"ud-text\">"))
+          (is (str/includes? html "<details class=\"ud-common\"><summary>id and class</summary><input id=\"ud-prop-id\" /></details>"))
+          (is (str/includes? html "<button data-out data-command=\"[&quot;design-move-out&quot;]\" disabled title=\"Move out of its container\">"))
+          (is (str/includes? html "<button data-move=\"-1\" data-command=\"[&quot;design-move&quot;,-1]\" title=\"Move earlier\">")))
+        (let [html (designing/dig-html (:dug rel) (:attributes rel) [["object" "\"p:1\"" "person" true nil]])]
+          (is (str/includes? html "value=\"p:1\" /><datalist id=\"ud-dig-refs\"><option value=\"p:1\">object</option></datalist>"))
+          (is (str/includes? html "<button class=\"ud-dig-go\" data-dig-go=\"p:2\" data-command=\"[&quot;design-dig-into&quot;,&quot;p:2&quot;]\" data-dig-attr=\":person/name\" data-dig-dir=\"out\" title=\"dig into p:2\">Byron</button>"))
+          (is (str/includes? html " <span class=\"ud-doc\">3</span>") "more values than shown")
+          (is (str/includes? html "＋ this</button>") "the slot that holds where it began")
+          (is (str/includes? html " → <code>:person/born</code> <button data-dig-back=\"1\""))
+          (is (not (str/includes? html "Points at it"))))
+        (is (str/includes? (designing/dig-html [[nil nil nil [] [] nil false]] [] []) "<datalist id=\"ud-dig-refs\"></datalist>") "nothing dug: the box to begin")
+        (is (= (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">{:ui/title &quot;t&quot;}</textarea>"
+                    "<div class=\"ud-actions\"><button data-edn-apply data-command=\"[&quot;design-edn-apply&quot;]\" class=\"ud-primary\">Apply</button></div>")
+               (designing/edn-html (:text rel))))))
+    (testing "the designer's frame is the framework's document `designer` (ticket:100782d4): drawn from the state the designer holds, each pane following its relation on the pane itself"
+      (let [doc  (ui/parse (get (builtin/documents) "designer"))
+            draw (fn [state] (:html (ui/render {:db db :schema {}} doc {:state state})))
+            html (draw {:name "zz" :status "saved" :models {"models" [{"id" "a" "label" "A"} {"id" "b" "available" false}] "default" "a"}
+                        :can-ask true :pane "node" :selected ""})]
+        (is (empty? (ui/check doc {})))
+        (is (true? (:ui/internal doc)))
+        (is (ui/browser-only? doc {}) "a part of a browser tool: no port is given it")
+        (is (not-any? #(ui/browser-only? (ui/parse %) {}) (vals (dissoc (builtin/documents) "designer")))
+            "the framework's other documents are drawn natively")
+        (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div class=\"ud-head\"><strong class=\"ud-name\">zz</strong><span id=\"ud-status\" class=\"mono\">saved</span>"))
+        (is (str/includes? html "<select id=\"ud-model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
+        (is (str/includes? html "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div><div class=\"ud-body\"><aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div><h3>Components</h3>"))
+        (is (str/includes? html "<section class=\"ud-canvas\"><div id=\"ud-canvas\" class=\"ud-designing\"></div></section>"))
+        (is (str/includes? html "<button data-pane=\"node\" data-command=\"[&quot;design-pane&quot;,&quot;node&quot;]\" class=\"active\">Component</button>"))
+        (is (str/includes? html "<div id=\"ud-pane\" data-follows=\"designer/node\" data-rows=\"design-node\" data-fields=\"designer/fields\"></div>"))
+        (let [html (draw {:pane "sources" :shown "people" :left false :right false :prompt-first true :trying true :status "1 problem" :bad true
+                          :proposal {"commands" [["set-title" "X"]] "model" "m"} :asking true})]
+          (is (str/includes? html "<div class=\"ud ud-prompt-first ud-no-left ud-no-right\""))
+          (is (str/includes? html "<span id=\"ud-status\" class=\"mono ud-bad\">1 problem</span>"))
+          (is (str/includes? html "disabled title=\"this session may not ask a model (the 'ask' operation)\">Ask</button>"))
+          (is (str/includes? html "<li>[&quot;set-title&quot;,&quot;X&quot;]</li>"))
+          (is (str/includes? html "<div id=\"ud-canvas\" class=\"ud-proposed\">") "tried: no longer a picture")
+          (is (str/includes? html "<div id=\"ud-pane\" data-follows=\"designer/sources\" data-rows=\"design-sources\" data-shown=\"people\"></div>")))
+        (is (= {"follows" "designer/problems" "rows" "design-problems"} (designing/pane-follows "node" false nil #(str "designer/" (name %)))))
+        (is (= {"follows" "designer/text" "rows" "design-edn"} (designing/pane-follows "edn" true nil #(str "designer/" (name %)))))))
     (testing "a follower drawn from rows: what the function draws, in its hook"
       (is (= (str "<div data-follows=\"designer/problems\" data-rows=\"design-problems\">" (designing/problems-html (:problems rel)) "</div>")
              (designing/follower-html {:live "designer/problems" :kind "design-problems"} designing/problems-html (:problems rel)))))

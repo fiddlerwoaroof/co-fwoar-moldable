@@ -167,6 +167,10 @@
              its :presentation. A container's children and a text component's
              strings are put in for it. Every non-behaviour component must define
              :prepare or :pane unless marked :kind :island.
+    :browser optional: true where it is a part of a browser tool — drawn only where
+             the browser's script for it runs (the designer's frame, whose parts
+             follow what the designer publishes). A document that places one is
+             the browser's alone (`browser-only?`): no native port is given it.
 
   A component is built on capabilities: it can use what it is handed, and it is
   handed nothing ambient. `props` are the node's, except that a prop of type
@@ -1858,6 +1862,17 @@
     :length  (when-not (length-parts v)
                (str "must be a length: a number and a unit, one of " (str/join " " (sort length-units)) " (\"56rem\")"))
     nil))
+
+(defn browser-only?
+  "Is `doc` a part of a browser tool: does its layout — expanded with `library` —
+  place a component that says :browser? Such a document is drawn only in the
+  browser; a native port is not given it (it is not in what the store lists for
+  one, and no port's tree is made of it)."
+  [doc library]
+  (let [{expanded :doc problems :problems} (expand doc library)
+        layout (if (seq problems) (:ui/layout doc) (:ui/layout expanded))]
+    (boolean (some (fn [n] (and (vector? n) (keyword? (first n)) (:browser (@registry (first n)))))
+                   (tree-seq vector? seq layout)))))
 
 (defn- named-node
   "The node of a layout named `name` (its :as), or nil."
