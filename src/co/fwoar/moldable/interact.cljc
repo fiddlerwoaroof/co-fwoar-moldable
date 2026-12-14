@@ -260,7 +260,8 @@
   is there; `:result` is the presentation a value translator yields. A translator
   to a command that is not enabled (`enabled?`, asked of its command as written
   with the presentation as \"object\") does not apply: nothing lights up for
-  it, and it is in no menu."
+  it, and it is in no menu; nor does one whose command's argument is of a type the
+  presentation is not."
   [{:keys [table context tested] :as env} {:keys [type value? also views] :as p} gesture]
   (let [anc      (ancestors-of table type value? also)
         ;; (asked of the command as written: one whose :when is about the object
@@ -268,6 +269,17 @@
         ;; names that is not at hand here — a drop's target — is not known yet)
         runs?    (memoize (fn [[name & supplied]]
                             (or (nil? name) (enabled? env name supplied {"object" p "target" nil}))))
+        ;; the presentation is of the type the command's argument wants, where the
+        ;; translator gives it as one (a translator from a type to a command applies
+        ;; only to what the command can be given: an application narrows a command
+        ;; of the framework's by its argument's type, and the translators follow)
+        fits?    (memoize (fn [[name & supplied]]
+                            (let [specs (vec (get-in table ["commands" name "args"]))]
+                              (every? (fn [[i a]]
+                                        (let [want (second (nth specs i nil))]
+                                          (or (not= "object" a) (not (string? want)) (= "any" want)
+                                              (boolean (some #{want} anc)))))
+                                      (map-indexed vector supplied)))))
         depth-of (fn [t] (first (keep-indexed (fn [i a] (when (= a t) i)) anc)))
         ;; how far out the translator's view is from the presentation (0: the
         ;; innermost); one of no view comes after every view's; nil: a view the
@@ -293,6 +305,7 @@
                                   (or (nil? gesture) (= gesture (get t "gesture")))
                                   ;; one whose command may not be run now does not apply
                                   (runs? (get t "command"))
+                                  (fits? (get t "command"))
                                   (or (not (get t "tested")) found))]
                    {:t t
                     :depth depth

@@ -100,13 +100,29 @@
   (swap! folded (if (contains? @folded what) disj conj) what)
   (apply-folds!))
 
-(defonce ^{:doc "The scroll is watched, once: at most once a frame."} watching
+(defonce ^{:private true
+           :doc "What counts a promise of the page's work as in flight (the client's
+  `busy!`, given by `counted!`: this namespace is beneath it)."}
+  counting (atom identity))
+
+(defn counted!
+  "Have `f` (a promise -> it) count what is done here while the page waits for it: the
+  frame a scroll waits for before it says what is being read."
+  [f]
+  (reset! counting f))
+
+(defonce ^{:doc "The scroll is watched, once: at most once a frame. Until the frame has
+  said what is being read, the page is not done drawing (`counted!`)."} watching
   (let [waiting (atom false)]
     (.addEventListener js/window "scroll"
                        (fn [_]
                          (when-not @waiting
                            (reset! waiting true)
-                           (js/requestAnimationFrame (fn [] (reset! waiting false)
-                                                       (observe-scroll!)))))
+                           (@counting
+                            (js/Promise.
+                             (fn [resolve]
+                               (js/requestAnimationFrame
+                                (fn [] (reset! waiting false)
+                                  (try (observe-scroll!) (finally (resolve nil))))))))))
                        #js {:passive true})
     true))

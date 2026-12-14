@@ -11,7 +11,7 @@
             [co.fwoar.moldable.graph :as graph]
             [datahike.api :as dh]
             [datascript.core :as ds]
-            [taoensso.timbre :as log]))
+            [taoensso.telemere :as tel]))
 
 (defn- store
   "An in-memory Datahike db with one entity."
@@ -23,7 +23,7 @@
       @conn)))
 
 (defn- refused? [db q & inputs]
-  (try (log/with-min-level :fatal (apply dh/q q db inputs)) false
+  (try (tel/with-min-level :fatal (apply dh/q q db inputs)) false
        (catch Exception _ true)))
 
 (deftest a-query-calls-only-what-is-listed
@@ -134,6 +134,32 @@
       (is (thrown-with-msg? Exception #"another schema" (datahike/connect config before))))
     (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
 
+(deftest an-attribute-with-data-leaves-the-schema-and-comes-back
+  ;; (Datahike 0.8 will not drop the entry of an attribute that has, or had, data: the
+  ;; entity is kept and marked, and the schema read from the store is without it)
+  (let [dir    (.toFile (java.nio.file.Files/createTempDirectory "store" (make-array java.nio.file.attribute.FileAttribute 0)))
+        config {:store {:backend :file :path (str dir "/db") :id (random-uuid)} :keep-history? true}
+        with   {:thing/name {:db/unique :db.unique/identity} :thing/up {:db/valueType :db.type/ref}}
+        less   {:thing/name {:db/unique :db.unique/identity}}
+        steps  (fn [conn]
+                 (db/transact! conn [{:thing/name "a"} {:thing/name "b" :thing/up [:thing/name "a"]}])
+                 (schema/transact! conn less [{:thing/name "c"}])
+                 (schema/transact! conn with [[:db/add [:thing/name "c"] :thing/up [:thing/name "a"]]])
+                 (mapv (juxt :e :a :v :tx) (db/datoms @conn :eavt)))
+        conn   (datahike/connect config with)
+        on-dh  (steps conn)]
+    (testing "the same as datascript, under the same numbers"
+      (is (= (steps (ds/create-conn with)) on-dh)))
+    (testing "back, a reference is one"
+      (is (= "a" (:thing/name (:thing/up (db/entity @conn [:thing/name "c"]))))))
+    (schema/transact! conn less [])
+    (datahike/release conn)
+    (testing "opened again, its schema is without what left it"
+      (let [conn (datahike/connect config nil)]
+        (is (schema/same? less (:schema @conn)))
+        (datahike/release conn)))
+    (run! clojure.java.io/delete-file (reverse (file-seq dir)))))
+
 (deftest false-is-a-value
   (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? false}
                                {:thing/name {:db/unique :db.unique/identity}})]
@@ -144,7 +170,7 @@
     (is (empty? (db/datoms @conn :eavt)) "and so is an entity that has one")))
 
 (deftest a-transaction-may-say-when-it-happened
-  (log/with-min-level :fatal
+  (tel/with-min-level :fatal
     (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)} :keep-history? true}
                                  {:node/ref {:db/unique :db.unique/identity}})
           then #inst "2026-11-14T10:00:00.000-00:00"

@@ -14,6 +14,9 @@
              :object?     (fn [db eid]) -> is this entity one of the host's objects?
              :describe    (fn [db eid]) -> {:eid :ref :title :ns :exists}
              :primary-type (fn [db eid]) -> the one type an entity is given
+             :object-types (fn [db]) -> [{:name :isa [supertype ...] :doc}]: types the
+                           application's objects declare (a prototype its instances
+                           refine), made types of the graph as it is derived
              :href        (fn [ref]) -> an object's address
              :colors      (fn []) -> {:ns of a described object -> the colour of its node in a graph}
              :link-attr   the attribute by which one object links to another, drawn among a graph's nodes
@@ -40,6 +43,7 @@
          :object?      (fn [_db _eid] false)
          :describe     (fn [_db eid] {:eid eid :title (str "#" eid) :exists true})
          :primary-type (fn [_db _eid] "entity")
+         :object-types (fn [_db] [])
          :href         (fn [ref] (str "/" ref))
          :colors       (fn [] {})
          :link-attr    nil
@@ -158,10 +162,23 @@
 ;; is what `isa?`, `ancestors` and multimethods dispatch on; a presentation's type
 ;; is matched against a translator's or a view's with it.
 
-(defn- lattice-of
+(defn- object-type-pairs
+  "The types the application's objects declare (the host's `:object-types`), as
+  [name supertype] pairs, laid over the graph's own when a lattice is made: facts
+  given at the time of reading, never stored. A name the graph's vocabulary has is
+  left as it says."
   [db]
-  (let [names   (map first (d/q '[:find ?n :where [?t :type/name ?n]] db))
-        pairs   (sort (d/q '[:find ?n ?p :where [?t :type/name ?n] [?t :type/isa ?p]] db))
+  (let [have (set (map first (d/q '[:find ?n :where [?t :type/name ?n]] db)))]
+    (vec (for [{tn :name isa :isa} ((:object-types @host (fn [_] [])) db)
+               :when (and (string? tn) (not (have tn)))
+               p isa]
+           [tn p]))))
+
+(defn- lattice-of
+  ([db] (lattice-of db (object-type-pairs db)))
+  ([db extra]
+  (let [names   (distinct (concat (map first (d/q '[:find ?n :where [?t :type/name ?n]] db)) (map first extra)))
+        pairs   (sort (distinct (concat (d/q '[:find ?n ?p :where [?t :type/name ?n] [?t :type/isa ?p]] db) extra)))
         [h kept] (reduce (fn [[h kept] [n p]]
                            (if-let [h' (try (derive h (keyword n) (keyword p))
                                             (catch #?(:clj Throwable :cljs :default) _ nil))]
@@ -178,7 +195,7 @@
     {:parents parents
      :h       h
      :depth   (into {} (for [n (keys parents)] [n (depth n)]))
-     :when    (into {} (d/q '[:find ?n ?q :where [?t :type/name ?n] [?t :type/when ?q]] db))}))
+     :when    (into {} (d/q '[:find ?n ?q :where [?t :type/name ?n] [?t :type/when ?q]] db))})))
 
 (def ^:private lattices
   "The lattices of the graphs drawn from lately, [[db lattice] ...], the latest first:
@@ -243,6 +260,22 @@
   "Query text -> Datalog data. Plain EDN: keywords are attributes."
   [src]
   (edn/read-string src))
+
+;; Rule sets. An application registers Datalog rules under a name, and a source
+;; asks for them among its inputs as `[:rules name]` (co.fwoar.moldable.ui), for a
+;; query whose :in takes %: so a view asks the same rules as the code that wrote
+;; them, never a copy of them. The framework registers none of its own.
+
+(defonce ^:private rule-sets (atom {}))
+
+(defn rules!
+  "Register Datalog rules (data, or their EDN text) as the rule set `name` (a
+  keyword), replacing one of that name."
+  [name rules]
+  (swap! rule-sets assoc name (if (string? rules) (edn/read-string rules) rules))
+  name)
+
+(defn rule-set "The rule set registered as `name`, or nil." [name] (get @rule-sets name))
 
 (def ^:private keyword-text #"^:[A-Za-z_*+!?<>=-][\w*+!?<>=.-]*/[\w*+!?<>=./-]+$")
 
