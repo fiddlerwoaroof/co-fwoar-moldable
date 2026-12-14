@@ -24,7 +24,7 @@
             [co.fwoar.moldable.db.datahike :as a]
             [co.fwoar.moldable.db.schema :as schema]
             [datahike.api :as dh]
-            [datahike.experimental.versioning :as dv]
+            [datahike.versioning :as dv]
             [datahike.gc :as gc]
             [konserve.core :as k])
   (:import (co.fwoar.moldable.db.datahike Conn Value)
@@ -229,6 +229,8 @@
   must not be earlier than a collection before it used: Datahike follows a commit newer
   than the date to its parents, and fails on one that is gone."
   [store ^Date before]
-  (let [swept (using store (async/<!! (gc/gc-storage! @(raw store) before)))]
+  ;; (:min-age-ms 0: since 0.8 Datahike spares, unasked, what was written lately, for it
+  ;; cannot see another process's write under way — which the caller has ruled out)
+  (let [swept (using store (async/<!! (gc/gc-storage! @(raw store) before {:min-age-ms 0})))]
     (when (instance? Throwable swept) (throw swept))
     (count swept)))

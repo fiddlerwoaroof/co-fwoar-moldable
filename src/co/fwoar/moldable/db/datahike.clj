@@ -4,7 +4,7 @@
   memory, which is how the tests are run on it.
 
   Nothing requires this namespace, and the library does not depend on Datahike: who loads it
-  names io.replikativ/datahike (the alias :datahike). What a query may call is held down by
+  names org.replikativ/datahike (the alias :datahike). What a query may call is held down by
   co.fwoar.moldable.db.datahike-limits, loaded with it.
 
   The same transactions give the same entity and transaction ids as in datascript, so that an
@@ -14,27 +14,13 @@
   They, and the time Datahike gives each transaction, are the engine's own and left out of
   `datoms`."
   (:require [co.fwoar.moldable.db :as db]
-            [co.fwoar.moldable.db.datahike-limits]
+            [co.fwoar.moldable.db.datahike-limits :as limits]
             [co.fwoar.moldable.db.schema :as schema]
             [datahike.api :as dh]
-            [datahike.db]
             [datahike.db.utils :as dbu]))
 
-;; A database value must stay as it is while others are made from it. Datahike edits its
-;; indexes in place within a transaction (transients), and the sorted set it does that with
-;; (io.replikativ/persistent-sorted-set 0.3.116) then writes into nodes the value before still
-;; has: after a removal and an insertion, lookups in the old value miss what it holds, and
-;; what is worked out from it is wrong. (Datascript's own build of the set does not.) Edited
-;; by copying, the set is sound; so the indexes are never made transient here. The test
-;; `a-value-stays-as-it-is` fails without this.
-(doseq [sym '[datahike.db/db-transient datahike.db/db-persistent!]]
-  (if-let [v (resolve sym)]
-    (alter-var-root v (constantly identity))
-    (throw (ex-info (str "datahike no longer has " sym " (see co.fwoar.moldable.db.datahike)") {}))))
-(let [db (datahike.db/empty-db)]
-  (when-not (identical? db (transient db))
-    (throw (ex-info "datahike still edits its indexes in place; refusing to load (see co.fwoar.moldable.db.datahike)" {}))))
-
+;; (A value stays as it is while others are made from it — the test `a-value-stays-as-it-is`:
+;; since 0.8 Datahike's sorted set no longer writes into nodes an older value still has.)
 (def ^:private schema-id "The first of the schema's entity ids." 2000000000)
 
 (defn- own?
@@ -90,22 +76,35 @@
    (let [report (dh/with value (into own tx-data))]
      (into own (changes (:db-before report) schema (:max-tx (:db-after report)) (remove own? (:tx-data report)))))))
 
+(def ^:private removed
+  "What an attribute's entity says (its :db/doc) when the schema no longer has it."
+  "co.fwoar.moldable: no longer in the schema")
+
+(defn- gone? [entry] (= removed (:db/doc entry)))
+
 (defn- replaced
-  "The operations on the schema's entities in `value` that make its schema `schema`: an
-  attribute gone or changed has its entity's facts retracted, one new or changed an entity
-  of its own, numbered after the last. (Datahike will not change an attribute's type, nor
-  make one unique that was not: an entity made again has no past to keep to.)"
+  "The operations on the schema's entities in `value` that make its schema `schema`. An
+  attribute gone is marked so (`removed`), its entity kept: Datahike (0.8) will not drop the
+  entry of an attribute that has data, or had, and under :schema-flexibility :read an entry
+  says only how values are typed — what was written by it stays either way. One back as it
+  was has the mark retracted. One changed has its entity's facts retracted and an entity of
+  its own, numbered after the last, as one new has. (Datahike refuses to change the type
+  of an attribute that holds, or held, data: that is not done to a store here.)"
   [value schema]
   (let [has    (into {} (filter #(>= (val %) schema-id)) (:ident-ref-map value))
         now    (:schema value)
-        redo   (set (for [[a _] has :when (or (not (contains? schema a))
+        redo   (set (for [[a _] has :when (and (contains? schema a)
                                                (not= (schema/kept (get schema a)) (schema/kept (get now a))))]
                       a))
+        drop   (sort (for [[a _] has :when (and (not (contains? schema a)) (not (gone? (get now a))))] a))
+        back   (sort (for [[a _] has :when (and (contains? schema a) (not (redo a)) (gone? (get now a)))] a))
         new    (sort-by first (for [[a spec] schema :when (or (redo a) (not (contains? has a)))] [a spec]))
         next   (inc (reduce max (dec schema-id) (vals has)))]
     (vec (concat
           (for [a (sort redo), [k v] (sort-by key (get now a))]
             [:db/retract (has a) k v])
+          (for [a drop] [:db/add (has a) :db/doc removed])
+          (for [a back] [:db/retract (has a) :db/doc removed])
           (map-indexed (fn [i [a spec]] (merge {:db/id (+ next i) :db/ident a :db/cardinality :db.cardinality/one} spec))
                        new)))))
 
@@ -116,7 +115,7 @@
   (valAt [this k] (.valAt this k nil))
   (valAt [_ k not-found] (if (= :schema k) schema (get value k not-found)))
   db/Database
-  (-q [_ query inputs] (apply dh/q query (map #(if (instance? Past %) (.-value ^Past %) %) inputs)))
+  (-q [_ query inputs] (limits/limited (apply dh/q query (map #(if (instance? Past %) (.-value ^Past %) %) inputs))))
   (-pull [_ pattern eid] (dh/pull value pattern eid))
   (-entity [_ eid] (dh/entity value eid))
   (-entid [_ eid] (dbu/entid value eid))
@@ -149,7 +148,7 @@
   (valAt [this k] (.valAt this k nil))
   (valAt [_ k not-found] (if (= :schema k) schema (get stored k not-found)))
   db/Database
-  (-q [_ query inputs] (apply dh/q query (map #(if (instance? Value %) (.-value ^Value %) %) inputs)))
+  (-q [_ query inputs] (limits/limited (apply dh/q query (map #(if (instance? Value %) (.-value ^Value %) %) inputs))))
   (-pull [_ pattern eid] (dh/pull value pattern eid))
   (-entity [_ eid] (dh/entity value eid))
   (-entid [_ eid] (dbu/entid value eid))
@@ -202,7 +201,7 @@
   "The schema a store holds (a stored Datahike database's), in datascript's form: empty
   while none was written to it."
   [value]
-  (into {} (for [[a e] (:ident-ref-map value) :when (>= e schema-id)]
+  (into {} (for [[a e] (:ident-ref-map value) :when (and (>= e schema-id) (not (gone? (get (:schema value) a))))]
              [a (schema/kept (get (:schema value) a))])))
 
 (defn connect
@@ -211,7 +210,10 @@
   With no schema (nil) it is opened with its own, to be changed by
   co.fwoar.moldable.db.schema/transact!."
   [config schema]
-  (let [config (merge {:schema-flexibility :read} config)]
+  ;; (:allow-index-backfill?: since 0.8 Datahike refuses a schema change that makes an
+  ;; attribute in use unique or indexed unless it may index what is there already, which
+  ;; a migration of the graph's schema does — co.fwoar.moldable.db.schema)
+  (let [config (merge {:schema-flexibility :read :allow-index-backfill? true} config)]
     (when-not (dh/database-exists? config) (dh/create-database config))
     (let [conn (dh/connect config)
           has  (:schema @conn)
