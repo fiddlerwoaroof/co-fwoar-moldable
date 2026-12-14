@@ -886,11 +886,15 @@
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
         plain   (fn [x] (if (map? x) (:object x) x))
-        ;; what a slot is given: an object's ref, a value with its mark; empty clears
-        ;; it; a literal true, false or number written in the command, as it is
+        ;; what a gadget's assign puts in a slot: an object's ref, a value with its
+        ;; mark; empty clears it (a field emptied holds nothing); a literal true,
+        ;; false or number written in the command, as it is
         stored  (fn [x] (cond (map? x) (when (seq (str (:object x))) (interact/object-key x))
                               (or (boolean? x) (number? x)) x
                               :else (not-empty x)))
+        ;; what a set puts in a slot: what it was given, the empty text included —
+        ;; only `clear` (and `unassign`) empties a slot
+        given   (fn [x] (if (map? x) (when (some? (:object x)) (interact/object-key x)) x))
         ;; the state the effects set: the shown UI's, or the mode's own
         held    (fn [] (if own? (:state @mode) (:state @rt)))
         put!    (fn [slot v] (if own? (swap! mode assoc-in [:state slot] v) (swap! rt assoc-in [:state slot] v)))]
@@ -1115,7 +1119,7 @@
                            ;; once the sheet has gone: as a gadget or a key would run it
                            (js/setTimeout (fn [] (run-command! [name] {} nil)) 0))
                          (done false))
-      "set"      (do (put! a (stored b)) (done true))
+      "set"      (do (put! a (given b)) (done true))
       "clear"    (do (put! a nil) (done true))
       ;; the gadgets': every position is an argument
       "assign"   (do (put! (plain a) (stored b)) (done true))

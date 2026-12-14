@@ -688,11 +688,12 @@
    :doc "a designer's pane: the one its tabs show, drawn from the relation of a :working-copy that it follows — the node selected (or the problems, where none is), the sources, what was dug, the slots and the interaction, the text. It is the follower of whichever it shows, itself: nothing is put around what it holds"
    :props {:pane     {:type :slot :doc "the slot that holds the pane shown"}
            :selected {:type :slot :doc "the slot that holds the path of the node selected, or nil"}
-           :shown    {:type :slot :doc "the slot that holds the source shown in Sources, or nil"}
+           :shown    {:type :slot :doc "the slot that holds the source shown in Sources, or nil (or the empty name: none)"}
            :designer {:type :string :required true :doc "the :working-copy's name (its :as), whose relations it follows"}}
    :pane (fn [_ {:keys [pane]} _] {"pane" (str (held pane))})
    :render (fn [_ {:keys [pane selected shown designer]} _]
-             (let [what (pane-follows (held pane) (some? (held selected)) (held shown)
+             ;; (no source is called by the empty name: it is a new one's, none shown)
+             (let [what (pane-follows (held pane) (some? (held selected)) (not-empty (held shown))
                                       #(ui/live-name designer %))]
                (str "<div id=\"ud-pane\""
                     (apply str (for [a pane-attributes :let [v (get what a)] :when (some? v)]

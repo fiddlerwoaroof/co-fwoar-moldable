@@ -183,8 +183,7 @@
 
 (defn- selected
   "The path of the node selected, or nil. (The frame holds it as text, the
-  root's being empty: a node is selected by `design-select`, which the designer
-  does, since a `set` of the empty text would clear it.)"
+  root's being the empty text, which a `set` keeps: `design-select`.)"
   []
   (some-> (frame "selected") read-path))
 
@@ -404,7 +403,7 @@
 
 (defn- frame-drawn!
   "The frame drawn again from its state, as a command of the mode's has set it
-  (a pane, a source shown, trying, a side, prompt first): the bar's switches
+  (the node selected, a pane, a source shown, trying, a side, prompt first): the bar's switches
   turned over, the frame by its difference, the canvas as it is now to be
   shown, the relations published and what the pane starts. A side shown
   otherwise than it would start is remembered."
@@ -668,9 +667,7 @@
   An argument arrives as the command loop binds it; `plain` and `text` read it."
   (let [plain client/plain
         text  client/value-text]
-    {"design-select"        ["Select a component of the layout" ["path"]
-                             (fn [[path] _] (select! (read-path (str (plain path)))))]
-     "design-add"           ["Place a component" ["component"]
+    {"design-add"           ["Place a component" ["component"]
                              (fn [[tag] _] (add! (str (plain tag))))]
      "design-move"          ["Move the selected component among its siblings" ["by"]
                              (fn [[by] _] (move! (js/Number (plain by))))]
@@ -705,7 +702,7 @@
      "design-source-run"    ["Run the query the Sources pane holds" [] (fn [_ _] (run-source!))]
      "design-source-remove" ["Remove the source shown" []
                              (fn [_ _]
-                               (let [name (frame "shown")]
+                               (let [name (not-empty (frame "shown"))]
                                  (frame! "shown" nil)
                                  (apply! [["remove-source" name]])))]
      "design-dig"           ["Dig from the object named" []
@@ -768,15 +765,18 @@
 (def ^:private edit-commands
   "The designer's edits as commands of its table: each a gadget's own
   (unlisted: it acts on what the designer shows, and is not run by name). Those
-  that only choose what the frame shows — a pane, a source in Sources — set
-  the frame's state."
+  that only choose what the frame shows — the node selected, a pane, a source
+  in Sources — set the frame's state."
   (merge
    (into {} (for [[name [doc args _]] edits]
               [name {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
                      "do" [(into [name] args)]}]))
-   {"design-pane"   {"doc" "Show a pane of the properties" "args" [["pane" "any"]] "unlisted" true
+   {;; (a node's path as text, the root's the empty text: what a set keeps)
+    "design-select" {"doc" "Select a component of the layout" "args" [["path" "any"]] "unlisted" true
+                     "do" [["set" "selected" "path"] ["set" "pane" "node"]]}
+    "design-pane"   {"doc" "Show a pane of the properties" "args" [["pane" "any"]] "unlisted" true
                      "do" [["set" "pane" "pane"]]}
-    ;; (the empty name — ＋ new — clears it: no source is shown)
+    ;; (the empty name — ＋ new — is no source: a new one is written)
     "design-source" {"doc" "Show a source in the Sources pane" "args" [["source" "any"]] "unlisted" true
                      "do" [["set" "shown" "source"]]}}))
 

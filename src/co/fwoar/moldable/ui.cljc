@@ -325,14 +325,16 @@
                     is only one window, as on a phone, in place)
     [:describe x]   show every fact about x
     [:moldable/explore x]  open x in the graph explorer
-    [:set slot x]   put x in a slot of the state; what reads the slot is redrawn
-    [:clear slot]   empty a slot
+    [:set slot x]   put x in a slot of the state — what it is given, the empty
+                    text included; what reads the slot is redrawn
+    [:clear slot]   empty a slot (the one way a command's own effect does)
     [:drill slot x] extend the path of objects a slot holds (the :columns
                     component's) with x, after the pane the gesture was made in
     [:inspect x]    open x in the inspector UI (ui/inspect.edn)
   and, for the gadgets' own commands (their arguments are all substituted; the
   last three act on the view the gadget is in):
-    [:assign slot x]  put x in the slot named by an argument
+    [:assign slot x]  put x in the slot named by an argument (empty: the slot is
+                      emptied, as a field emptied holds nothing)
     [:unassign slot]  empty the slot named by an argument
     [:tab name]       show one of an inspector's views
     [:sort column]    sort a table by a column (again: the other way)
