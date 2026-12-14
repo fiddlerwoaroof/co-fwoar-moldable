@@ -8,27 +8,28 @@
 ;;   clojure -M:test -e "(require 'co.fwoar.moldable-app-test) (clojure.test/run-tests 'co.fwoar.moldable-app-test)"
 ;;   clojure -M:test:datahike -e "(require 'co.fwoar.moldable-datahike-test) (clojure.test/run-tests 'co.fwoar.moldable-datahike-test)"
 {:paths ["src" "resources"]
- :deps {org.clojure/clojure {:mvn/version "1.12.0"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
         datascript/datascript {:mvn/version "1.8.1"}
-        org.clojure/data.json {:mvn/version "2.5.1"}
+        org.clojure/data.json {:mvn/version "2.5.2"}
         ;; the Markdown the :markdown component draws
         ;; (an application that keeps both in its own tree names them itself, by path)
         co.fwoar/markdown {:git/url "https://github.com/fiddlerwoaroof/co-fwoar-markdown"
                            :git/sha "e2572dd1d58a6809d4d76d162dcb511ddebb53f5"}
         ;; Anthropic's models through their own API (the provider plugin
         ;; resources/plugins/anthropic.clj, loaded only when ANTHROPIC_API_KEY is set): the official Java SDK
-        com.anthropic/anthropic-java {:mvn/version "3.3.0"}
+        com.anthropic/anthropic-java {:mvn/version "3.21.0"}
         ;; what co.fwoar.moldable.run serves a project with
-        http-kit/http-kit {:mvn/version "2.8.0"}}
+        http-kit/http-kit {:mvn/version "2.9.0"}}
  :aliases {:test {:extra-paths ["test"]}
            ;; Datahike, which the library does not depend on: for the namespaces that are
            ;; loaded only where it is (co.fwoar.moldable.db.datahike-limits) and their test
-           ;; (each engine brings a sorted set of the same class names: Datahike's serves both, and
-           ;; datascript's is left out, or the order of the classpath would decide)
-           :datahike {:extra-deps {io.replikativ/datahike {:mvn/version "0.7.1624"}
-                                   datascript/datascript {:mvn/version "1.8.1" :exclusions [persistent-sorted-set/persistent-sorted-set]}}}
+           ;; (since 0.8 each engine has a sorted set of its own, under its own names)
+           :datahike {:extra-deps {org.replikativ/datahike {:mvn/version "0.8.2027"}
+                                   ;; (Datahike logs through trove; the limits' probes quiet it in Telemere)
+                                   com.taoensso/telemere {:mvn/version "1.4.0"}
+                                   datascript/datascript {:mvn/version "1.8.1"}}}
            ;; compiling the ClojureScript: ./build.sh (the page's script), and an application's
            ;; browser plugins (co.fwoar.moldable.build)
-           :cljs {:extra-deps {thheller/shadow-cljs {:mvn/version "3.5.14"}}}
+           :cljs {:extra-deps {thheller/shadow-cljs {:mvn/version "3.6.0"}}}
            ;; the framework as an application by itself: clojure -M:run [DIR] [PORT]
            :run {:main-opts ["-m" "co.fwoar.moldable.run"]}}}
