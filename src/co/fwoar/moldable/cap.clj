@@ -19,6 +19,14 @@
     ref <ref>[,<ref>...]    the request is for one of these objects (a comma
                             inside a ref is written %2C): a token carrying it
                             opens those and nothing that serves everything
+    confine <prefixes> <own>[,<own>...]
+                            the request is for an object (as with `ref`, a token
+                            carrying it opens nothing that serves everything), and
+                            one whose ref begins with any of the prefixes (a list,
+                            written as refs are, with no space in it) is one of the
+                            owns or under one (own/…): what is kept apart from its
+                            holder — others' work of a kind — and the part of it
+                            that is its own
     mode <word>             always holds; for the application to read
     before <instant>        the time is before this (ISO-8601, e.g. 2026-12-31T00:00:00Z)
     endpoint <id>           the request came over Iroh from this endpoint (the id
@@ -164,12 +172,23 @@
 
 (defn- list-of [s] (set (remove #(= "" %) (map str/trim (str/split s #",")))))
 
+(defn- confined?
+  "Does a `confine` caveat's argument — prefixes, then owns — let the request have
+  `item` (a ref as a caveat writes it)? One under none of the prefixes, yes; one
+  under a prefix only if it is an own or under one."
+  [arg ^String item]
+  (let [[prefixes owns] (str/split (str/trim arg) #"\s+" 2)]
+    (or (not-any? #(str/starts-with? item %) (list-of (or prefixes "")))
+        (boolean (some #(or (= item %) (str/starts-with? item (str % "/"))) (list-of (or owns "")))))))
+
 (defn- holds?
   "Does one caveat hold for a request context {:op :ns :model :ref :now :endpoint
   :spend}? A
   caveat about something the request does not involve (an ns caveat on a read)
   holds — except `ref`, which holds only for a request that names a page it
-  lists: a page-limited token must not open the routes that serve everything."
+  lists, and `confine`, only for one that names an object: a page-limited token,
+  or one kept from part of the graph, must not open the routes that serve
+  everything."
   [caveat {:keys [op ns model ref now endpoint spend]}]
   (let [[kind arg] (str/split caveat #"\s+" 2)
         arg (or arg "")]
@@ -178,6 +197,7 @@
       "ns"     (or (nil? ns) (contains? (list-of arg) ns))
       "model"  (or (nil? model) (contains? (list-of arg) model))
       "ref"    (boolean (and ref (contains? (list-of arg) (ref-item ref))))
+      "confine" (boolean (and ref (confined? arg (ref-item ref))))
       "before" (try (.isBefore ^Instant (or now (Instant/now)) (Instant/parse (str/trim arg)))
                     (catch Exception _ false))
       "endpoint" (boolean (and endpoint (= (str/trim arg) endpoint)))
@@ -203,7 +223,8 @@
   "The keeper's operations that a list of caveats leaves open (ignoring ns, model and time)."
   ([keeper caveats] (allowed-ops keeper caveats nil))
   ([{:keys [ops]} caveats ctx]
-   (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")) caveats)]
+   (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")
+                              (str/starts-with? % "confine ")) caveats)]
      (filterv (fn [op] (every? #(holds? % (assoc ctx :op op)) general)) ops))))
 
 ;; ------------------------------------------------------------------------ CLI
