@@ -1,5 +1,6 @@
-/* graph store views (viewer/graph.js): /graph explorer, ```datalog blocks,
-   and the per-page "in the graph" panel. Uses style.css's tokens. */
+/* graph store views (co.fwoar.moldable.views, made live by co.fwoar.moldable.force):
+   a query's answer, ```datalog blocks, and the per-page "in the graph" panel.
+   Uses style.css's tokens. */
 
 .g-intro {
   color: var(--ink-soft);
@@ -10,62 +11,12 @@
   color: var(--ink-faint);
   letter-spacing: 0.02em;
 }
-.g-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  align-items: center;
-  margin: 0.9rem 0 0.6rem;
-}
-.g-controls select,
-.g-inputs {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  background: var(--paper-card);
-  color: var(--ink);
-  border: 1px solid var(--rule);
-  padding: 0.35rem 0.5rem;
-  min-width: 0;
-  max-width: 100%;
-}
-.g-inputs {
-  flex: 1 1 16rem;
-}
-.g-query {
-  width: 100%;
-  font-size: 0.82rem;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--paper-card);
-  border: 1px solid var(--rule);
-  box-shadow: 3px 3px 0 var(--rule-soft);
-  padding: 0.8rem 0.9rem;
-  resize: vertical;
-  tab-size: 2;
-}
-.g-query:focus,
-.g-inputs:focus {
-  outline: 1px solid var(--oxblood);
-}
-.g-views {
-  margin: 0;
-}
-.g-run {
-  margin-left: auto;
-}
 .g-err {
   color: var(--oxblood);
 }
 .g-out {
   margin-top: 0.8rem;
   position: relative;
-}
-.g-schema {
-  margin: 0.6rem 0 1rem;
-}
-.g-schema td:last-child {
-  font-size: 0.82rem;
-  color: var(--ink-soft);
 }
 #article table.g-table {
   margin: 0.4rem 0;
@@ -345,52 +296,6 @@ ul.g-tree ul li::before {
   font-family: var(--mono);
 }
 
-/* health panel */
-.g-health {
-  margin: 0.4rem 0 1rem;
-}
-.gh-check {
-  border-left: 3px solid var(--rule);
-  padding: 0.2rem 0 0.2rem 0.7rem;
-  margin: 0.4rem 0;
-}
-.gh-error {
-  border-left-color: var(--oxblood);
-}
-.gh-warn {
-  border-left-color: var(--brass);
-}
-.gh-check summary {
-  cursor: pointer;
-  font-size: 0.92rem;
-}
-.gh-level {
-  font-size: 0.62rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-}
-.gh-error .gh-level {
-  color: var(--oxblood);
-}
-.gh-warn .gh-level {
-  color: var(--brass);
-}
-.gh-hint {
-  font-size: 0.7rem;
-  color: var(--ink-faint);
-  margin: 0.2rem 0;
-}
-.gh-check ul {
-  margin: 0.2rem 0;
-  padding-left: 1rem;
-  font-size: 0.86rem;
-}
-.gh-detail {
-  font-size: 0.78rem;
-  color: var(--ink-faint);
-}
-
 /* entity-type facets on search results */
 .g-facets {
   display: flex;
@@ -419,12 +324,9 @@ ul.g-tree ul li::before {
   .gp-rels {
     grid-template-columns: minmax(0, 1fr);
   }
-  .g-run {
-    margin-left: 0;
-  }
 }
 
-/* Entity overview in the explorer (click an entity in the results). */
+/* An entity drawn as a box of its own (co.fwoar.moldable.client). */
 .g-entity {
   border: 1px solid var(--rule, rgba(0, 0, 0, 0.12));
   border-radius: 4px;
@@ -432,37 +334,10 @@ ul.g-tree ul li::before {
   margin: 0.6rem 0 1rem;
   background: var(--paper-raised, transparent);
 }
-.g-entity-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.3rem 0.7rem;
-  margin-bottom: 0.3rem;
-}
-.g-entity-title {
-  font-size: 1.05rem;
-}
-.g-entity-id {
-  font-size: 0.78rem;
-  color: var(--ink-faint);
-}
-.g-entity-close {
-  margin-left: auto;
-}
-.g-entity-attrs dt {
-  white-space: nowrap;
-}
-.g-layer,
 .g-count {
   font-family: var(--mono, monospace);
   font-size: 0.68rem;
   color: var(--ink-faint);
-}
-.g-layer-llm {
-  color: var(--oxblood-deep);
-}
-.g-inv {
-  font-style: italic;
 }
 .g-val + .g-val::before {
   content: " · ";

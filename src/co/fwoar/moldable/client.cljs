@@ -3,7 +3,7 @@
   page moldable-ui).
 
   The server draws a UI (GET /api/ui/<name>: wiki.ui); this places the HTML,
-  hydrates the views graph.js knows how to make interactive, and runs the
+  hydrates the views that are dragged or sorted (co.fwoar.moldable.force), and runs the
   interaction, which is CLIM's. Components wire no events. Everything that
   stands for something is a *presentation* — an element carrying data-pt (its
   presentation type) and data-pobj (the object) — and one listener on the UI's
@@ -24,6 +24,7 @@
             [shadow.cljs.modern :refer [js-await]]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
             [co.fwoar.moldable.files :as files]
+            [co.fwoar.moldable.force :as force]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.kept :as kept]
@@ -227,8 +228,13 @@
   (\"tested\") apply now: a mode's conditions are about what the tool holds in
   the browser (a working copy with something to undo), so the tool answers them
   (`mode-holds!`), where a document's :when is answered by the server. :lasts,
-  where the tool gave one, says whether the tool is still what is shown. nil: no
-  mode. See `mode!`."}
+  where the tool gave one, says whether the tool is still what is shown. Where
+  the tool draws a document of its own (the designer's frame), :state is that
+  document's state ({slot value}) and :draw (fn [state]) draws it again: the
+  mode's own commands set it as a UI's commands set its state (`set`, `clear`,
+  `assign`, `unassign`, `drill`), and the mode is drawn again from it, never
+  the UI that is shown — which keeps a state of its own (`rt`). nil: no mode.
+  See `mode!`."}
   mode (atom nil))
 
 (defn- mode-now
@@ -239,6 +245,27 @@
     (if (or (nil? lasts) (lasts))
       m
       (do (reset! mode nil) nil))))
+
+(defn mode-state
+  "The state of the mode's own document ({slot value}), or nil: no mode, or a
+  mode with no document of its own (`mode!`)."
+  []
+  (:state (mode-now)))
+
+(defn mode-state!
+  "Change the state of the mode's own document — (apply f state args) — without
+  drawing it: what the tool says of itself that no command sets (how its work
+  stands). The tool draws it when it draws."
+  [f & args]
+  (when (:draw (mode-now))
+    (apply swap! mode update :state f args)))
+
+(defn- own-command?
+  "Is the command called `name` one of the mode's own, in a mode with a document
+  of its own? Its effects then act on the mode's state, not the shown UI's."
+  [name]
+  (boolean (when-let [m (mode-now)]
+             (and (:draw m) (contains? (get-in m [:table "commands"]) name)))))
 
 (defn- over-mode
   "A command table with the mode's commands over its own."
@@ -355,6 +382,13 @@
 
 (defn- address-path "The path of the address being shown." [] (.-pathname js/location))
 
+(defn- ui-address
+  "The address a UI is shown at: the route table's for showing it (`show-ui` with
+  its name), else the host's (/ui/<name>)."
+  [name]
+  (or (:path (route/path-for (route/table) "show-ui" {"name" name}))
+      (dom/ui-href name)))
+
 (defn ui-path [name given]
   (str (dom/api "ui/" (enc name))
        (when (seq given) (str "?state=" (enc (js/JSON.stringify (clj->js given)))))))
@@ -456,9 +490,26 @@
     (dom/data! out "rows" "1")
     (.addEventListener out "scroll" (fn [_] (more-rows! out)) #js {:passive true})))
 
+(defn- interactive!
+  "What the server drew of a query in `box` made interactive (`dom/hydrate-view!`),
+  `fig` the element it belongs to: a draggable graph takes its nodes' clicks itself,
+  and hands a click back through the command loop on that node's presentation; its
+  simulation is stopped when `fig` is evicted."
+  [fig box what]
+  (let [res (dom/hydrate-view! box what (fn [eid & [ev]] (node-click! fig eid ev)))]
+    (when (and res (.-then res))
+      ;; (a graph's layout — its script loaded, its simulation started — is the
+      ;; page's doing: counted, so `when-drawn` says when it is laid out)
+      (busy! res)
+      (.then res (fn [^js sim]
+                   (when sim
+                     (if (.-isConnected fig)
+                       (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
+                       (when (.-stop sim) (.stop sim)))))))))
+
 (defn hydrate!
   "Direct manipulation, which is not a command: a force graph can be dragged,
-  panned and zoomed (graph.js). Everything else is whole as the server drew it,
+  panned and zoomed (co.fwoar.moldable.force). Everything else is whole as the server drew it,
   and what can be done to it is a gadget's command. A graph is laid out for its
   box, so one in a hidden tab waits until its tab is shown (`shown?`)."
   ([root] (hydrate! root false))
@@ -478,27 +529,23 @@
            :when (and (= "graph" view)
                       (not (dom/data fig "waiting"))
                       (or shown? (not (dom/closest fig ".ui-tab-panel[hidden]"))))]
-     (let [res (dom/hydrate-view!
-                ($ fig ".dl-out")
-                {:src    (dom/data fig "q")
-                 :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
-                 :view   view
-                 :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
-                ;; a draggable graph takes its nodes' clicks itself: hand a click
-                ;; back through the command loop on that node's presentation
-                (fn [eid & [ev]] (node-click! fig eid ev)))]
-       (when (and res (.-then res))
-         ;; (a graph's layout — its script loaded, its simulation started — is the
-         ;; page's doing: counted, so `when-drawn` says when it is laid out)
-         (busy! res)
-         (.then res (fn [sim]
-                      (when sim
-                        (if (.-isConnected fig)
-                          (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
-                          (when (.-stop sim) (.stop sim)))))))))))
+     (interactive! fig ($ fig ".dl-out")
+                   {:src    (dom/data fig "q")
+                    :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
+                    :view   view
+                    :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}))
+   ;; a query's answer (the :query component): a table sorted again by its headings, a
+   ;; graph dragged
+   (doseq [out (if (dom/matches? root ".ui-query-out") [root] ($$ root ".ui-query-out"))
+           :when (or shown? (not (dom/closest out ".ui-tab-panel[hidden]")))]
+     (interactive! out out
+                   {:src    (dom/data out "q")
+                    :inputs (js/JSON.parse (or (dom/data out "in") "[]"))
+                    :view   (dom/data out "view")
+                    :opts   {}}))))
 
 (def ^:private opaque-selector
-  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
+  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-query-out, .ui-markdown, .ui-sheet")
 
 ;; An inspector comes with only the view it shows worked out. Another's panel
 ;; comes empty and marked (data-pending), and is drawn when its tab is chosen:
@@ -811,9 +858,10 @@
         out)
       (do
         ;; the state travels in the address — unless the UI is a page's view, whose
-        ;; address is the page's own
+        ;; address is the page's own — at the address the route table gives the UI
+        ;; (a row of its own, as /graph is; else /ui/<name>)
         (when (and push? (not (:route @rt)))
-          (let [href (str (if (listed?) (address-path) (dom/ui-href name))
+          (let [href (str (if (listed?) (address-path) (ui-address name))
                           (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
             (.pushState js/history nil "" href)
             (swap! rt assoc :href href)))
@@ -853,14 +901,25 @@
 (defn- run-effect!
   "Do one effect -> a promise of whether the state changed. `at` is the element
   the command came from (a gadget, or the presentation a translator fired on):
-  the effects that act on a view find the view from it."
-  [[effect a b c d :as form] at]
+  the effects that act on a view find the view from it. `own?`: the command is
+  the mode's own (`own-command?`), and the state its effects set is the mode's."
+  [[effect a b c d e f :as form] at own?]
   (let [done    (fn [changed?] (js/Promise.resolve (boolean changed?)))
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
         plain   (fn [x] (if (map? x) (:object x) x))
-        ;; what a slot is given: an object's ref, a value with its mark; empty clears it
-        stored  (fn [x] (if (map? x) (when (seq (str (:object x))) (interact/object-key x)) (not-empty x)))]
+        ;; what a gadget's assign puts in a slot: an object's ref, a value with its
+        ;; mark; empty clears it (a field emptied holds nothing); a literal true,
+        ;; false or number written in the command, as it is
+        stored  (fn [x] (cond (map? x) (when (seq (str (:object x))) (interact/object-key x))
+                              (or (boolean? x) (number? x)) x
+                              :else (not-empty x)))
+        ;; what a set puts in a slot: what it was given, the empty text included —
+        ;; only `clear` (and `unassign`) empties a slot
+        given   (fn [x] (if (map? x) (when (some? (:object x)) (interact/object-key x)) x))
+        ;; the state the effects set: the shown UI's, or the mode's own
+        held    (fn [] (if own? (:state @mode) (:state @rt)))
+        put!    (fn [slot v] (if own? (swap! mode assoc-in [:state slot] v) (swap! rt assoc-in [:state slot] v)))]
     (case effect
       ;; those that only move what is on the screen
       "fold"      (do (live/fold! (plain a)) (done false))
@@ -1008,7 +1067,11 @@
                                      {:method "POST"
                                       :headers {"Content-Type" "application/json"
                                                 "Moldable-Scope" (str (plain a))}
-                                      :body (js/JSON.stringify (clj->js {:attr (str (value b)) :old (value c) :new (value d)}))})
+                                      ;; (a move that asks for a value: the attribute it asks
+                                      ;; for, and the value, set with it)
+                                      :body (js/JSON.stringify
+                                             (clj->js (cond-> {:attr (str (value b)) :old (value c) :new (value d)}
+                                                        (seq (str (value e))) (assoc :with {(str (value e)) (value f)}))))})
                      (.then (fn [_] (pointer-doc! "") true))
                      (.catch (fn [e] (pointer-doc! (str "not changed: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'
@@ -1082,13 +1145,13 @@
                            ;; once the sheet has gone: as a gadget or a key would run it
                            (js/setTimeout (fn [] (run-command! [name] {} nil)) 0))
                          (done false))
-      "set"      (do (swap! rt assoc-in [:state a] (stored b)) (done true))
-      "clear"    (do (swap! rt assoc-in [:state a] nil) (done true))
+      "set"      (do (put! a (given b)) (done true))
+      "clear"    (do (put! a nil) (done true))
       ;; the gadgets': every position is an argument
-      "assign"   (do (swap! rt assoc-in [:state (plain a)] (stored b)) (done true))
+      "assign"   (do (put! (plain a) (stored b)) (done true))
       "unassign" (if (dom/closest at ".ui-sheet-entity")
                    (done false)
-                   (do (swap! rt assoc-in [:state (plain a)] nil) (done true)))
+                   (do (put! (plain a) nil) (done true)))
       "tab"      (do (show-tab! (dom/closest at ".ui-inspector") (plain a) true) (done false))
       "sort"     (-> (sort-view! (dom/closest at ".ui-view") (plain a)) (.then (fn [_] false)))
       "explain"  (do (explain! (dom/closest at ".ui-view")) (done false))
@@ -1097,8 +1160,8 @@
       ;; right is replaced
       "drill"    (let [pane  (or (some-> at (dom/closest ".ui-pane")) (some-> (:el b) (dom/closest ".ui-pane")))
                        depth (some-> pane (dom/data "depth") js/Number)
-                       path  (when (object b) (interact/drill (get-in @rt [:state a]) depth (object b)))]
-                   (when path (swap! rt assoc-in [:state a] path))
+                       path  (when (object b) (interact/drill (get (held) a) depth (object b)))]
+                   (when path (put! a path))
                    (done path))
       ;; an effect the application added (`effect!`)
       ;; (it is given every argument its command binds, however many)
@@ -1515,9 +1578,18 @@
   `holds` says which of its conditional commands (\"tested\") apply now."
   ([table] (mode! table nil nil))
   ([table holds] (mode! table holds nil))
-  ([table holds lasts]
-   (reset! mode (when table {:table table :holds (or holds {}) :lasts lasts}))
+  ([table holds lasts] (mode! table holds lasts nil))
+  ([table holds lasts {:keys [state draw]}]
+   (reset! mode (when table
+                  (cond-> {:table table :holds (or holds {}) :lasts lasts}
+                    draw (assoc :state (or state {}) :draw draw))))
    (commands!)))
+
+(defn- mode-drawn!
+  "Draw the mode's own document again from its state, as it now stands."
+  []
+  (when-let [{:keys [draw state]} (mode-now)]
+    (draw state)))
 
 (defn mode-holds!
   "Say again which of the mode's conditional commands apply now ({name true}):
@@ -1595,8 +1667,10 @@
                           (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
                   (command-named name))]
      (let [specs    (vec (get cmd "args"))
+           ;; (the mode's own command acts on the mode's state, not the shown UI's)
+           own?     (own-command? name)
            ;; an argument it lacks that says a slot is what the slot holds
-           supplied (interact/slot-args specs supplied (:state @rt))]
+           supplied (interact/slot-args specs supplied (if own? (mode-state) (:state @rt)))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
          (-> (busy! (accept-values! name cmd (vec supplied) at))
              (.then (fn [values]
@@ -1616,7 +1690,7 @@
            effects (fn effects [todo args changed?]
                      (if (empty? todo)
                        (js/Promise.resolve changed?)
-                       (js-await [c (run-effect! (interact/bind-effect (first todo) args) at)]
+                       (js-await [c (run-effect! (interact/bind-effect (first todo) args) at own?)]
                          (effects (rest todo) args (or changed? c)))))]
        (->
         (busy!
@@ -1649,7 +1723,9 @@
                                  (route/executed! name (into {} (for [[k v] args] [k (if (map? v) (:object v) v)])))
                                  changed?)))))
            ;; -> true: it was done (an effect that could not do it rejects)
-           (.then (fn [changed?] (.then (js/Promise.resolve (when changed? (redraw!))) (fn [_] true))))))
+           ;; (what is drawn again is whose state it changed: the mode's own document, or the UI)
+           (.then (fn [changed?] (.then (js/Promise.resolve (when changed? (if own? (mode-drawn!) (redraw!))))
+                                        (fn [_] true))))))
         (.catch (fn [_] nil)))))) ; an accept aborted
      (js/Promise.resolve nil))))
 
@@ -2176,6 +2252,24 @@
         hit  (when p (first (interact/applicable (env) p g)))]
     (when hit (fire! hit p))))
 
+(defn- form-gadget?
+  "Is `el` a form that names the command it issues (data-submit-command)? It
+  issues it when it is submitted, never when something in it is clicked."
+  [el]
+  (and (= "FORM" (.-tagName el)) (dom/matches? el "[data-submit-command]")))
+
+(defn- submit!
+  "Issue the command a submit gadget names, with the text it sends last (a plain
+  value): a form's own field (its first textarea or text field), else the
+  textarea of the reply or form box the gadget is in."
+  [send]
+  (let [area (if (form-gadget? send)
+               ($ send "textarea, input:not([type]), input[type=text], input[type=search]")
+               (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea")))]
+    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
+                        {"value" (str (when area (.-value area)))})
+                  {} send)))
+
 (defn listen!
   "The one listener, on an element: everything a UI's events do is decided here
   — a gadget's command, a gesture on a presentation, a control's new value — for
@@ -2229,15 +2323,13 @@
                          header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
                      (cond
                        ;; a gadget that sends what was typed beside it: its command,
-                       ;; with the text last (a plain value)
+                       ;; with the text last (a plain value). (A form that names one
+                       ;; sends it when it is submitted — below — not when it is clicked.)
                        (when-let [send (dom/closest target "[data-submit-command]")]
                          (and (.contains root send)
+                              (not (form-gadget? send))
                               (do (.preventDefault ev)
-                                  (when-not (:accepting @rt)
-                                    (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
-                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
-                                                          {"value" (str (when area (.-value area)))})
-                                                    {} send)))
+                                  (when-not (:accepting @rt) (submit! send))
                                   true)))
                        nil
 
@@ -2293,6 +2385,16 @@
                            (do (.preventDefault ev) (.stopPropagation ev))
                            ;; while accepting, a click that answers nothing does nothing
                            (and p (:accepting @rt)) (.preventDefault ev))))))))
+      ;; a form that names a command (data-submit-command): submitted — Enter in
+      ;; its field, its submit button — it issues the command, with its text last,
+      ;; as a gadget beside a field does when clicked; the browser sends nothing
+      (dom/on! root "submit"
+               (fn [ev]
+                 (when (owned? (.-target ev) root)
+                   (let [form (target-el (.-target ev))]
+                     (when (and form (form-gadget? form) (.contains root form))
+                       (.preventDefault ev)
+                       (when-not (:accepting @rt) (submit! form)))))))
       ;; a gadget whose double-click issues a command (editing a margin note in place)
       (dom/on! root "dblclick"
                (fn [ev]
@@ -2718,3 +2820,5 @@
 ;; a command run by name: what a script outside the command loop asks of it (and the test)
 (unchecked-set js/window "uiRunCommand" (fn [command] (run-command! (js->clj command) {} nil)))
 (unchecked-set js/window "showUi" show)
+;; how many graphs' simulations have been started and stopped (the test counts them)
+(unchecked-set js/window "uiGraphSims" (fn [] (clj->js (force/counts))))

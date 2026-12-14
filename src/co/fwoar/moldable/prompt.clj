@@ -72,8 +72,10 @@
 
 (defn- effects-text []
   (str/join "\n"
-            (for [[eff {:keys [doc arity]}] (sort-by (comp str key) (ui/effect-specs))]
-              (str "- [" eff (apply str (for [i (range (or arity 0))] (str " arg" (inc i)))) "] — " doc))))
+            ;; (an effect that takes one of several numbers of arguments: a line for each)
+            (for [[eff {:keys [doc arity]}] (sort-by (comp str key) (ui/effect-specs))
+                  n (if (set? arity) (sort arity) [(or arity 0)])]
+              (str "- [" eff (apply str (for [i (range n)] (str " arg" (inc i)))) "] — " doc))))
 
 (defn schema-text
   "The graph's attributes — each an entity of the graph, with what it is for —

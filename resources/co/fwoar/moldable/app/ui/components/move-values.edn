@@ -1,0 +1,34 @@
+;; What a move that asks for a value needs to be told: that value. It :accepts the command
+;; move (what the :moves gadget names for such a move: object-moves), so the sheet that asks
+;; is this view — what the move does, as the schema says (:move/doc), over one field
+;; labelled with the attribute it asks a value of — and not a field for each of the
+;; command's arguments, which the gadget has given it. Which move it is is asked of the
+;; graph: nothing here names an attribute.
+{:doc     "what a move that asks for a value needs to be told: that value"
+ :accepts :move
+ :title   "Make this move"
+ :props   {:object    {:type :value :doc "the object the move changes"}
+           :attribute {:type :value :doc "the attribute it changes"}
+           :from      {:type :value :doc "the value it goes from"}
+           :to        {:type :value :doc "the value it goes to"}
+           :asks      {:type :value :doc "the attribute it asks a value of"}
+           :value     {:type :value :doc "the value, as proposed"}}
+ :args    {:value :value-text}
+ :sources {;; the move from what the object holds to the value it goes to (its attribute
+           ;; is not an input: a string that names an attribute is taken for its entity)
+           :says       {:query  [:find ?said
+                                 :in $ ?o ?to
+                                 :where
+                                 [?m :move/to ?to]
+                                 [?m :move/attribute ?a]
+                                 [?m :move/from ?from]
+                                 [(get-else $ ?o ?a :move/none) ?held]
+                                 [(= ?held ?from)]
+                                 [(get-else $ ?m :move/label "") ?label]
+                                 [(get-else $ ?m :move/doc "") ?doc]
+                                 [(str ?label ": " ?doc) ?said]]
+                       :inputs [[:object [:prop :object]] [:prop :to]]}
+           :value-text {:from :value-field :relation :value}}
+ :layout  [:stack
+           [:text {:source :says}]
+           [:field {:as :value-field :label [:prop :asks] :lines 3 :value [:prop :value]}]]}

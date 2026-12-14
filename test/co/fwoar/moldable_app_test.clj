@@ -731,6 +731,38 @@
         (is (= "open" (status "task:b")))
         (is (= 200 (:status (change "task:b" (cap/attenuate keeper full ["allow edit" "ref task:b"]) m))))
         (is (= "doing" (status "task:b")))))
+    (testing "an attribute that declares its moves changes only by one of them, and a move that asks is given what it asks for"
+      (call "/api/schema" {"set" {"ident" ":task/stage" "writable" true
+                                  "moves" [{"from" "open" "to" "doing" "label" "Start"}
+                                           {"from" ["open" "doing"] "to" "done" "label" "Done" "asks" ":task/note"}
+                                           {"from" "done" "to" "open" "label" "Reopen"}]}} full)
+      (call "/api/facts" {"assert" {"ref" "task:c" "attr" ":task/stage" "value" "open"}} full)
+      (let [stage (fn [] (-> (h {:request-method :get :uri "/api/graph" :headers {"authorization" (str "Bearer " full)}
+                                 :query-string (str "fn=q&args=" (java.net.URLEncoder/encode
+                                                                  (json/write-str ["[:find ?s ?n :where [?e :object/id \"task:c\"] [?e :task/stage ?s] [(get-else $ ?e :task/note \"\") ?n]]"])
+                                                                  "UTF-8"))})
+                             body (get "result") first))
+            moves (-> (h {:request-method :get :uri "/api/graph" :headers {"authorization" (str "Bearer " full)}
+                          :query-string (str "fn=q&args=" (java.net.URLEncoder/encode
+                                                           (json/write-str ["[:find ?f ?t ?l ?o :where [?m :move/attribute :task/stage] [?m :move/from ?f] [?m :move/to ?t] [?m :move/label ?l] [?m :move/order ?o]]"])
+                                                           "UTF-8"))})
+                      body (get "result") set)]
+        (is (= #{["open" "doing" "Start" 0] ["open" "done" "Done" 1] ["doing" "done" "Done" 2] ["done" "open" "Reopen" 3]} moves)
+            "one entity per move, a list of values it goes from one each")
+        (let [r (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "dropped"})]
+          (is (= 400 (:status r)))
+          (is (str/includes? (get (body r) "error") "does not move from \"open\" to \"dropped\"")))
+        (is (= 400 (:status (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "done"}))) "it asks for a note")
+        (is (= 400 (:status (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "done" "with" {":task/note" "  "}}))))
+        (is (= 400 (:status (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "doing" "with" {":task/note" "x"}})))
+            "nothing comes with a move that asks for nothing")
+        (is (= ["open" ""] (stage)))
+        (is (= 200 (:status (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "doing"}))))
+        (is (= 200 (:status (change "task:c" full {"attr" ":task/stage" "old" "doing" "new" "done" "with" {":task/note" "shipped"}}))))
+        (is (= ["done" "shipped"] (stage)) "the value asked for is set with the move")
+        (is (= 200 (:status (change "task:c" full {"attr" ":task/stage" "old" "done" "new" "open"}))))
+        (is (= 200 (:status (change "task:c" full {"attr" ":task/stage" "old" "open" "new" "done" "with" {"task/note" "again"}}))))
+        (is (= ["done" "again"] (stage)) "what it held of the attribute asked for is replaced")))
     (testing "narrowing only restricts: what it makes allows the one operation on the one object"
       (let [t (cap/decode keeper (change/narrow keeper full "edit" "task:a"))]
         (is (cap/authentic? keeper t))

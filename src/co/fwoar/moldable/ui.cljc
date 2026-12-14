@@ -325,14 +325,16 @@
                     is only one window, as on a phone, in place)
     [:describe x]   show every fact about x
     [:moldable/explore x]  open x in the graph explorer
-    [:set slot x]   put x in a slot of the state; what reads the slot is redrawn
-    [:clear slot]   empty a slot
+    [:set slot x]   put x in a slot of the state — what it is given, the empty
+                    text included; what reads the slot is redrawn
+    [:clear slot]   empty a slot (the one way a command's own effect does)
     [:drill slot x] extend the path of objects a slot holds (the :columns
                     component's) with x, after the pane the gesture was made in
     [:inspect x]    open x in the inspector UI (ui/inspect.edn)
   and, for the gadgets' own commands (their arguments are all substituted; the
   last three act on the view the gadget is in):
-    [:assign slot x]  put x in the slot named by an argument
+    [:assign slot x]  put x in the slot named by an argument (empty: the slot is
+                      emptied, as a field emptied holds nothing)
     [:unassign slot]  empty the slot named by an argument
     [:tab name]       show one of an inspector's views
     [:sort column]    sort a table by a column (again: the other way)
@@ -351,7 +353,11 @@
     [:change object attribute from to]
                         change one attribute of an object from the value it holds
                         (`from`; nil for none) to another (`to`; nil to take it
-                        away) — refused when it no longer holds `from`
+                        away) — refused when it no longer holds `from`, and, where
+                        the attribute declares its moves, when it is none of them
+    [:change object attribute from to asks value]
+                        the same, for a move that asks for a value of another
+                        attribute (`asks`): set to `value` with it
   and the palette's (every command by name, in a sheet):
     [:palette]              open it
     [:palette-filter text]  narrow its list to what was typed
@@ -376,7 +382,7 @@
    :schema-declare   {:doc "declare a kind of object: all its attributes at once" :arity 1}
    :fact-assert      {:doc "assert a fact" :arity 2}
    :fact-retract     {:doc "retract a fact" :arity 3}
-   :change           {:doc "change one attribute of an object, from the value it holds to another" :arity 4}
+   :change           {:doc "change one attribute of an object, from the value it holds to another (and set the one its move asks for)" :arity #{4 6}}
    :sheet-accept     {:doc "accept the sheet that is asking" :arity 0}
    :sheet-follow     {:doc "make the sheet that is asking again, by what its fields now hold" :arity 0}
    :sheet-cancel     {:doc "cancel the sheet that is asking" :arity 0}
@@ -448,6 +454,19 @@
    ;; application's graph type — the wiki's `slot` of a frame — is never taken for it)
    {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :state-slot] [:value :any]] :do [[:assign :slot :value]]}
     :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :state-slot]] :do [[:unassign :slot]]}
+    ;; an example query chosen (the :query component's menu): its name in its slot, and
+    ;; the query's own slots emptied, so that the example is what its box holds and
+    ;; what is run — a query to start from, which the box offers to be edited
+    :query-preset {:unlisted true :doc "Run an example query"
+                   :args [[:preset :state-slot] [:query :state-slot] [:inputs :state-slot] [:view :state-slot] [:name :any]]
+                   :do [[:assign :preset :name] [:unassign :query] [:unassign :inputs] [:unassign :view]]}
+    ;; a query run from its box (the :query component's Run): the text is the query, and
+    ;; what it was shown with — its inputs and its view, an example's too — is put in
+    ;; their own slots, so the example it began as is no longer what is held
+    :query-run    {:unlisted true :doc "Run the query"
+                   :args [[:query :state-slot] [:preset :state-slot] [:inputs :state-slot] [:view :state-slot]
+                          [:given :any] [:shown :any] [:text :any]]
+                   :do [[:unassign :preset] [:assign :inputs :given] [:assign :view :shown] [:assign :query :text]]}
     :show-tab     {:unlisted true :doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     ;; (a model is asked: only for a session that may)
@@ -483,6 +502,14 @@
     :change        {:unlisted true :doc "Change an attribute of an object, from one value to another"
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any {:of :attribute :on :object}]]
                     :do [[:change :object :attribute :from :to]]}
+    ;; a move that asks for something (the schema's :graph/moves; the :moves gadget offers
+    ;; it): the change, and a value of the attribute it asks for — asked for in the sheet
+    ;; its signature makes, as a value of that attribute, beginning on what the object
+    ;; holds of it — set with it. The server holds the change to the move (co.fwoar.moldable.change)
+    :move          {:unlisted true :doc "Make a move that asks for a value: change an attribute of an object, giving what the move asks for"
+                    :args [[:object :any] [:attribute :any] [:from :any] [:to :any] [:asks :any]
+                           [:value :any {:of :asks :on :object}]]
+                    :do [[:change :object :attribute :from :to :asks :value]]}
     ;; a field of the sheet that decides what another is (the attribute a value is of)
     ;; has changed: the sheet is made again from what its fields now hold
     :sheet-follow {:unlisted true :doc "Ask again, by what the sheet now holds" :args [[:value :any]] :do [[:sheet-follow]]}
@@ -1109,8 +1136,9 @@
                                (str "effect " eff " was renamed to " replacement)
                                (str "unknown effect" (when (vector? e) (str " " eff))
                                     " (known: " (str/join " " (sort (keys specs))) ")"))
-                             (and (some? arity) (not= arity given))
-                             (str "effect " eff " takes " arity " argument(s), got " given)
+                             (and (some? arity) (if (set? arity) (not (contains? arity given)) (not= arity given)))
+                             (str "effect " eff " takes " (if (set? arity) (str/join " or " (sort arity)) arity)
+                                  " argument(s), got " given)
                              (and slots slot? (not (contains? slots (second e))))
                              (str "no slot " (second e) " in :ui/state")
                              bad-arg
@@ -4379,45 +4407,116 @@
               (catch #?(:clj Exception :cljs :default) e
                 {"tag" view "error" (str "query error: " (or (ex-message e) (str e)))})))))))
 
+(capability! :query-presets
+  "(fn []) -> the application's example queries, offered where a query is written: [{\"name\" \"q\" (its text) \"inputs\" (a vector, or absent) \"view\" (\"table\" \"graph\" \"timeline\" \"tree\", or absent)} ...], or nil where it has none."
+  (fn [env] (fn [] (when-let [f (:query-presets (:given env))] (not-empty (vec (f)))))))
+
+(def ^:private query-placeholder "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
+
+(defn- held-text [slot]
+  (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+
+(defn- query-plan
+  "What a :query component shows -> {:held (the query to run, nil for none) :text
+  (what its box holds) :ins :view :presets :chosen (the example chosen, by name)}.
+  An example query chosen (its slot, `preset`) is the query, its inputs and its view
+  — each until the slot of its own holds another; where neither the query's slot
+  nor the example's holds anything, the first example is the one shown."
+  [{:keys [query-presets]} {:keys [slot view inputs views preset]}]
+  (let [presets (when (and preset query-presets) (query-presets))
+        held    (not-empty (str (held-text slot)))
+        named   (not-empty (str (held-text preset)))
+        base    (when presets
+                  (or (some #(when (= named (get % "name")) %) presets)
+                      (when-not (or held named) (first presets))))
+        q       (or held (not-empty (str (get base "q"))))
+        given   (query-inputs (:value inputs))
+        ins     (cond (seq given) given
+                      base        (vec (get base "inputs"))
+                      :else       [])
+        shown   (or (some #{(held-text views)} views/views)
+                    (some #{(get base "view")} views/views)
+                    view)]
+    {:held q :text (or q query-placeholder) :ins ins :view shown :presets presets
+     :chosen (or (get base "name")
+                 ;; (a query run that is an example's, as it was: the menu says which)
+                 (some #(when (and held (= held (get % "q"))) (get % "name")) presets))
+     :run (when-not (str/blank? (str (or (held-text views) (get base "view")))) shown)}))
+
+(defn- query-gadgets
+  "The gadgets a :query component offers beside its box: the example queries (a
+  menu: one chosen is run, with its inputs and its view) and the views its answer
+  may be drawn in (a tab each)."
+  [{:keys [slot inputs views preset]} {:keys [presets chosen view ins run]}]
+  ;; (a slot it is not given is named as the query's: emptying that twice is the same,
+  ;; and Run puts the text in it last)
+  (let [slot-of (fn [s] (name (:name (or s slot))))]
+    (cond-> {"run" ["query-run" (slot-of slot) (slot-of preset) (slot-of inputs) (slot-of views)
+                    (if (and inputs (seq ins)) (str value-mark (g/print-form ins)) "")
+                    (if (and views run) (str value-mark run) "")]}
+      (seq presets)
+      (assoc "presets" (gadget "option-pane" :label "preset queries" :none "" :value (or chosen "")
+                               :options (vec (for [{n "name"} presets] {"value" n "text" n}))
+                               :value-changed ["query-preset" (slot-of preset) (slot-of slot) (slot-of inputs) (slot-of views)]))
+      views
+      (assoc "views" (vec (for [v views/views]
+                            (assoc (gadget "push-button" :label v
+                                           :activate ["set-slot" (slot-of views) (str value-mark v)])
+                                   "active" (= v (or view "table")))))))))
+
 (register! :query
   {:kind :control
-   :doc "a query written and run: a box for a Datalog query, and what the graph answers"
+   :doc "a query written and run: a box for a Datalog query, and what the graph answers. Given the slots for them, it offers the views the answer may be drawn in, and the application's example queries (:query-presets)"
    :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
            :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}
-           :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself. A view's \"open in explorer\" fills it with what the view's query was given"}}
-   :needs #{:query :query-data}
+           :views {:type :slot :doc "the slot that holds how the answer is drawn, in place of :view: given, the four ways are offered as tabs above the answer"}
+           :preset {:type :slot :doc "the slot that holds the name of the example query chosen: given, the application's examples are offered in a menu — the one chosen fills the box, and is run with its inputs and its view; where nothing is chosen or written, the first is. It is a query to start from: run from the box, edited or not, the query, its inputs and its view are held in their own slots and the example no longer"}
+           :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself (text that is no vector is one input, as it is). A view's \"open in explorer\" fills it with what the view's query was given"}}
+   :needs #{:query :query-data :query-presets}
    ;; for a port: the box (what it is given is the slot's), and the answer as a view's pane
-   :pane (fn [{:keys [query-data]} {:keys [slot view inputs]} _]
-           (let [slot-name (name (:name slot))
-                 held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                 ins  (query-inputs (:value inputs))]
-             (cond-> {"gadget" (assoc (gadget "text-area" :value (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                                              :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
-                                      "lines" 6)}
-               (seq ins) (assoc "inputs" (g/print-form ins)
-                                "clear-inputs" (gadget "push-button" :label "clear"
-                                                       :activate ["clear-slot" (name (:name inputs))]))
-               (seq (str held)) (assoc "answer" (query-data held view ins)))))
-   :render (fn [{:keys [query]} {:keys [slot view inputs]} _]
-             (let [slot-name (name (:name slot))
-                   held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                   text (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                   ins  (query-inputs (:value inputs))
-                   {:keys [html status]} (when (seq (str held)) (query held view ins))]
+   :pane (fn [{:keys [query-data] :as caps} {:keys [inputs] :as props} _]
+           (let [{:keys [held text ins view] :as plan} (query-plan caps props)]
+             (cond-> (let [{:strs [run] :as gadgets} (query-gadgets props plan)]
+                       (merge {"gadget" (assoc (gadget "text-area" :value text
+                                                       :value-changed run :plain true :code true :label "Run")
+                                               "lines" 6)}
+                              (dissoc gadgets "run")))
+               (seq ins) (assoc "inputs" (g/print-form ins))
+               (and (seq ins) inputs) (assoc "clear-inputs" (gadget "push-button" :label "clear"
+                                                                     :activate ["clear-slot" (name (:name inputs))]))
+               held (assoc "answer" (query-data held view ins)))))
+   :render (fn [{:keys [query] :as caps} {:keys [inputs] :as props} _]
+             (let [{:keys [held text ins view] :as plan} (query-plan caps props)
+                   {:strs [presets views run]} (query-gadgets props plan)
+                   {:keys [html status rows]} (when held (query held view ins))]
                (str "<div class=\"ui-query ui-part\">"
+                    (when presets
+                      (str "<div class=\"ui-query-presets\">" (gadget-html presets) "</div>"))
                     "<div class=\"ui-form\">"
                     "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">" (esc text) "</textarea>"
-                    "<button class=\"ui-button\" data-submit-command=\"" (attr-json ["set-slot" slot-name]) "\">Run</button>"
+                    "<button class=\"ui-button\" data-submit-command=\"" (attr-json run) "\">Run</button>"
                     "</div>"
                     ;; what the query is given: said, with a ✕ that runs it with nothing
-                    (when (seq ins)
+                    (when (and (seq ins) inputs)
                       (str "<p class=\"ui-query-in\"><span class=\"ui-chip\" data-slot=\"" (esc (name (:name inputs))) "\">"
                            "<span class=\"ui-chip-label\">given</span><span class=\"ui-chip-value mono\">" (esc (g/print-form ins)) "</span>"
                            "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name (:name inputs))])
                            "\">✕</button></span></p>"))
+                    (when views
+                      (str "<div class=\"ui-tabs ui-query-views\" role=\"tablist\">"
+                           (apply str (for [{:strs [label active] :as b} views]
+                                        (str "<button role=\"tab\"" (when active " class=\"active\"")
+                                             " aria-selected=\"" (if active "true" "false") "\""
+                                             " data-command=\"" (attr-json (get b "activate")) "\">" (esc label) "</button>")))
+                           "</div>"))
                     (when html
-                      (str (when (seq (str status)) (str "<p class=\"ui-import-what mono\">" (esc status) "</p>"))
-                           "<div class=\"ui-query-out\">" html "</div>"))
+                      (str (when (or (and views rows) (seq (str status)))
+                             (str "<p class=\"ui-import-what mono\">"
+                                  (when (and views rows) (str rows " row" (when (not= 1 rows) "s")))
+                                  (esc status) "</p>"))
+                           ;; (what it was drawn of: a table is sorted again, by the store, from it)
+                           "<div class=\"ui-query-out\" data-q=\"" (esc held) "\" data-in=\"" (attr-json ins) "\" data-view=\"" (esc (or view "table")) "\">"
+                           html "</div>"))
                     "</div>")))})
 
 ;; The graph edited: its attributes, and what it says of one object. What there
@@ -4997,11 +5096,12 @@
    :doc "its children folded away under a line that says what they are, opened by whoever wants them: what is secondary, or long"
    :props {:summary {:type :string :required true :doc "the line that is always shown"}
            :source  {:type :source :doc "a source whose first value follows the summary, in brackets: how many are folded away (a count)"}
-           :open    {:type :value :doc "true: open to begin with"}}
-   :render (fn [{:keys [draw]} {:keys [summary source open]} children]
-             (str "<details class=\"ui-details\"" (when open " open") "><summary>" (esc (summary-line summary source)) "</summary>"
+           :open    {:type :value :doc "true: open to begin with"}
+           :slot    {:type :slot :doc "a slot that opens it to begin with where it holds anything: an address can ask for it open (?health=1)"}}
+   :render (fn [{:keys [draw]} {:keys [summary source open slot]} children]
+             (str "<details class=\"ui-details\"" (when (or open (some? (:value slot))) " open") "><summary>" (esc (summary-line summary source)) "</summary>"
                   "<div class=\"ui-details-body\">" (apply str (map draw children)) "</div></details>"))
-   :pane (fn [_ {:keys [summary source open]} _] {"summary" (summary-line summary source) "open" (boolean open)})})
+   :pane (fn [_ {:keys [summary source open slot]} _] {"summary" (summary-line summary source) "open" (boolean (or open (some? (:value slot))))})})
 
 (register! :divider
   {:kind :control
@@ -6058,6 +6158,59 @@
                                   :accept reads
                                   :clears (when (and reads (seq clears)) (vec clears)))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
+
+;; The moves that apply to an object, from what it holds now: an attribute's moves are
+;; entities of the graph (the schema's :graph/moves, co.fwoar.moldable.graph/moves), so
+;; which apply is a query — the composite `object-moves` asks it of an object — and each
+;; is offered as a button naming the change it makes. Nothing here knows an attribute.
+
+(defn- move-arg
+  "A value a move goes from or to, as a command is given it: as it is (a number stays
+  one), but text that begins with the mark of a value tagged as a value, so it is
+  never read as one."
+  [v]
+  (if (and (string? v) (str/starts-with? v value-mark)) {"value" v} v))
+
+(defn- move-name
+  "An attribute's name as a move's row gives it (a keyword, or its name) ->
+  \":ticket/status\"."
+  [a]
+  (let [s (str (if (keyword? a) (subs (str a) 1) a))]
+    (if (str/starts-with? s ":") s (str ":" s))))
+
+(defn- move-buttons
+  "The buttons that make the moves of `rows` ([attribute from to label asks order]
+  ..., in the order the schema lists them) on `object`: a move that asks for
+  nothing names the change it makes, one that asks names `move` (its value asked
+  for in a sheet) and says so (…)."
+  [object rows]
+  (vec (for [[a from to label asks] (sort-by (fn [[a _ _ _ _ order]] [(move-name a) (or order 0)]) rows)
+             :let [asks  (when (and (some? asks) (seq (str asks))) (move-name asks))
+                   label (str (if (seq (str label)) label to) (when asks "…"))]]
+         [:button {:label label
+                   :command (if asks
+                              [:move object (move-name a) (move-arg from) (move-arg to) asks]
+                              [:change object (move-name a) (move-arg from) (move-arg to)])}])))
+
+(register! :moves
+  {:kind :control
+   :doc "the moves an object may make from what it holds now, a button each — the change it makes underneath: [:moves {:source :moves :object [:prop :object]}], the source the moves that apply (rows of attribute, from, to, label, asks, order: the composite object-moves asks them of the graph). A move that asks for a value (closing a ticket as done asks what was done) asks for it in a sheet; one that does not apply is not offered"
+   :props {:source {:type :source :required true :doc "the moves that apply: rows of [attribute from to label asks order], as the composite object-moves finds them"}
+           :object {:type :object :required true :doc "the object they move: a ref, or [:state slot] for the one a slot holds"}
+           :label  {:type :string :doc "what the group of buttons is called, for a reader who cannot see it (default: Moves)"}}
+   ;; for a port: a row of buttons, each a pane as any button's (nothing new to draw)
+   :pane (fn [{:keys [pane]} {:keys [source object label]} _]
+           (cond-> {"children" (if (seq (str object))
+                                 (mapv pane (move-buttons object (rows-of source)))
+                                 [])}
+             label (assoc "label" label)))
+   :render (fn [{:keys [draw]} {:keys [source object label]} _]
+             (let [buttons (when (seq (str object)) (move-buttons object (rows-of source)))]
+               (if (empty? buttons)
+                 ""
+                 (str "<div class=\"ui-moves\" role=\"group\" aria-label=\"" (esc (or label "Moves")) "\">"
+                      (apply str (map draw buttons))
+                      "</div>"))))})
 
 (register! :choose
   {:kind :view :doc "a menu of what is in a source's first column — entities, or plain values; choosing one puts it in a slot"

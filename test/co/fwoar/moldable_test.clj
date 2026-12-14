@@ -3,6 +3,7 @@
   attributes of its own, told to the framework with `adapt!`. Run from the
   library's own directory, so nothing of the wiki is on the classpath."
   (:require [clojure.data.json]
+            [clojure.edn :as edn]
             [clojure.java.io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -105,7 +106,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -1104,6 +1105,85 @@
         (is (str/includes? html "<textarea rows=\"4\" data-live=\"yours/value\""))
         (is (= "mine/value" (:value (ui/edit-view :prose-editor (:prose-editor lib) "x" :mine))))
         (is (seq (ui/check (assoc doc :ui/layout [:stack [:prose-editor {:as "mine"}]]) lib)) "a name is a keyword")))))
+
+(deftest an-object-is-offered-the-moves-that-apply-where-it-stands
+  ;; an attribute's moves are entities of the graph (the schema's :graph/moves); the
+  ;; composite object-moves asks which go from what an object holds, and the :moves
+  ;; gadget offers each as a button naming the change it makes
+  (adapt!)
+  (g/adapt! {:ident :person/id})
+  (let [schema {":person/id"     {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":person/name"   {":graph/layer" "base"}
+                ":person/note"   {":graph/layer" "base"}
+                ":person/rank"   {":graph/layer" "base" ":graph/writable" true
+                                  ":graph/moves" [{"from" "junior" "to" "senior" "label" "Promote"}
+                                                  {"from" ["junior" "senior"] "to" "retired" "label" "Retire" "asks" ":person/note"}
+                                                  {"from" "retired" "to" "junior"}]}
+                ":attr/ident"    {":db/unique" ":db.unique/identity" ":graph/layer" "base"}
+                ":attr/kind"     {":graph/layer" "base"}
+                ":move/attribute" {":graph/layer" "base"}
+                ":move/from"     {":graph/layer" "base"}
+                ":move/to"       {":graph/layer" "base"}
+                ":move/label"    {":graph/layer" "base"}
+                ":move/asks"     {":graph/layer" "base"}
+                ":move/doc"      {":graph/layer" "base"}
+                ":move/order"    {":graph/layer" "base"}
+                ":tx/source"     {":graph/layer" "base"}
+                ":tx/label"      {":graph/layer" "base"}
+                ":tx/file"       {":graph/layer" "base"}}
+        db    (:db (g/build-db {:schema schema
+                                :base [[{":person/id" "ada" ":person/name" "Ada" ":person/rank" "junior"}
+                                        {":person/id" "grace" ":person/name" "Grace" ":person/rank" "retired"}
+                                        {":person/id" "alan" ":person/name" "Alan"}]]}))
+        snap  {:db db :schema schema}
+        lib   (into {} (for [[n text] (builtin/components)] [(keyword n) (edn/read-string text)]))
+        doc   {:ui/title "t" :ui/state {:who "ada"}
+               :ui/layout [:stack [:object-moves {:object [:state :who]}]]}
+        html  (fn [who] (:html (ui/render snap doc {:library lib :state {:who who}})))
+        cmd   (fn [& xs] (str "data-command=\"" (ui/attr-json (vec xs)) "\""))]
+    (testing "one entity per move, a list of values it goes from one each, in the order written"
+      (is (= #{["junior" "senior" "Promote" 0] ["junior" "retired" "Retire" 1] ["senior" "retired" "Retire" 2]
+               ["retired" "junior" "" 3]}
+             (set (d/q '[:find ?f ?t ?l ?o :where [?m :move/attribute :person/rank] [?m :move/from ?f] [?m :move/to ?t]
+                         [(get-else $ ?m :move/label "") ?l] [?m :move/order ?o]] db))))
+      (is (= #{[:person/note]} (d/q '[:find ?a :where [?m :move/asks ?a]] db))))
+    (testing "the document checks, and the moves that go from what the object holds are offered, in order"
+      (is (empty? (ui/check doc lib)))
+      (let [h (html "ada")]
+        (is (str/includes? h "<div class=\"ui-moves\" role=\"group\" aria-label=\"Moves\">"))
+        (is (str/includes? h (cmd "change" "ada" ":person/rank" "junior" "senior")))
+        (is (str/includes? h (cmd "move" "ada" ":person/rank" "junior" "retired" ":person/note")))
+        (is (< (str/index-of h "Promote") (str/index-of h "Retire…")) "a move that asks says so")
+        (is (not (str/includes? h "&quot;retired&quot;,&quot;junior&quot;")) "one that does not apply is not offered")))
+    (testing "another object, another value held: other moves"
+      (let [h (html "grace")]
+        (is (str/includes? h (cmd "change" "grace" ":person/rank" "retired" "junior")))
+        (is (str/includes? h ">junior</button>") "a move with no label is called by the value it goes to")
+        (is (not (str/includes? h "Promote"))))
+      (is (not (str/includes? (html "alan") "ui-moves")) "an object that holds none of the values: nothing")
+      (is (not (str/includes? (html nil) "ui-moves")) "and no object, nothing"))
+    (testing "a port is told the same: a button's pane for each"
+      (let [root  (get (ui/panes snap doc {:library lib :state {:who "ada"}}) "root")
+            moves (->> (tree-seq coll? seq root) (filter #(and (map? %) (= "moves" (get % "tag")))) first)]
+        (is (= ["button" "button"] (map #(get % "tag") (get moves "children"))))
+        (is (= [["change" "ada" ":person/rank" "junior" "senior"] ["move" "ada" ":person/rank" "junior" "retired" ":person/note"]]
+               (map #(get-in % ["gadget" "activate"]) (get moves "children"))))))
+    (testing "the move command asks for the value its move asks for, as a value of that attribute"
+      (let [move (get-in (ui/table {:ui/title "t" :ui/layout [:stack]} db {}) ["commands" "move"])]
+        (is (= ["value" "any" {"of" "asks" "on" "object"}] (last (get move "args"))))
+        (is (= [["change" "object" "attribute" "from" "to" "asks" "value"]] (get move "do")))
+        (is (interact/needs-sheet? move ["ada" ":person/rank" "junior" "retired" ":person/note"]))))
+    (testing "and asks in the sheet the framework's move-values makes: what the move does, over one field labelled with the attribute"
+      (let [tree (-> (ui/accept-panes snap lib "move" {"object" {"value" "ada"} "attribute" {"value" ":person/rank"}
+                                                     "from" {"value" "junior"} "to" {"value" "retired"} "asks" {"value" ":person/note"}}
+                                      {})
+                     clojure.data.json/write-str clojure.data.json/read-str)
+            gadgets (->> (tree-seq coll? seq (get tree "root")) (filter map?) (keep #(get % "gadget")))
+            texts   (->> (tree-seq coll? seq (get tree "root")) (filter #(and (map? %) (= "text" (get % "tag")))) (mapcat #(get % "text")))]
+        (is (= "Make this move" (get tree "title")))
+        (is (= {"value" "value-field/value"} (get tree "args")))
+        (is (= ["text-area"] (map #(get % "class") gadgets)) "one field")
+        (is (= ["Retire: "] texts) "what the move does, as the schema says")))))
 
 (deftest a-value-of-an-attribute-is-asked-for-by-what-the-attribute-holds
   (adapt!)
@@ -2185,6 +2265,67 @@
       (is (= "/ui/query?q=%3D%5B%3Afind+%3Fe%5D"
              ((:explorer-href co.fwoar.moldable.objects/adapter) "[:find ?e]" [] "table"))))))
 
+(deftest a-query-offers-its-views-and-the-applications-examples
+  (adapt!)
+  (let [doc     {:ui/title "Q" :ui/state {:q nil :in nil :view nil :preset nil :open nil}
+                 :ui/layout [:stack
+                             [:query {:slot :q :inputs :in :views :view :preset :preset}]
+                             [:details {:summary "more" :slot :open} [:text "folded"]]]}
+        presets [{"name" "Names" "q" "[:find ?n :where [_ :person/name ?n]]"}
+                 {"name" "Named" "q" "[:find ?n :in $ ?p :where [?p :person/name ?n]]" "inputs" ["ada"] "view" "tree"}]
+        ada     (d/entid db [:person/id "ada"])
+        draw    (fn [state & [given]] (:html (ui/render {:db db :schema {}} doc (merge {:state state} given))))
+        pane    (fn [state] (get-in (ui/panes {:db db :schema {}} doc {:state state :query-presets (constantly presets)})
+                                    ["root" "children" 0]))]
+    (is (empty? (ui/check doc nil)))
+    (testing "without the application's examples it is the query and its views"
+      (let [html (draw {})]
+        (is (not (str/includes? html "ui-query-presets")))
+        (is (str/includes? html "<div class=\"ui-tabs ui-query-views\" role=\"tablist\"><button role=\"tab\" class=\"active\""))
+        (is (not (str/includes? html "ui-query-out")) "nothing written, nothing run")))
+    (testing "with them, the first is shown and run while nothing is chosen or written"
+      (let [html (draw {} {:query-presets (constantly presets)})]
+        (is (str/includes? html "<option value=\"Names\" selected>Names</option>"))
+        (is (str/includes? html "data-value-command=\"[&quot;query-preset&quot;,&quot;preset&quot;,&quot;q&quot;,&quot;in&quot;,&quot;view&quot;]\""))
+        (is (str/includes? html ">Ada<"))
+        (is (str/includes? html "data-q=\"[:find ?n :where [_ :person/name ?n]]\" data-in=\"[]\" data-view=\"table\""))))
+    (testing "the one chosen is the query, its inputs and its view, each until its own slot holds another"
+      (let [html (draw {:preset "=Named"} {:query-presets (constantly presets)})]
+        (is (str/includes? html "<option value=\"Named\" selected>"))
+        (is (str/includes? html "<button role=\"tab\" class=\"active\" aria-selected=\"true\" data-command=\"[&quot;set-slot&quot;,&quot;view&quot;,&quot;=tree&quot;]\">tree</button>"))
+        (is (str/includes? html "<span class=\"ui-chip-value mono\">[&quot;ada&quot;]</span>")))
+      (is (str/includes? (draw {:preset "=Named" :view "=graph"} {:query-presets (constantly presets)})
+                         "data-view=\"graph\"") "a view chosen")
+      (is (str/includes? (draw {:preset "=Named" :in (str "=[" ada "]")} {:query-presets (constantly presets)})
+                         (str "data-in=\"[" ada "]\"")) "inputs given"))
+    (testing "an example chosen empties the query's own slots"
+      (is (= [["assign" "preset" "name"] ["unassign" "query"] ["unassign" "inputs"] ["unassign" "view"]]
+             (get-in (ui/table {}) ["commands" "query-preset" "do"]))))
+    (testing "an example is a query to start from: its box holds it, and Run holds what was run — the text, its inputs, its view — in their own slots, the example no longer"
+      (is (str/includes? (draw {:preset "=Named"} {:query-presets (constantly presets)})
+                         "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">[:find ?n :in $ ?p :where [?p :person/name ?n]]</textarea>"))
+      (is (str/includes? (draw {:preset "=Named"} {:query-presets (constantly presets)})
+                         "data-submit-command=\"[&quot;query-run&quot;,&quot;q&quot;,&quot;preset&quot;,&quot;in&quot;,&quot;view&quot;,&quot;=[\\&quot;ada\\&quot;]&quot;,&quot;=tree&quot;]\""))
+      (is (= [["unassign" "preset"] ["assign" "inputs" "given"] ["assign" "view" "shown"] ["assign" "query" "text"]]
+             (get-in (ui/table {}) ["commands" "query-run" "do"])))
+      (is (str/includes? (draw {} {:query-presets (constantly presets)})
+                         "data-submit-command=\"[&quot;query-run&quot;,&quot;q&quot;,&quot;preset&quot;,&quot;in&quot;,&quot;view&quot;,&quot;&quot;,&quot;&quot;]\"")
+          "the first, shown while nothing is chosen, gives no view and no inputs it does not have")
+      (let [edited {:q "=[:find ?n :where [_ :person/name ?n]]" :view "=tree"}]
+        (is (str/includes? (draw edited {:query-presets (constantly presets)}) "<option value=\"Names\" selected>")
+            "a query that is an example's as it was: the menu says which")
+        (is (not (str/includes? (draw (assoc edited :q "=[:find ?p :where [?p :person/name]]") {:query-presets (constantly presets)})
+                                " selected>"))
+            "one edited is no example's")))
+    (testing "a port is told the same"
+      (let [p (pane {})]
+        (is (= "Names" (get-in p ["presets" "value"])))
+        (is (= ["table" "graph" "timeline" "tree"] (mapv #(get % "label") (get p "views"))))
+        (is (= [["Ada"]] (take 1 (get-in p ["answer" "rows"]))))))
+    (testing "a fold opens where its slot holds anything"
+      (is (not (str/includes? (draw {}) "<details class=\"ui-details\" open>")))
+      (is (str/includes? (draw {:open "=1"}) "<details class=\"ui-details\" open>")))))
+
 (deftest controls-regions-and-inspectors-are-panes-too
   (adapt!)
   (let [library {:person-card {:presents :person :title "Card" :props {:object {:type :object}}
@@ -2317,8 +2458,9 @@
       (is (= ["fact-retract" "ada" ":person/name" "Ada"] (get-in facts ["rows" 0 "remove" "activate"])))
       (is (nil? (get-in facts ["rows" 1 "remove"])))
       (is (= ["fact-assert" "ada"] (get-in facts ["forms" 0 "send" "activate"]))))
-    (testing "a query: its box, run by setting the slot, and the answer as a view's pane"
-      (is (= ["set-slot" "q"] (get-in query ["gadget" "value-changed"])))
+    (testing "a query: its box, run by putting its text in the slot, and the answer as a view's pane"
+      (is (= ["query-run" "q" "q" "q" "q" "" ""] (get-in query ["gadget" "value-changed"]))
+          "(the slots it is not given named as the query's, which is given the text last)")
       (is (= "table" (get-in query ["answer" "tag"])))
       (is (= #{["Ada"] ["Grace"]} (set (get-in query ["answer" "rows"])))))
     (testing "a query that cannot be run says why, where its answer would be"
