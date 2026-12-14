@@ -169,15 +169,15 @@ try {
     [true, true, true]);
 
   await goto("/ui/browse");
-  check("the designer opened from a screen is over it; left with changes unsaved, a sheet asks first — not the browser — and the screen is there again",
+  check("the designer opened from a screen takes its place in the main region, under the toolbar that holds its commands; left with changes unsaved, a sheet asks first — not the browser — and the screen is there again",
     await page(`const link = await until(() => document.querySelector("h1 a.ui-design-link")); window.confirm = () => { window.__confirmed = true; return true; };
       click(link); await until(() => document.querySelector("#ud-canvas .ui-node") && document.querySelector("#ud-status").textContent === "saved");
-      const over = [!!document.querySelector("#article > .ui-over > .ud"), udTestState().close];
+      const over = [!!document.querySelector("#article > .ui-in-place > .ud"), udTestState().close];
       click(document.querySelector("[data-add=text]")); await until(() => document.querySelector("#ud-status").textContent === "unsaved changes");
-      click(document.querySelector(".ud-bar [data-key=designer-close]")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
+      click(document.querySelector("#shell .ui-toolbar [data-key=designer-close]")); const sheet = await until(() => document.querySelector("dialog.ui-sheet[open]"));
       if (!sheet) return ["no sheet asked"];
       click(sheet.querySelector(".ui-sheet-ok")); await until(() => !document.querySelector(".ud") && document.querySelector(".ui-root"));
-      return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-over")]`),
+      return [over, location.pathname + location.search, !window.__confirmed, !document.querySelector(".ui-in-place")]`),
     [[true, "/ui/browse"], "/ui/browse", true, true]);
 
   // A view with commands and translators of its own, saved as the designer saves one

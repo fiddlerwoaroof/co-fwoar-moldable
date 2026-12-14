@@ -2573,21 +2573,23 @@
   (load-applicable! root))
 
 (defonce ^{:doc "Set by co.fwoar.moldable.designer: (fn [name over]) shows the designer
-  — `over` nil in the place of what was there, else over the UI set aside (`set-aside!`)."}
+  — `over` nil in the place of what was there, else in the box beside the UI set
+  aside (`set-aside!`)."}
   designer (atom nil))
 
 ;; ------------------------------------------------------------ molding in place
 ;;
 ;; The designer reached from a UI that is showing — a view's ✎ in an inspector,
-;; a document's own ✎ design — opens *over* that UI, which is set aside as it
-;; is: its drawing stays on the page under the designer and its runtime (state,
-;; table, what was drilled into, what a query was) is kept. Closing the
+;; a document's own ✎ design — takes that UI's place in the main region, and the
+;; UI is set aside as it is: its drawing stays in the region, not shown, after the
+;; box the designer is drawn in (.ui-in-place), and its runtime (state, table,
+;; what was drilled into, what a query was) is kept. Closing the
 ;; designer, or going back, is the address of the UI set aside being shown
 ;; again, and instead of being fetched and drawn from nothing it is brought
 ;; back and drawn again by what differs — the view just molded among it. Any
 ;; other address drops what was set aside and is shown as usual.
 
-(defonce ^{:doc "The UI set aside while the designer is shown over it: {:rt its
+(defonce ^{:doc "The UI set aside while the designer is shown in its place: {:rt its
   runtime, :current and :title what the application was showing, :href its
   address, :over the designer's, :box the element the designer is in, :whole?
   that the document designed is the one set aside (it is shown from nothing
@@ -2595,8 +2597,8 @@
   under (atom nil))
 
 (defn- set-aside!
-  "Set the UI that is showing aside, for the designer of `name` to be shown over
-  it -> {:box (the element to put the designer in) :back (the address of the UI
+  "Set the UI that is showing aside, for the designer of `name` to be shown in
+  its place -> {:box (the element to put the designer in) :back (the address of the UI
   set aside)}, or nil where no UI is showing to set aside (the address was
   arrived at from elsewhere: the designer takes the place)."
   [name]
@@ -2609,7 +2611,7 @@
                  (not (get (dom/current) "design"))
                  (not= href (address)))
         (let [box (.createElement js/document "div")]
-          (set! (.-className box) "ui-over")
+          (set! (.-className box) "ui-in-place")
           ;; not part of the place's drawing: a drawing of the place leaves it be
           (dom/mark-ephemeral! box)
           (.insertBefore (dom/mount) box (.-firstChild (dom/mount)))
@@ -2618,7 +2620,7 @@
           {:box box :back href})))))
 
 (defn- drop-under!
-  "Take away what was shown over the UI set aside (evicted: a graph tried there
+  "Take away what was shown in the place of the UI set aside (evicted: a graph tried there
   stops), and forget the UI -> what was kept of it."
   []
   (when-let [{:keys [box] :as u} @under]
@@ -2652,7 +2654,7 @@
   [name]
   (let [design? (and (not (str/blank? name)) (= "1" (get (dom/search-params) "design")))]
     (if-let [over (when design? (set-aside! name))]
-      ;; the designer reached from a UI that is showing: over it, in place
+      ;; the designer reached from a UI that is showing: in its place
       (@designer name over)
       (show-whole name design?))))
 

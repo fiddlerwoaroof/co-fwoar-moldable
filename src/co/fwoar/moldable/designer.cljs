@@ -20,8 +20,9 @@
 
   What the designer itself does is commands too, of a table of its own that is
   in force while it is shown (the page's *mode*: co.fwoar.moldable.client/mode!)
-  and run by the one command loop: its bar is parts of the toolbar (`commands`,
-  `bar-part`), and every row, chip, tab, button and field of its panes is a
+  and run by the one command loop: those that name a toolbar group are the
+  frame's toolbar's items while it is shown (`commands`), and every row, chip,
+  tab, button and field of its panes is a
   gadget naming one (`edits`). It has no listener that decides what a click or
   a change means — only the canvas's, which issues `design-select`, and the
   drag's and the prompt's, which issue `design-edit` and `design-ask`. The
@@ -36,8 +37,7 @@
             [co.fwoar.moldable.route :as route]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
             [co.fwoar.moldable.interact :as interact]
-            [co.fwoar.moldable.live :as live]
-            [co.fwoar.moldable.toolbar :as toolbar]))
+            [co.fwoar.moldable.live :as live]))
 
 (defonce ^{:doc "The working copy: :name, :source (its text now) and :saved (as
   last saved), :draft (the server's last answer: html, problems, outline,
@@ -47,7 +47,7 @@
   draft with its commands applied, plus \"commands\" and \"model\"), :given (the state
   the working copy is drawn in that the document does not hold: the object an
   existing view was opened on), :canvas (how the canvas was last drawn: :design
-  or :try), and — opened over the UI it was reached from — :box (the element it
+  or :try), and — opened in the place of the UI it was reached from — :box (the element it
   is in) and :back (that UI's address, which closing returns to)."}
   ud
   (atom {}))
@@ -81,47 +81,63 @@
 ;;
 ;; What the designer's bar does is commands, as any bar's is: while the designer
 ;; is shown the page is in its mode (co.fwoar.moldable.client/mode!), these in
-;; force over the frame's own, and the bar's parts follow the commands in force
-;; that name their groups (co.fwoar.moldable.toolbar) — nothing in the bar is a
-;; button written here. A command that depends on the working copy (something
-;; to undo, something to save) says it is conditional, and the designer answers
-;; for it after each drawing (`holds`).
+;; force over the frame's own, and the frame's own toolbar holds those that name a
+;; group (co.fwoar.moldable.toolbar) — the designer draws no bar. Each says when it
+;; applies: one that depends on the working copy (something to undo, something to
+;; save) or on what the designer shows (being tried, a side folded away) is
+;; conditional, and the designer answers for it after each drawing (`holds`). Where
+;; a switch has two states it is two commands, one applying in each — Try It and
+;; Design, Hide Outline and Show Outline — so the bar says what a click will do.
+;; The groups sort as the bar has them: the history, trying, the view, the work.
 
 (def ^:private commands
   "The designer's own commands, as a command table says them."
   {"designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true
-                     "toolbar" "design-history" "label" "Undo" "short-label" "↶"
+                     "toolbar" "design-edits" "label" "Undo" "short-label" "↶"
                      "symbol" "arrow.uturn.backward" "order" 10}
    "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true
-                     "toolbar" "design-history" "label" "Redo" "short-label" "↷"
+                     "toolbar" "design-edits" "label" "Redo" "short-label" "↷"
                      "symbol" "arrow.uturn.forward" "order" 20}
-   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy — or go back to designing it"
-                     "args" [] "do" [["designer-try"]]
-                     "toolbar" "design-try" "label" "Try It" "short-label" "try it" "symbol" "play"}
+   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["designer-try"]] "tested" true
+                     "toolbar" "design-try" "label" "Try It" "symbol" "play" "order" 10}
+   "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["designer-design"]] "tested" true
+                      "toolbar" "design-try" "label" "Design" "symbol" "pencil.and.outline" "order" 20}
+   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["designer-hide-outline"]] "tested" true
+                               "toolbar" "design-view" "label" "Hide Outline" "symbol" "sidebar.left" "order" 10}
+   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["designer-show-outline"]] "tested" true
+                               "toolbar" "design-view" "label" "Show Outline" "symbol" "sidebar.left" "order" 10}
+   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["designer-hide-properties"]] "tested" true
+                               "toolbar" "design-view" "label" "Hide Properties" "symbol" "sidebar.right" "order" 20}
+   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["designer-show-properties"]] "tested" true
+                               "toolbar" "design-view" "label" "Show Properties" "symbol" "sidebar.right" "order" 20}
+   "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["designer-full"]] "tested" true
+                     "toolbar" "design-view" "label" "Show the Designer" "symbol" "rectangle.split.3x1" "order" 30}
    "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true
-                     "toolbar" "design" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
+                     "toolbar" "design-work" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
    "designer-close" {"doc" "Close the designer" "args" [] "do" [["designer-close"]]
-                     "toolbar" "design" "label" "Close" "short-label" "close" "symbol" "xmark" "order" 20}})
+                     "toolbar" "design-work" "label" "Close" "symbol" "xmark" "order" 20}})
+
+(declare side-open?)
 
 (defn- holds
-  "Which of the designer's conditional commands apply to the working copy as it
-  stands: {name true}."
+  "Which of the designer's conditional commands apply as it stands: {name true}.
+  Prompt first, there is only the prompt and the result: the rest — the history,
+  trying, the sides — is a click away (Show the Designer)."
   []
-  (let [{:keys [source saved undo redo can-save?]} @ud]
+  (let [{:keys [source saved undo redo can-save? trying? prompt-first?]} @ud
+        full? (not prompt-first?)
+        side  (fn [s hide show] (when full? (if (side-open? s) hide show)))]
     (cond-> {}
-      (seq undo) (assoc "designer-undo" true)
-      (seq redo) (assoc "designer-redo" true)
+      (and full? (seq undo)) (assoc "designer-undo" true)
+      (and full? (seq redo)) (assoc "designer-redo" true)
+      (and full? trying?) (assoc "designer-design" true)
+      (and full? (not trying?)) (assoc "designer-try" true)
+      (side "left" true false) (assoc "designer-hide-outline" true)
+      (side "left" false true) (assoc "designer-show-outline" true)
+      (side "right" true false) (assoc "designer-hide-properties" true)
+      (side "right" false true) (assoc "designer-show-properties" true)
+      prompt-first? (assoc "designer-full" true)
       (and can-save? (not= source saved)) (assoc "designer-save" true))))
-
-(defn- bar-part
-  "A part of the designer's bar: the commands in force that name one of
-  `groups`, drawn and kept current by the command loop (the toolbar's follower:
-  co.fwoar.moldable.client/toolbar-source), each keeping its place where its
-  command does not apply."
-  [class label groups]
-  (str "<span class=\"" class "\" role=\"toolbar\" aria-label=\"" (esc label) "\""
-       " data-follows=\"" client/toolbar-source "\" data-rows=\"toolbar\""
-       " data-only=\"" (esc (str/join " " groups)) "\" data-idle=\"disabled\"></span>"))
 
 ;; --------------------------------------------------------------------- reading
 
@@ -158,17 +174,20 @@
 
 (defn- side-key [side] (str "moldable.designer." side))
 
+(defn- side-open?
+  "Is a side of the designer shown?"
+  [side]
+  (some-> (dom/mount ".ud") (dom/matches? (str ".ud-no-" side)) not))
+
 (defn- side!
   "Show or fold away a side of the designer (\"left\": the outline and the
-  components; \"right\": the selected component, the sources, the state) —
-  `shown?` nil turns it over. It is remembered, here, for the next time."
+  components; \"right\": the selected component, the sources, the state). It is
+  remembered, here, for the next time; the bar's switch for it turns over."
   [side shown?]
   (when-let [el (dom/mount ".ud")]
-    (let [off    (str "ud-no-" side)
-          shown? (if (nil? shown?) (dom/matches? el (str "." off)) shown?)]
-      (dom/class! el off (not shown?))
-      (some-> ($ (str "[data-side=\"" side "\"]")) (.setAttribute "aria-pressed" (str (boolean shown?))))
-      (try (.setItem js/localStorage (side-key side) (if shown? "1" "0")) (catch :default _ nil)))))
+    (dom/class! el (str "ud-no-" side) (not shown?))
+    (try (.setItem js/localStorage (side-key side) (if shown? "1" "0")) (catch :default _ nil))
+    (client/mode-holds! (holds))))
 
 (defn- side-shown?
   "Whether a side starts shown: as it was left, else where the window has room
@@ -515,7 +534,6 @@
              (seq problems))
     ;; what the bar's commands can do now, and that the copy is being tried
     (client/mode-holds! (holds))
-    (some-> ($ ".ud-bar [data-key=\"designer-try\"]") (.setAttribute "aria-pressed" (str (boolean trying?))))
     (dom/class! canvas "ud-designing" (not trying?))
     (dom/class! canvas "ud-proposed" (some? proposal))
     (draw-proposal!)
@@ -649,7 +667,16 @@
 
 (client/effect! "designer-undo"  (fn [_ _] (undo!) false))
 (client/effect! "designer-redo"  (fn [_ _] (redo!) false))
-(client/effect! "designer-try"   (fn [_ _] (try!) false))
+(client/effect! "designer-try"   (fn [_ _] (when-not (:trying? @ud) (try!)) false))
+(client/effect! "designer-design" (fn [_ _] (when (:trying? @ud) (try!)) false))
+(doseq [[command side shown?] [["designer-hide-outline" "left" false] ["designer-show-outline" "left" true]
+                               ["designer-hide-properties" "right" false] ["designer-show-properties" "right" true]]]
+  (client/effect! command (fn [_ _] (side! side shown?) false)))
+(client/effect! "designer-full"  (fn [_ _]
+                                   (swap! ud assoc :prompt-first? false)
+                                   (dom/class! (dom/mount ".ud") "ud-prompt-first" false)
+                                   (client/mode-holds! (holds))
+                                   false))
 (client/effect! "designer-save"  (fn [_ _] (save!) false))
 (client/effect! "designer-close" (fn [_ at] (close! at) false))
 
@@ -781,13 +808,6 @@
                                  (dig! (if (zero? n) (get-in @ud [:dig :root]) (get (peek steps) "ref")) steps)))]
      "design-dig-source"    ["Make the path to an attribute a source" ["attribute" "direction" "from"]
                              (fn [[attr dir from] _] (dig-source! (str (plain attr)) (str (plain dir)) (str (plain from))))]
-     "design-full"          ["Show the whole designer" []
-                             (fn [_ _]
-                               (swap! ud assoc :prompt-first? false)
-                               (dom/class! (dom/mount ".ud") "ud-prompt-first" false))]
-     ;; a side of the designer folded away, or brought back: the canvas has the room
-     "design-side"          ["Show or fold away a side of the designer" ["side"]
-                             (fn [[side] _] (side! (str (plain side)) nil))]
      "design-slot-add"      ["Add the slot named in the State pane" []
                              (fn [_ _] (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]]))]
      "design-slot-remove"   ["Remove a slot" ["slot"]
@@ -969,12 +989,16 @@
 
 ;; --------------------------------------------------------------------- showing
 
+(defonce ^:private listening
+  (js/WeakSet.))
+
 (defn show
-  "The designer on the UI called `name` (a new one starts from a skeleton).
-  `over` is given where it is opened over the UI it was reached from, which
-  stays as it is underneath (co.fwoar.moldable.client/set-aside!): {:box the
-  element the designer is put in, :back that UI's address — where closing
-  returns to}. Without it the designer takes the place."
+  "The designer on the UI called `name` (a new one starts from a skeleton),
+  drawn in the main region by difference with what is there. `over` is given
+  where it is opened in the place of the UI it was reached from, which is kept
+  as it is, not shown (co.fwoar.moldable.client/set-aside!): {:box the element
+  the designer is drawn in, :back that UI's address — where closing returns
+  to}. Without it the designer takes the place."
   [name {:keys [box back]}]
   (dom/current! {:kind "ui" :name name :design true})
   (when-not box
@@ -992,7 +1016,9 @@
                can-ask? (boolean (some #{"ask"} (get session "ops")))
                params   (dom/search-params)
                object   (get params "object")
-               place!   (fn [html] (if box (dom/put! box html) (dom/set-content! html)))]
+               ;; the design view is drawn in the main region: in the place of what was
+               ;; there, or — molding in place — in the box set beside the UI set aside
+               place!   (fn [html] (if box (dom/draw! box html) (dom/set-content! html)))]
            (reset! ud {:name name
                        :box box :back back
                        ;; where closing goes: the UI it was opened over, as it was left;
@@ -1021,11 +1047,11 @@
            (place!
             (str "<div class=\"ud" (when (:prompt-first? @ud) " ud-prompt-first")
                  (when-not (side-shown? "left") " ud-no-left") (when-not (side-shown? "right") " ud-no-right") "\">"
-                 ;; one bar: what is designed, the working copy, a request to a model, the sides, saving
-                 "<div class=\"ud-bar\">"
+                 ;; the design view's head: what is designed, how the working copy
+                 ;; stands, a request to a model. (What can be done is the frame's
+                 ;; toolbar's: the commands of the designer's mode — `commands`.)
+                 "<div class=\"ud-head\">"
                  "<strong class=\"ud-name\">" (esc (if-let [tag (view-tag name)] (str "view · " tag) name)) "</strong>"
-                 (bar-part "ud-group" "Undo and redo" ["design-history"])
-                 (bar-part "ud-try" "Try it" ["design-try"])
                  "<span id=\"ud-status\" class=\"mono\"></span>"
                  "<form id=\"ud-ask\" class=\"ud-ask\">"
                  "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
@@ -1036,12 +1062,6 @@
                              (str "<option value=\"" (esc id) "\"" (when (= id (get models "default")) " selected") ">"
                                   (esc (or label id)) "</option>")))
                  "</select><button class=\"ud-primary\"" (when-not can-ask? " disabled title=\"this session may not ask a model (the 'ask' operation)\"") ">Ask</button></form>"
-                 "<button id=\"ud-full\"" (gadget ["design-full"]) " title=\"Outline, palette, sources, state\">show the designer</button>"
-                 "<span class=\"ud-group ud-sides\">"
-                 "<button data-side=\"left\"" (gadget ["design-side" "left"]) " aria-pressed=\"" (side-shown? "left") "\" title=\"The outline and the components\">outline</button>"
-                 "<button data-side=\"right\"" (gadget ["design-side" "right"]) " aria-pressed=\"" (side-shown? "right") "\" title=\"The selected component, the sources, the state\">properties</button></span>"
-                 ;; saving, closing and — the frame's own, last — every command by name
-                 (bar-part "ud-tools" "Commands" ["design" toolbar/frame-group])
                  "</div>"
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
@@ -1055,16 +1075,20 @@
                  (str/join (for [[pane label] [["node" "Component"] ["sources" "Sources"] ["dig" "Dig"] ["state" "State"] ["edn" "EDN"]]]
                              (str "<button data-pane=\"" pane "\"" (gadget ["design-pane" pane]) ">" label "</button>")))
                  "</div><div id=\"ud-pane\"></div></aside></div></div>"))
+           ;; drawn by difference, the design view may be the one already there (its
+           ;; address shown again): what listens on it is given it once
            (let [el (dom/mount ".ud")]
-             (dom/on! el "click" on-canvas-click)
-             (dom/on! el "dragstart" on-dragstart)
-             (dom/on! el "dragover" on-dragover)
-             (dom/on! el "drop" on-drop)
-             (dom/on! el "dragend" on-dragend))
-           (dom/on! ($ "#ud-ask") "submit"
-                    (fn [ev]
-                      (.preventDefault ev)
-                      (client/run-command! ["design-ask"])))
+             (when-not (.has listening el)
+               (.add listening el)
+               (dom/on! el "click" on-canvas-click)
+               (dom/on! el "dragstart" on-dragstart)
+               (dom/on! el "dragover" on-dragover)
+               (dom/on! el "drop" on-drop)
+               (dom/on! el "dragend" on-dragend)
+               (dom/on! ($ "#ud-ask") "submit"
+                        (fn [ev]
+                          (.preventDefault ev)
+                          (client/run-command! ["design-ask"])))))
            ;; the designer's commands are in force from here until it is left
            (client/mode! {"commands" (merge commands edit-commands)} (holds) here?)
            (.then (apply! [] false)
