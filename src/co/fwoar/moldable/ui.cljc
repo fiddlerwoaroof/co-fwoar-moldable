@@ -1751,7 +1751,7 @@
                 ;; a value edited in place by a view written in it: its one child, named
                 ;; (:as), is the view, and the value is what that child holds
                 (and (= :edit tag) (= 1 (count kids)) (not (:live props)) (keyword? (written-editor kids)))
-                (-> [:edit (-> props (dissoc :as) (assoc :live (live-name (written-editor kids) :value))) (first kids)]
+                (-> [:edit (-> props (dissoc :as) (assoc :live (live-name (written-editor kids) :value) :bare true)) (first kids)]
                     (walk (pop path) depth nil epath)
                     mark)
 
@@ -5172,24 +5172,29 @@
 
 (register! :edit
   {:kind :container
-   :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded — or one, a node named with :as, which is then its view: [:edit {:command [:design-set-prop \"title\"]} [:property-field {:as :title :name \"title\"}]]"
+   :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded — or one, a node named with :as, which is then its view, drawn with no wrapper — the command and the live name are put on the element that holds the value: [:edit {:command [:design-set-prop \"title\"]} [:property-field {:as :title :name \"title\"}]]"
    :props {:is      {:type :string :doc "the kind of value it is: what the view that :edits it is found by (as a property's :is, a command argument's kind)"}
            :value   {:type :string :doc "the value as it stands, as written — or [:state slot] for what a slot holds"}
            :current {:type :source :doc "in place of :value: a source whose first value is what is held now (an attribute of an object, read by a query). The view shows it as it is drawn, and the command is given it before the new value — what a change is from: [:edit {:is \"text\" :current :held :command [:change [:prop :object] \":task/detail\"]}] runs [:change object attribute held new]"}
            :command {:type :command :required true :doc "the command run when the value changes, the new value its last argument — after the :current value, where that is given: [:set-slot :routes]"}
            :label   {:type :string :doc "a label before it"}
-           :live    {:type :string :doc "the live name the edited value is read under: the framework's own, set when the document is expanded (name the node with :as to choose it: \"<as>/value\")"}}
+           :live    {:type :string :doc "the live name the edited value is read under: the framework's own, set when the document is expanded (name the node with :as to choose it: \"<as>/value\")"}
+           :bare    {:type :value :doc "the framework's own, set when the document is expanded for an :edit written with its view: no wrapper is drawn, and what it would say is said by the element that holds the value"}}
    ;; a wrapper that names the live value and the command: the one listener issues
-   ;; the command when the element holding that value changes
-   :render (fn [{:keys [draw]} {:keys [command label live current]} children]
-             (str "<div class=\"ui-edit\""
-                  (when live (str " data-edit-live=\"" (esc live) "\""))
-                  (when (vector? command)
-                    (str " data-edit-command=\"" (attr-json (plain (cond-> command current (conj (held-value (first-value current)))))) "\""))
-                  ">"
-                  (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
-                  (apply str (map draw children))
-                  "</div>"))
+   ;; the command when the element holding that value changes. Written with its view
+   ;; (:bare), there is no wrapper: the element holding the value under the live name
+   ;; carries both, so what is drawn is the view's own markup and nothing around it.
+   :render (fn [{:keys [draw]} {:keys [command label live current bare]} children]
+             (let [says  (str (when live (str " data-edit-live=\"" (esc live) "\""))
+                              (when (vector? command)
+                                (str " data-edit-command=\"" (attr-json (plain (cond-> command current (conj (held-value (first-value current)))))) "\"")))
+                   label (when label (str "<span class=\"ui-label\">" (esc label) "</span>"))
+                   inner (apply str (map draw children))
+                   held  (when live (str " data-live=\"" (esc live) "\""))
+                   at    (when (and bare held) (str/index-of inner held))]
+               (if at
+                 (str label (subs inner 0 at) says (subs inner at))
+                 (str "<div class=\"ui-edit\"" says ">" label inner "</div>"))))
    ;; for a port: the name its child holds the value under (\"edits\"), the command
    ;; a new value runs (\"changed\") and the value as drawn (to tell a new one by)
    :pane (fn [_ {:keys [command label live value current]} _]

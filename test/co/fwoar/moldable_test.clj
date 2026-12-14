@@ -1295,10 +1295,15 @@
             [_ props child] (:ui/layout (:doc (ui/expand doc lib)))
             h   (:html (ui/render snap doc opts))]
         (is (empty? (ui/check doc lib)))
-        (is (= {:command [:set-slot :word] :live "typed/value"} props))
+        (is (= {:command [:set-slot :word] :live "typed/value" :bare true} props))
         (is (= [:field {:as :typed :value "w"}] child))
-        (is (str/includes? h (str "<div class=\"ui-edit\" data-edit-live=\"typed/value\" data-edit-command=\"[&quot;set-slot&quot;,&quot;word&quot;]\">"
-                                  "<label class=\"ui-input ui-field\"><input type=\"text\" data-live=\"typed/value\" value=\"w\"")))
+        (is (str/includes? h (str "<label class=\"ui-input ui-field\"><input type=\"text\" data-edit-live=\"typed/value\""
+                                  " data-edit-command=\"[&quot;set-slot&quot;,&quot;word&quot;]\" data-live=\"typed/value\" value=\"w\""))
+            "no wrapper: the element that holds the value carries the command")
+        (is (not (str/includes? h "ui-edit\"")))
+        (let [[e] (->> (tree-seq coll? seq (get (ui/panes snap doc opts) "root"))
+                       (filter #(and (map? %) (= "edit" (get % "tag")))))]
+          (is (= ["typed/value" ["set-slot" "word"]] (map e ["edits" "changed"])) "a port is told the same"))
         (is (= (:doc (ui/expand doc lib)) (:doc (ui/expand (:doc (ui/expand doc lib)) lib))) "expanded again, it stays as it is")))
     (testing "in a composite: each instance's own name"
       (let [lib (assoc lib :two {:doc "two" :props {} :layout [:stack [:edit {:command [:set-slot :word]}] [:edit {:command [:set-slot :word]}]]})
@@ -1873,9 +1878,9 @@
                                                :options [["people" "people"]] :chosen "people"}]]}]
         (is (empty? (ui/check doc {})))
         (is (str/includes? (:html (ui/render {:db db :schema {}} doc {}))
-                           (str "<div class=\"ui-edit\" data-edit-live=\"property-source/value\" data-edit-command=\"[&quot;put&quot;,&quot;source&quot;]\">"
-                                "<label for=\"ud-prop-source\"><code>source</code> <span class=\"ud-doc\"></span></label>"
-                                "<select id=\"ud-prop-source\" data-prop=\"source\" data-live=\"property-source/value\"><option value=\"\">—</option>"
+                           (str "<div class=\"ui-root\"><label for=\"ud-prop-source\"><code>source</code> <span class=\"ud-doc\"></span></label>"
+                                "<select id=\"ud-prop-source\" data-prop=\"source\" data-edit-live=\"property-source/value\""
+                                " data-edit-command=\"[&quot;put&quot;,&quot;source&quot;]\" data-live=\"property-source/value\"><option value=\"\">—</option>"
                                 "<option value=\"people\" selected>people</option></select></div>")))))))
 
 (deftest a-toolbar-of-the-commands-in-force

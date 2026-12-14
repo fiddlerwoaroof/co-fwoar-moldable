@@ -677,7 +677,9 @@
   clears it)."
   [prop v at]
   (when-let [n (selected-node)]
-    (let [control (or (some-> at (dom/closest "[data-edit-live]") ($ "[data-live]")) at)]
+    ;; (the element that holds the value: `at` itself where it carries the :edit's
+    ;; command, else the one inside the :edit's wrapper)
+    (let [control (if (and at (dom/matches? at "[data-live]")) at (or ($ at "[data-live]") at))]
       (apply! [["set-prop" (get n "path") prop
                 (cond (= "" v) nil
                       (and control (= "number" (.-type control))) (js/Number v)
