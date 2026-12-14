@@ -637,12 +637,13 @@
    (let [before (:source @ud)]
      (when (:proposal @ud) (settle! "set aside: the designer changed the document by hand instead"))
      (swap! ud dissoc :proposal) ; any edit of one's own sets a proposal aside
-     (-> (dom/post-json (dom/api "ui-draft")
-                        {:source before
-                         :commands commands
-                         ;; what it is drawn on: the object in hand, and — tried —
-                         ;; what has been chosen since
-                         :state (merge (:given @ud) (when (:trying? @ud) (:state @client/rt)))})
+     (-> (client/busy! ; the page's doing: `when-drawn` covers a preview drawn
+          (dom/post-json (dom/api "ui-draft")
+                         {:source before
+                          :commands commands
+                          ;; what it is drawn on: the object in hand, and — tried —
+                          ;; what has been chosen since
+                          :state (merge (:given @ud) (when (:trying? @ud) (:state @client/rt)))}))
          (.then
           (fn [out]
             (cond

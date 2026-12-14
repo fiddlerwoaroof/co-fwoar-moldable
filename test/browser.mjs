@@ -861,13 +861,36 @@ try {
       return [before, panels(), location.href === href, history.length === entries, answers.length, answers[0].includes("answers") && !answers[0].includes("html"),
               JSON.stringify(rows(panel)) === JSON.stringify(rows(drawn)), rows(panel).includes(":object/text"), !!panel.querySelector("a.ui-design-link")]`),
     [["object-text*", "person-elder?", "person-hail?", "object-facts?"], ["object-text", "person-elder?", "person-hail?", "object-facts*"], true, true, 1, true, true, true, true]);
-  check("a panel asked for again before its view came ends the first request (ticket:078c3b07): the UI drawn again while a tab's view is on its way, that request is aborted and the view is drawn once, of what shows now",
+  check("a view drawn in the page keeps its data between drawings of the UI (ticket:9a8e6616): drawn again over the same graph, or its tab chosen again, it is drawn from what is kept and nothing is asked; a fact written, the next drawing asks for it again",
+    await page(`const pane = () => document.querySelector(".ui-columns .ui-pane");
+      const panel = () => $$(".ui-tab-panel", pane()).find((p) => p.dataset.tab === "object-facts");
+      const tab = (t) => $$(".ui-tabs [data-tab]", pane()).find((b) => b.dataset.tab === t);
+      const facts = () => !panel().hidden && !panel().dataset.pending && !!panel().querySelector(".ui-facts .ui-form");
+      const asked = []; const real = window.fetch;
+      window.fetch = (u, o) => { if (String(u).includes("/api/ui-view")) asked.push(String(u)); return real(u, o); };
+      const was = facts();
+      window.uiRunCommand(["set-slot", "path", "person:1"]);
+      await drawn(); await idle();
+      const redrawn = [asked.length, facts()];
+      click(tab("object-text")); click(tab("object-facts"));
+      await idle();
+      const chosen = [asked.length, facts()];
+      await real("/api/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assert: { ref: "person:1", attr: ":person/nick", value: "Countess" } }) });
+      window.uiRunCommand(["set-slot", "path", "person:1"]);
+      await drawn();
+      await until(() => asked.length === 1 && facts() && panel().textContent.includes("Countess"));
+      window.fetch = real;
+      return [was, redrawn, chosen, asked.length, panel().textContent.includes("Countess")]`),
+    [true, [0, true], [0, true], 1, true]);
+  check("a panel asked for again before its view came ends the first request (ticket:078c3b07): the UI drawn again over another graph while a tab's view is on its way, that request is aborted and the view is drawn once, of what shows now",
     await page(`const pane = () => document.querySelector(".ui-columns .ui-pane");
       const panel = () => $$(".ui-tab-panel", pane()).find((p) => p.dataset.tab === "person-hail");
       const n0 = __e2eNet().aborted.length; const real = window.fetch; let held = 0;
       window.fetch = (u, o) => (String(u).includes("/api/ui-view") && held++ === 0 ? new Promise((r) => setTimeout(r, 400)).then(() => real(u, o)) : real(u, o));
       click($$(".ui-tabs [data-tab]", pane()).find((b) => b.dataset.tab === "person-hail"));
       await until(() => held === 1);
+      // (another graph: what the view read may be another; over the same it is kept, ticket:9a8e6616)
+      await real("/api/facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assert: { ref: "person:2", attr: ":person/nick", value: "Bab" } }) });
       window.uiRunCommand(["set-slot", "path", "person:1"]);
       await drawn();
       window.fetch = real;

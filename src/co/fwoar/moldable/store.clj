@@ -206,6 +206,16 @@
         (catch clojure.lang.ExceptionInfo e
           [snapshot (ex-info (str "as of " held ": " (ex-message e)) {})])))))
 
+(defn- basis
+  "What a drawing of a UI was made over, as text: the graph's snapshot (its build and
+  its value: co.fwoar.moldable.ui/snapshot-token — another graph, a fact written, is
+  another snapshot), the document's text, the library (`stamp`) and the reader's
+  authority. A view of an object drawn apart from the UI (`view`) and kept by the
+  client is kept under it (co.fwoar.moldable.kept): while a drawing of the UI says the
+  same basis, the view's data is what it was."
+  [snapshot text stamp grant]
+  (str (hash [(ui/snapshot-token snapshot) (hash text) (hash stamp) (:authority (meta grant))])))
+
 (defn page
   "Draw the UI called `name` over `snapshot` -> {\"name\" \"title\" \"html\"
   \"problems\" \"state\" (the slots it was drawn with) \"table\" (the command table
@@ -216,6 +226,7 @@
   [snapshot name given grant]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
+          stamp (library-stamp)
           [snapshot doc] (in-time snapshot (read-doc name) given)
           bad? (instance? Exception doc)
           {:keys [title html state regions] found :problems}
@@ -226,9 +237,10 @@
             (binding [mg/*granted* (merge mg/*granted* grant)]
               (ui/render snapshot doc (merge *given* {:library components
                                                       :cache output-cache
-                                                      :doc-key (hash [name (hash text) (library-stamp)])
+                                                      :doc-key (hash [name (hash text) stamp])
                                                       :authority (or (:authority (meta grant)) mg/*granted*)
-                                                      :state (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                      :state (into {} (for [[k v] given] [(keyword k) v]))}))))
+          table (ui/table (if bad? {} doc) (:db snapshot) components)]
       {"name"     name
        "title"    title
        "html"     html
@@ -237,9 +249,14 @@
        "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                          {"path" (mapv pr-str path) "message" message}))
        "state"    (ui/plain (or state {}))
-       "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
-       ;; its commands that say :when, answered for the state it was drawn in
-       "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}
+       "table"    table
+       ;; its commands that say :when, answered for the state it was drawn in (and
+       ;; one that asks about the object it is given, for what its gadgets give)
+       "tested"   {"commands" (if (or bad? (seq found)) {}
+                                (ui/enabled-commands snapshot doc state components
+                                                     (ui/gadget-objects table [html regions])))}
+       ;; what it was drawn over: a view drawn apart from it is kept while this is the same
+       "basis"    (basis snapshot text stamp grant)
        "source"   text})))
 
 (defn page-records
@@ -249,6 +266,7 @@
   ([snapshot name given grant known-tokens]
    (when-let [text (source name)]
      (let [{:keys [components problems]} (library)
+           stamp (library-stamp)
            [snapshot doc] (in-time snapshot (read-doc name) given)
            bad? (instance? Exception doc)
            {:keys [title records state regions] found :problems}
@@ -261,10 +279,11 @@
                (ui/render-records snapshot doc
                                   (merge *given* {:library      components
                                                   :cache        output-cache
-                                                  :doc-key      (hash [name (hash text) (library-stamp)])
+                                                  :doc-key      (hash [name (hash text) stamp])
                                                   :authority    (or (:authority (meta grant)) mg/*granted*)
                                                   :known-tokens (or known-tokens {})
-                                                  :state        (into {} (for [[k v] given] [(keyword k) v]))}))))]
+                                                  :state        (into {} (for [[k v] given] [(keyword k) v]))}))))
+           table (ui/table (if bad? {} doc) (:db snapshot) components)]
        {"name"     name
         "title"    title
         "records"  records
@@ -272,8 +291,11 @@
         "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
                           {"path" (mapv pr-str path) "message" message}))
         "state"    (ui/plain (or state {}))
-        "table"    (ui/table (if bad? {} doc) (:db snapshot) components)
-        "tested"   {"commands" (if (or bad? (seq found)) {} (ui/enabled-commands snapshot doc state components))}}))))
+        "table"    table
+        "tested"   {"commands" (if (or bad? (seq found)) {}
+                                 (ui/enabled-commands snapshot doc state components
+                                                      (ui/gadget-objects table [records regions])))}
+        "basis"    (basis snapshot text stamp grant)}))))
 
 (defn panes
   "The UI called `name` as a pane tree over `snapshot`, for a port that draws it
@@ -570,7 +592,9 @@
                                {"path" (mapv pr-str path) "message" message}))
              "state"    (ui/plain (or state {}))
              "table"    (ui/table doc (:db snapshot) components)
-             "tested"   {"commands" (if (seq found) {} (ui/enabled-commands snapshot doc state components))}
+             "tested"   {"commands" (if (seq found) {}
+                                      (ui/enabled-commands snapshot doc state components
+                                                           (ui/gadget-objects (ui/table doc (:db snapshot) components) html)))}
              "outline"  (ui/outline doc components)
              ;; the properties a view edits, each drawn through :edit
              "editors"  (if-let [outline (ui/outline doc components)]
