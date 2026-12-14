@@ -43,14 +43,18 @@
 
 (defonce ^{:doc "The working copy: :name, :source (its text now) and :saved (as
   last saved), :draft (the server's last answer: html, problems, outline,
-  sources, slots, keys, table, state), :vocab (the components), :selected (a
-  path or nil), :undo / :redo (texts), :pane, :source-name, :trying?, :can-save?,
-  :models (the model picker's), :asking? and :proposal (a model's answer: the
-  draft with its commands applied, plus \"commands\" and \"model\"), :given (the state
+  sources, slots, keys, table, state), :vocab (the components), :undo / :redo
+  (texts), :history (the requests to a model), :can-save?, :proposal (a model's
+  answer: the draft with its commands applied, plus \"commands\" and \"model\"),
+  :frame (the frame's document), :given (the state
   the working copy is drawn in that the document does not hold: the object an
   existing view was opened on), :canvas (how the canvas was last drawn: :design
   or :try), and — opened in the place of the UI it was reached from — :box (the element it
-  is in) and :back (that UI's address, which closing returns to)."}
+  is in) and :back (that UI's address, which closing returns to). What the
+  frame shows of the designer — the pane, the node selected, the source shown,
+  whether it is tried, which sides are shown, prompt first, how the copy stands,
+  a request under way, the models — is not here: it is the frame's state, held
+  by the command loop as the mode's (`frame`)."}
   ud
   (atom {}))
 
@@ -91,6 +95,11 @@
 ;; a switch has two states it is two commands, one applying in each — Try It and
 ;; Design, Hide Outline and Show Outline — so the bar says what a click will do.
 ;; The groups sort as the bar has them: the history, trying, the view, the work.
+;;
+;; Those that only change what the frame shows (trying, the sides, prompt first)
+;; set the frame's state, as a UI's commands set its state: the frame is the mode's
+;; own document, its state held by the loop beside the state of the copy tried on
+;; the canvas (co.fwoar.moldable.client/mode!), and drawn again from it.
 
 (def ^:private commands
   "The designer's own commands, as a command table says them."
@@ -100,33 +109,35 @@
    "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true
                      "toolbar" "design-edits" "label" "Redo" "short-label" "↷"
                      "symbol" "arrow.uturn.forward" "order" 20}
-   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["designer-try"]] "tested" true
+   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["set" "trying" true]] "tested" true
                      "toolbar" "design-try" "label" "Try It" "symbol" "play" "order" 10}
-   "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["designer-design"]] "tested" true
+   "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["set" "trying" false]] "tested" true
                       "toolbar" "design-try" "label" "Design" "symbol" "pencil.and.outline" "order" 20}
-   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["designer-hide-outline"]] "tested" true
+   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["set" "left" false]] "tested" true
                                "toolbar" "design-view" "label" "Hide Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["designer-show-outline"]] "tested" true
+   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["set" "left" true]] "tested" true
                                "toolbar" "design-view" "label" "Show Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["designer-hide-properties"]] "tested" true
+   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["set" "right" false]] "tested" true
                                "toolbar" "design-view" "label" "Hide Properties" "symbol" "sidebar.right" "order" 20}
-   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["designer-show-properties"]] "tested" true
+   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["set" "right" true]] "tested" true
                                "toolbar" "design-view" "label" "Show Properties" "symbol" "sidebar.right" "order" 20}
-   "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["designer-full"]] "tested" true
+   "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["set" "prompt-first" false]] "tested" true
                      "toolbar" "design-view" "label" "Show the Designer" "symbol" "rectangle.split.3x1" "order" 30}
    "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true
                      "toolbar" "design-work" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
    "designer-close" {"doc" "Close the designer" "args" [] "do" [["designer-close"]]
                      "toolbar" "design-work" "label" "Close" "symbol" "xmark" "order" 20}})
 
-(declare side-open?)
+(declare side-open? frame)
 
 (defn- holds
   "Which of the designer's conditional commands apply as it stands: {name true}.
   Prompt first, there is only the prompt and the result: the rest — the history,
   trying, the sides — is a click away (Show the Designer)."
   []
-  (let [{:keys [source saved undo redo can-save? trying? prompt-first?]} @ud
+  (let [{:keys [source saved undo redo can-save?]} @ud
+        trying?       (true? (frame "trying"))
+        prompt-first? (true? (frame "prompt-first"))
         full? (not prompt-first?)
         side  (fn [s hide show] (when full? (if (side-open? s) hide show)))]
     (cond-> {}
@@ -156,6 +167,27 @@
 (defn- path-key [path] (str/join "," path))
 (defn- read-path [s] (if (str/blank? s) [] (mapv js/Number (str/split s #","))))
 
+;; The frame's state: what the frame (the document `designer`) shows of the
+;; designer, slot by slot as its :ui/state names them. The command loop holds it,
+;; as the state of the page's mode (co.fwoar.moldable.client/mode!): the
+;; commands that change only what is shown set it (`set`), and the frame is drawn
+;; again from it (`frame-drawn!`); what the designer says of itself — how the copy
+;; stands, a request under way — it puts there (`frame!`) and draws.
+
+(defn- frame "What the frame's state holds in `slot`." [slot] (get (client/mode-state) slot))
+
+(defn- frame!
+  "Put values in the frame's state (slot value ...), without drawing it."
+  [& kvs]
+  (client/mode-state! #(apply assoc % kvs)))
+
+(defn- selected
+  "The path of the node selected, or nil. (The frame holds it as text, the
+  root's being empty: a node is selected by `design-select`, which the designer
+  does, since a `set` of the empty text would clear it.)"
+  []
+  (some-> (frame "selected") read-path))
+
 
 (defn- here?
   "Is the designer still what is shown? (An answer that arrives after it has
@@ -168,7 +200,7 @@
 (defn- status!
   "Say how the working copy stands, in the head line: state the frame holds."
   [text bad?]
-  (swap! ud assoc :status [text (boolean bad?)])
+  (frame! "status" text "bad" (boolean bad?))
   (draw-frame!))
 
 ;; --------------------------------------------------------------------- drawing
@@ -176,20 +208,11 @@
 (defn- side-key [side] (str "moldable.designer." side))
 
 (defn- side-open?
-  "Is a side of the designer shown? (State the frame holds.)"
+  "Is a side of the designer shown (\"left\": the outline and the components;
+  \"right\": the selected component, the sources, the state)? The frame's state,
+  which the bar's commands set."
   [side]
-  (not (false? (get @ud (keyword side)))))
-
-(defn- side!
-  "Show or fold away a side of the designer (\"left\": the outline and the
-  components; \"right\": the selected component, the sources, the state): the
-  frame's state, drawn again. It is remembered, here, for the next time; the
-  bar's switch for it turns over."
-  [side shown?]
-  (swap! ud assoc (keyword side) (boolean shown?))
-  (try (.setItem js/localStorage (side-key side) (if shown? "1" "0")) (catch :default _ nil))
-  (draw-frame!)
-  (client/mode-holds! (holds)))
+  (not (false? (frame side))))
 
 (defn- side-shown?
   "Whether a side starts shown: as it was left, else where the window has room
@@ -200,6 +223,15 @@
       "1" true
       "0" false
       (>= (.-innerWidth js/window) 1000))))
+
+(defn- remember-sides!
+  "Remember, here, for the next time, a side shown or folded away otherwise than
+  it would start."
+  []
+  (doseq [side ["left" "right"]
+          :let [shown? (side-open? side)]
+          :when (not= shown? (side-shown? side))]
+    (try (.setItem js/localStorage (side-key side) (if shown? "1" "0")) (catch :default _ nil))))
 
 ;; The outline and the palette are followers of the working copy
 ;; (co.fwoar.moldable.designing): the designer says the copy's relations as live
@@ -233,7 +265,7 @@
   "The working copy as relations (co.fwoar.moldable.designing/relations), with
   what the designer holds beside it: the working text, what was dug."
   []
-  (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud) (:given @ud)
+  (designing/relations (:draft @ud) (:vocab @ud) (selected) (:given @ud)
                        {:source (:source @ud) :dig (:dig @ud)}))
 
 (defn- publish!
@@ -306,40 +338,28 @@
     (-> (apply! [["set-source" name query inputs]])
         (.then (fn [ok?]
                  (when ok?
-                   (swap! ud assoc :source-name name)
+                   (frame! "shown" name)
                    (status! (str "added the source " name ": place a component and give it this source") false)))))))
 
 (defonce ^:private empty-graph (delay {:db (d/empty-db) :schema {}}))
 
 (defn- frame-state
-  "The state the frame (the document `designer`) is drawn with: what the
-  designer holds that the frame shows — what is designed and how its copy
-  stands, the models one may ask, a proposal, whether it is tried, which sides
-  are shown, the pane shown, the node selected, the source shown."
-  []
-  (let [{:keys [name status models can-ask? asking? proposal trying? prompt-first?
-                pane selected source-name]} @ud]
-    {:name         (if-let [tag (view-tag name)] (str "view · " tag) name)
-     :status       (first status)
-     :bad          (true? (second status))
-     :models       models
-     :can-ask      (boolean can-ask?)
-     :asking       (boolean asking?)
-     :proposal     (when proposal (select-keys proposal ["commands" "model" "problems"]))
-     :trying       (boolean trying?)
-     :prompt-first (boolean prompt-first?)
-     :left         (side-open? "left")
-     :right        (side-open? "right")
-     :pane         pane
-     :selected     (some-> selected path-key)
-     :shown        source-name}))
+  "The state the frame (the document `designer`) is drawn with: its own
+  (`state`, {slot value}), and what it shows of the working copy — what is
+  designed, a proposal — read from the copy as it is drawn."
+  [state]
+  (let [{:keys [name proposal]} @ud]
+    (assoc (into {} (for [[k v] state] [(keyword k) v]))
+           :name     (if-let [tag (view-tag name)] (str "view · " tag) name)
+           :proposal (when proposal (select-keys proposal ["commands" "model" "problems"])))))
 
 (defn- frame-html
-  "The frame drawn from its document with the state it holds, as the
-  framework's renderer draws any document — here, in the browser — and without
-  the root a UI is drawn in: the frame is what the main region holds."
-  []
-  (let [html (:html (ui/render @empty-graph (:frame @ud) {:state (frame-state)}))
+  "The frame drawn from its document in `state` (its own; the frame's state
+  as the loop holds it, unless given), as the framework's renderer draws any
+  document — here, in the browser — and without the root a UI is drawn in: the
+  frame is what the main region holds."
+  [& [state]]
+  (let [html (:html (ui/render @empty-graph (:frame @ud) {:state (frame-state (or state (client/mode-state)))}))
         open "<div class=\"ui-root\">"]
     (if (and (str/starts-with? html open) (str/ends-with? html "</div>"))
       (subs html (count open) (- (count html) (count "</div>")))
@@ -355,7 +375,7 @@
   "Draw the frame again by its difference from the last drawing: what the state
   changed, and nothing else."
   []
-  (when-let [el (and (:frame @ud) (or (:box @ud) (dom/mount)))]
+  (when-let [el (and (:frame @ud) (client/mode-state) (or (:box @ud) (dom/mount)))]
     (when (dom/mount ".ud")
       (dom/draw! el (frame-html) {:keep kept}))))
 
@@ -363,8 +383,8 @@
   "What the pane shown starts once it is drawn: a source with no inputs is run
   as a table; Dig, the first time, starts from the object this UI holds."
   []
-  (case (:pane @ud)
-    "sources" (let [cur (first (filter #(= (:source-name @ud) (first %)) (:sources (relations))))]
+  (case (frame "pane")
+    "sources" (let [cur (first (filter #(= (frame "shown") (first %)) (:sources (relations))))]
                 (when (and cur (str/blank? (nth cur 2)))
                   (run-source!)))
     "dig"     (when (and (nil? (:dig @ud)) (seq (slot-refs)))
@@ -380,6 +400,22 @@
   (publish!)
   (after-pane!))
 
+(declare draw-canvas!)
+
+(defn- frame-drawn!
+  "The frame drawn again from its state, as a command of the mode's has set it
+  (a pane, a source shown, trying, a side, prompt first): the bar's switches
+  turned over, the frame by its difference, the canvas as it is now to be
+  shown, the relations published and what the pane starts. A side shown
+  otherwise than it would start is remembered."
+  [_]
+  (remember-sides!)
+  (client/mode-holds! (holds))
+  (draw-frame!)
+  (some-> ($ "#ud-canvas") draw-canvas!)
+  (publish!)
+  (after-pane!))
+
 (defn- draw-canvas!
   "Draw the working copy on the canvas. It is drawn again by its difference
   from the last drawing (`dom/draw!`), never put in whole over one: what did
@@ -389,7 +425,9 @@
   designing and trying is it put in whole (`dom/put!`, which evicts too): the
   one is a picture, the other the UI running."
   [canvas]
-  (let [{:keys [source trying? selected name proposal draft]} @ud
+  (let [{:keys [source name proposal draft]} @ud
+        trying?  (true? (frame "trying"))
+        selected (selected)
         html  (get (or proposal draft) "html")
         mode  (if trying? :try :design)
         same? (and (= mode (:canvas @ud)) (some? (.-firstElementChild canvas)))]
@@ -430,10 +468,10 @@
         draft    (:draft @ud)
         problems (get draft "problems")
         dirty?   (not= source saved)]
-    (swap! ud assoc :status [(cond (seq problems) (str (count problems) " problem" (when (> (count problems) 1) "s"))
-                                   dirty?         "unsaved changes"
-                                   :else          "saved")
-                             (boolean (seq problems))])
+    (frame! "status" (cond (seq problems) (str (count problems) " problem" (when (> (count problems) 1) "s"))
+                           dirty?         "unsaved changes"
+                           :else          "saved")
+            "bad" (boolean (seq problems)))
     ;; what the bar's commands can do now
     (client/mode-holds! (holds))
     ;; the frame: the head line, the proposal, the canvas's classes, the tabs, what the pane follows
@@ -477,7 +515,7 @@
                           :commands commands
                           ;; what it is drawn on: the object in hand, and — tried —
                           ;; what has been chosen since
-                          :state (merge (:given @ud) (when (:trying? @ud) (:state @client/rt)))}))
+                          :state (merge (:given @ud) (when (true? (frame "trying")) (:state @client/rt)))}))
          (.then
           (fn [out]
             (cond
@@ -489,21 +527,21 @@
                             (cond-> (assoc m :source (get out "source") :draft out)
                               (and undoable? (seq commands) (not= before (get out "source")))
                               (-> (update :undo conj before) (assoc :redo [])))))
-                (when (and (:selected @ud) (not (node-at (:selected @ud))))
-                  (swap! ud assoc :selected nil))
+                (when (and (selected) (not (node-at (selected))))
+                  (frame! "selected" nil))
                 (draw!)
                 true))))
          (.catch (fn [e] (status! (.-message e) true) false))))))
 
 (defn- select! [path]
-  (swap! ud assoc :selected path :pane "node")
+  (frame! "selected" (path-key path) "pane" "node")
   (draw!))
 
 (defn- target
   "Where a new component goes: into the selected container, else after the
   selected node, else at the end of the root -> [parent-path index]."
   []
-  (let [n (some-> (:selected @ud) node-at)
+  (let [n (some-> (selected) node-at)
         path (get n "path")]
     (cond
       (nil? n)                       [[] nil]
@@ -531,13 +569,6 @@
   (when (seq (:redo @ud))
     (swap! ud (fn [m] (-> m (update :undo conj (:source m)) (assoc :source (peek (:redo m))) (update :redo pop))))
     (apply! [] false)))
-
-(defn- try!
-  "Hand the canvas to the ordinary interaction, on the working copy — or, tried,
-  take it back to design."
-  []
-  (swap! ud update :trying? not)
-  (draw!))
 
 (defn- save! []
   (-> (dom/post-json (dom/api "ui-save") {:name (:name @ud) :source (:source @ud)})
@@ -568,16 +599,6 @@
 
 (client/effect! "designer-undo"  (fn [_ _] (undo!) false))
 (client/effect! "designer-redo"  (fn [_ _] (redo!) false))
-(client/effect! "designer-try"   (fn [_ _] (when-not (:trying? @ud) (try!)) false))
-(client/effect! "designer-design" (fn [_ _] (when (:trying? @ud) (try!)) false))
-(doseq [[command side shown?] [["designer-hide-outline" "left" false] ["designer-show-outline" "left" true]
-                               ["designer-hide-properties" "right" false] ["designer-show-properties" "right" true]]]
-  (client/effect! command (fn [_ _] (side! side shown?) false)))
-(client/effect! "designer-full"  (fn [_ _]
-                                   (swap! ud assoc :prompt-first? false)
-                                   (draw-frame!)
-                                   (client/mode-holds! (holds))
-                                   false))
 (client/effect! "designer-save"  (fn [_ _] (save!) false))
 (client/effect! "designer-close" (fn [_ at] (close! at) false))
 
@@ -594,7 +615,7 @@
 
 (declare ask!)
 
-(defn- selected-node [] (some-> (:selected @ud) node-at))
+(defn- selected-node [] (some-> (selected) node-at))
 
 (defn- then-select [promise p]
   (.then promise (fn [ok?] (when ok? (select! p)))))
@@ -662,7 +683,7 @@
      "design-remove"        ["Remove the selected component" []
                              (fn [_ _]
                                (when-let [path (get (selected-node) "path")]
-                                 (swap! ud assoc :selected nil)
+                                 (frame! "selected" nil)
                                  (apply! [["remove-node" path]])))]
      "design-set-prop"      ["Set a property of the selected component" ["property" "value"]
                              (fn [[prop value] at] (set-prop! (str (plain prop)) (text value) at))]
@@ -674,22 +695,18 @@
      ;; a change to the document as an edit command itself (what a drop makes)
      "design-edit"          ["Change the document by an edit command" ["command"]
                              (fn [[command] _]
-                               (swap! ud assoc :selected nil)
+                               (frame! "selected" nil)
                                (apply! [(vec (plain command))]))]
-     "design-pane"          ["Show a pane of the properties" ["pane"]
-                             (fn [[pane] _] (swap! ud assoc :pane (str (plain pane))) (refresh!))]
-     "design-source"        ["Show a source in the Sources pane" ["source"]
-                             (fn [[source] _] (swap! ud assoc :source-name (not-empty (str (plain source)))) (refresh!))]
      "design-source-apply"  ["Add the source the Sources pane holds, or change it" []
                              (fn [_ _]
                                (let [name (str/trim (.-value ($ "#ud-src-name")))]
                                  (.then (apply! [["set-source" name (.-value ($ "#ud-src-query")) (.-value ($ "#ud-src-inputs"))]])
-                                        (fn [ok?] (when ok? (swap! ud assoc :source-name name) (refresh!))))))]
+                                        (fn [ok?] (when ok? (frame! "shown" name) (refresh!))))))]
      "design-source-run"    ["Run the query the Sources pane holds" [] (fn [_ _] (run-source!))]
      "design-source-remove" ["Remove the source shown" []
                              (fn [_ _]
-                               (let [name (:source-name @ud)]
-                                 (swap! ud assoc :source-name nil)
+                               (let [name (frame "shown")]
+                                 (frame! "shown" nil)
                                  (apply! [["remove-source" name]])))]
      "design-dig"           ["Dig from the object named" []
                              (fn [_ _]
@@ -732,10 +749,11 @@
                              (fn [_ _]
                                (when (:proposal @ud)
                                  (settle! "accepted")
+                                 (frame! "selected" nil)
                                  (swap! ud (fn [{:keys [proposal source] :as m}]
                                              (-> m
                                                  (update :undo conj source)
-                                                 (assoc :redo [] :source (get proposal "source") :draft proposal :selected nil)
+                                                 (assoc :redo [] :source (get proposal "source") :draft proposal)
                                                  (dissoc :proposal))))
                                  (draw!)))]
      "design-discard"       ["Discard the model's proposal" []
@@ -749,10 +767,18 @@
 
 (def ^:private edit-commands
   "The designer's edits as commands of its table: each a gadget's own
-  (unlisted: it acts on what the designer shows, and is not run by name)."
-  (into {} (for [[name [doc args _]] edits]
-             [name {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
-                    "do" [(into [name] args)]}])))
+  (unlisted: it acts on what the designer shows, and is not run by name). Those
+  that only choose what the frame shows — a pane, a source in Sources — set
+  the frame's state."
+  (merge
+   (into {} (for [[name [doc args _]] edits]
+              [name {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
+                     "do" [(into [name] args)]}]))
+   {"design-pane"   {"doc" "Show a pane of the properties" "args" [["pane" "any"]] "unlisted" true
+                     "do" [["set" "pane" "pane"]]}
+    ;; (the empty name — ＋ new — clears it: no source is shown)
+    "design-source" {"doc" "Show a source in the Sources pane" "args" [["source" "any"]] "unlisted" true
+                     "do" [["set" "shown" "source"]]}}))
 
 (doseq [[name [_ _ f]] edits]
   (client/effect! name (fn [args at] (f args at) false)))
@@ -762,7 +788,7 @@
   part of what the command loop hears. A click there selects the node it is in
   — the command, issued here — and nothing on it navigates."
   [ev]
-  (when-not (:trying? @ud)
+  (when-not (true? (frame "trying"))
     (let [t (.-target ev)]
       (cond
         (dom/closest t "#ud-canvas .ui-node")
@@ -778,15 +804,15 @@
 (defn- ask!
   "Have a model answer a request with commands; show what comes back as a proposal."
   [request]
-  (when (and (seq request) (not (:asking? @ud)))
+  (when (and (seq request) (not (true? (frame "asking"))))
     (let [model (some-> ($ "#ud-model") .-value)]
-      (swap! ud assoc :asking? true)
+      (frame! "asking" true)
       (swap! ud dissoc :proposal)
       ;; (the frame draws Ask disabled while one is under way)
       (status! (str "asking " (or (not-empty model) "the model") "…") false)
       (-> (dom/post-json (dom/api "ui-prompt")
                          {:source (:source @ud) :prompt request :model model
-                          :selected (:selected @ud) :state (or (:given @ud) {})
+                          :selected (selected) :state (or (:given @ud) {})
                           :history (vec (take-last 8 (:history @ud)))})
           (.then
            (fn [out]
@@ -803,10 +829,11 @@
                ;; be undone, or asked for again); later answers are proposals as usual
                (:take-next? @ud)
                (do (remember! request out "taken")
+                   (frame! "selected" nil)
                    (swap! ud (fn [{:keys [source] :as m}]
                                (-> m
                                    (update :undo conj source)
-                                   (assoc :redo [] :source (get out "source") :draft out :selected nil :take-next? false))))
+                                   (assoc :redo [] :source (get out "source") :draft out :take-next? false))))
                    (draw!)
                    ;; what the server found amiss in what it drew (a query that finds nothing) is said
                    (if-let [advice (get out "advice")]
@@ -821,7 +848,7 @@
                      (status! "a proposal: accept or discard" false))))))
           (.catch (fn [e] (remember! request nil (str "failed: " (.-message e))) (status! (.-message e) true)))
           (.finally (fn []
-                      (swap! ud assoc :asking? false)
+                      (frame! "asking" false)
                       (draw-frame!)))))))
 
 ;; ----------------------------------------------------------------- drag and drop
@@ -854,7 +881,7 @@
     (doseq [c ["ud-drop-before" "ud-drop-after" "ud-drop-into"]] (dom/class! el c false))))
 
 (defn- on-dragstart [ev]
-  (when-not (:trying? @ud)
+  (when-not (true? (frame "trying"))
     (let [t (.-target ev)
           payload (cond
                     (dom/closest t "[data-add]") {:add (dom/data (dom/closest t "[data-add]") "add")}
@@ -941,20 +968,25 @@
                        :existing? (some? page)
                        :vocab (get listing "components")
                        :can-save? (boolean (some #{"design"} (get session "ops")))
-                       :draft nil :selected nil :undo [] :redo [] :pane "node" :source-name nil
-                       :trying? false
-                       ;; the frame, and what of its state is not the working copy's
+                       :draft nil :undo [] :redo []
+                       ;; the frame
                        :frame (ui/parse (get frame "source"))
-                       :models models :can-ask? can-ask?
-                       :left (side-shown? "left") :right (side-shown? "right")
                        ;; this session's requests to the model and what became of each:
                        ;; sent with the next Ask, so a request can build on the last
-                       :history []
-                       ;; prompt first (?first=prompt): the designer with only its prompt
-                       ;; and the result, the rest a click away
-                       :prompt-first? (= "prompt" (get params "first"))})
-           ;; the frame, drawn from its document with the state the designer holds
-           (place! (frame-html))
+                       :history []})
+           ;; the frame, drawn from its document in the state it starts in: its
+           ;; document's, with what the designer finds — the models one may ask,
+           ;; the sides as they were left, prompt first (?first=prompt: the
+           ;; designer with only its prompt and the result, the rest a click away)
+           (let [state (merge (ui/plain (:ui/state (:frame @ud)))
+                              {"models" models "can-ask" can-ask?
+                               "left" (side-shown? "left") "right" (side-shown? "right")
+                               "prompt-first" (= "prompt" (get params "first"))})]
+             (place! (frame-html state))
+             ;; the designer's commands are in force from here until it is left, and
+             ;; the frame's state is the mode's: held by the loop, drawn again from it
+             (client/mode! {"commands" (merge commands edit-commands)} {} here?
+                           {:state state :draw frame-drawn!}))
            ;; drawn by difference, the design view may be the one already there (its
            ;; address shown again): what listens on it is given it once
            (let [el (dom/mount ".ud")]
@@ -965,8 +997,7 @@
                (dom/on! el "dragover" on-dragover)
                (dom/on! el "drop" on-drop)
                (dom/on! el "dragend" on-dragend)))
-           ;; the designer's commands are in force from here until it is left
-           (client/mode! {"commands" (merge commands edit-commands)} (holds) here?)
+           (client/mode-holds! (holds))
            (.then (apply! [] false)
                   (fn [_]
                     ;; the server prints a document its own way: an untouched one is not a change
@@ -980,7 +1011,7 @@
                           ;; was not shown and could not change; Ask (or Enter) sends it
                           (.then (fn [_]
                                    (if (str/blank? asked)
-                                     (when (:prompt-first? @ud) (some-> ($ "#ud-prompt") .focus))
+                                     (when (true? (frame "prompt-first")) (some-> ($ "#ud-prompt") .focus))
                                      (do (set! (.-value ($ "#ud-prompt")) asked)
                                          (swap! ud assoc :take-next? true)
                                          (status! "choose a model, then Ask" false)
@@ -1000,6 +1031,6 @@
 
 ;; for the end-to-end test: the working copy, to read
 (unchecked-set js/window "udTestState"
-               (fn [] (clj->js (assoc (:draft @ud) "selected" (:selected @ud) "given" (:given @ud)
+               (fn [] (clj->js (assoc (:draft @ud) "selected" (selected) "given" (:given @ud)
                                       "over" (some? (:box @ud)) "close" (:close @ud)
-                                      "trying" (boolean (:trying? @ud))))))
+                                      "trying" (true? (frame "trying"))))))
