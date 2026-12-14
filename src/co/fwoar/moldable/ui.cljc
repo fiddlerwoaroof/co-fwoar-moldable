@@ -2785,7 +2785,7 @@
   [html at end]
   (loop [i at quoted nil from nil acc #{}]
     (let [c    (when (< i end) (.charAt html i))
-          done (fn [] (if (and from (< from i)) (conj acc (subs html from i)) acc))]
+          done (fn [] (if (and from (< #?(:cljs ^number from :clj from) i)) (conj acc (subs html from i)) acc))]
       (cond
         (nil? c)                         (done)
         quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil acc)
@@ -2856,7 +2856,7 @@
   [html at end attr]
   (loop [i at quoted nil from nil]
     (let [c    (when (< i end) (.charAt html i))
-          hit? (fn [] (and from (< from i) (= attr (subs html from i))))]
+          hit? (fn [] (and from (< #?(:cljs ^number from :clj from) i) (= attr (subs html from i))))]
       (cond
         (nil? c)                         (when (hit?) [from i])
         quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil)

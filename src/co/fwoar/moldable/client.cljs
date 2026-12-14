@@ -134,6 +134,10 @@
     (.then (js/Promise.resolve p) end end))
   p)
 
+;; (what the live data waits for — the frame a scroll asks what is being read in — is
+;; counted as any work of the page's)
+(live/counted! busy!)
+
 (defn- by-the-person!
   "`p` is a promise of what the person will do (point at something, answer a
   sheet), awaited by a command in flight: while it is pending the command is not
