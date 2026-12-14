@@ -1761,7 +1761,7 @@
                {"tag" ":person-card" "kind" ":composite" "doc" "a card" "presents" ":person"}]
         rel   (designing/relations draft vocab [1 0])]
     (testing "the relations, each with the columns it says"
-      (is (= #{:outline :components :problems :sources :slots} (set (keys rel)) (set (keys designing/columns))))
+      (is (= #{:outline :components :problems :sources :slots :keys :types} (set (keys rel)) (set (keys designing/columns))))
       (is (every? (fn [[k rows]] (every? #(= (count (designing/columns k)) (count %)) rows)) rel))
       (is (= [["" false] ["0" false] ["1" false] ["1,0" true] ["1,1" false]]
              (mapv (juxt first last) (:outline rel)))
@@ -1772,7 +1772,10 @@
           "a view of a type is no component to place")
       (is (= [[":ui/layout :nope" "no such component"]] (:problems rel)))
       (is (= [["people" "[:find ?p]" ""]] (:sources rel)))
-      (is (= [["who" "nil" "person"]] (:slots rel)))
+      (is (= [["who" "nil" "person" false nil]] (:slots rel)))
+      (is (= [["who" "nil" "person" false "p:1"]] (:slots (designing/relations draft vocab nil {"who" "p:1"}))) "the object it is drawn on")
+      (is (= [["entity"] ["person"]] (:types (designing/relations (assoc draft "table" {"types" {"person" ["entity"]}}) vocab nil))))
+      (is (= [["commands" ""] ["translators" ""] ["types" ""]] (:keys rel)) "the interaction's parts, none written")
       (is (= "designer/outline" (designing/source :outline))))
     (testing "the outline: a tree, each row a gadget that selects its node; all but the root can be dragged"
       (let [html (designing/outline-html (:outline rel))]
@@ -1793,6 +1796,64 @@
         (is (str/includes? html (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"clock\""
                                      " data-command=\"[&quot;design-add&quot;,&quot;clock&quot;]\""
                                      " title=\"the &quot;time&quot;\">clock</button>")))))
+    (testing "the panes drawn from the relations (ticket:a35ff427)"
+      (is (= (str "<p class=\"g-empty\">Click a component on the canvas or in the outline. A palette click adds one.</p>"
+                  "<h4>Problems</h4><ul class=\"ud-problems\"><li><code>:ui/layout :nope</code> — no such component</li></ul>")
+             (designing/problems-html (:problems rel))))
+      (is (= "<p class=\"g-empty\">Click a component on the canvas or in the outline. A palette click adds one.</p>"
+             (designing/problems-html [])))
+      (let [shown (designing/sources-html (:sources rel) "people")
+            none  (designing/sources-html (:sources rel) nil)]
+        (is (str/starts-with? shown (str "<div class=\"ud-list\"><button data-source=\"people\" data-command=\"[&quot;design-source&quot;,&quot;people&quot;]\" class=\"active\">people</button>"
+                                         "<button data-source=\"\" data-command=\"[&quot;design-source&quot;,&quot;&quot;]\">＋ new</button></div>")))
+        (is (str/includes? shown "<input id=\"ud-src-name\" value=\"people\" readonly placeholder=\"works\" />"))
+        (is (str/includes? shown ">[:find ?p]</textarea>"))
+        (is (str/includes? shown " class=\"ud-primary\">Apply</button>"))
+        (is (str/includes? shown "class=\"ud-danger\">remove</button>"))
+        (is (str/includes? none "<input id=\"ud-src-name\" value=\"\" placeholder=\"works\" />") "no source shown: a new one")
+        (is (str/includes? none " class=\"ud-primary\">Add</button>"))
+        (is (not (str/includes? none "remove</button>"))))
+      (let [html (designing/state-html (:slots (designing/relations draft vocab nil {"who" "p:1"})) (:keys rel) ["entity" "person"])]
+        (is (str/includes? html (str "<div class=\"ud-slot\"><code>who</code><input data-slot-value=\"who\" data-value-command=\"[&quot;design-slot-value&quot;,&quot;who&quot;]\""
+                                     " value=\"nil\" placeholder=\"starts empty — or an object's id, or a value\" />")))
+        (is (str/includes? html "<option value=\"\">holds anything</option><option value=\"entity\">entity</option><option value=\"person\" selected>person</option></select>"))
+        (is (str/includes? html "drawn here on <code>p:1</code>, the object it was opened on") "drawn on another object than it keeps")
+        (is (str/includes? html "<textarea data-key=\"types\" data-value-command=\"[&quot;design-key&quot;,&quot;types&quot;]\" rows=\"2\" spellcheck=\"false\"></textarea>")))
+      (let [view (designing/slots-html [["object" "\"p:1\"" "person" true "p:1"]] [])]
+        (is (str/includes? view "<code>object</code><input data-slot-value=\"object\"") "a view's object")
+        (is (str/includes? view "<span class=\"ud-doc\">person</span>") "holds what the view presents: no choice")
+        (is (not (str/includes? view "<select")))
+        (is (not (str/includes? view "drawn here on")) "drawn on the object it keeps")))
+    (testing "the working copy as a component, and a follower of each relation, drawn on a server as in the browser (ticket:a35ff427)"
+      (let [doc  {:ui/title "chrome"
+                  :ui/sources (into {} (for [r [:outline :components :problems :sources :slots :keys :types :kinds]]
+                                         [r {:from :designer :relation r}]))
+                  :ui/layout [:stack [:working-copy {:as :designer}]
+                              [:design-outline {:source :outline :id "ud-outline"}]
+                              [:design-palette {:source :components :id "ud-palette"}]
+                              [:design-problems {:source :problems}]
+                              [:design-sources {:source :sources :shown "people"}]
+                              [:design-slots {:source :slots :types :types}]
+                              [:design-keys {:source :keys}]
+                              [:table {:source :kinds}]]}
+            html (:html (ui/render {:db db :schema {}} doc {}))]
+        (is (empty? (ui/check doc {})))
+        (is (str/includes? html "data-behaviour=\"working-copy\" data-live=\"designer/outline\""))
+        (is (str/includes? html (designing/follower-html {:id "ud-outline" :live "designer/outline" :kind "design-outline"} designing/outline-html []))
+            "the outline's hook, as the designer writes it")
+        (is (str/includes? html "<div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div>"))
+        (is (str/includes? html "<div id=\"ud-palette\" data-follows=\"designer/components\" data-rows=\"design-palette\"></div>"))
+        (is (str/includes? html "<div data-follows=\"designer/sources\" data-rows=\"design-sources\" data-shown=\"people\"></div>"))
+        (is (str/includes? html "<div data-follows=\"designer/slots\" data-rows=\"design-slots\" data-types=\"designer/types\"></div>"))
+        (is (str/includes? html ">container<") "the kinds, in the palette's order")
+        (is (= {"follows" "designer/keys" "rows" "design-keys"}
+               (->> (tree-seq coll? seq (get (ui/panes {:db db :schema {}} doc {}) "root"))
+                    (filter #(and (map? %) (= "design-keys" (get % "tag"))))
+                    first
+                    (#(select-keys % ["follows" "rows"])))))))
+    (testing "a follower drawn from rows: what the function draws, in its hook"
+      (is (= (str "<div data-follows=\"designer/problems\" data-rows=\"design-problems\">" (designing/problems-html (:problems rel)) "</div>")
+             (designing/follower-html {:live "designer/problems" :kind "design-problems"} designing/problems-html (:problems rel)))))
     (testing "a property's row (ticket:b1b723be): the pane's labelled row as it was drawn in the browser, the control holding the value under the :edit's live name in place of a command of its own"
       (is (= (str "<label for=\"ud-prop-title\"><code>title</code> * <span class=\"ud-doc\">a caption &amp; more</span></label>"
                   "<input id=\"ud-prop-title\" data-prop=\"title\" data-live=\"p/value\" type=\"text\" value=\"x &lt;y&gt;\" placeholder=\"\" />")

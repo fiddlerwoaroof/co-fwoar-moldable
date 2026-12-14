@@ -189,11 +189,19 @@
 (live/drawer! "design-outline" (fn [rows _] (designing/outline-html rows)))
 (live/drawer! "design-palette" (fn [rows _] (designing/palette-html rows)))
 
+;; The panes' followers, as a document draws them (the components :design-problems
+;; … of co.fwoar.moldable.designing): what one shows besides its rows it says on its
+;; hook — the source shown, the live name of the types a slot may hold.
+(live/drawer! "design-problems" (fn [rows _] (designing/problems-html rows)))
+(live/drawer! "design-sources" (fn [rows el] (designing/sources-html rows (not-empty (dom/data el "shown")))))
+(live/drawer! "design-slots" (fn [rows el] (designing/slots-html rows (map first (get @live/live (dom/data el "types"))))))
+(live/drawer! "design-keys" (fn [rows _] (designing/keys-html rows)))
+
 (defn- publish!
   "Say the working copy as it stands to whatever follows it: its relations, each
   under its live name (`designing/source`)."
   []
-  (doseq [[relation rows] (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud))]
+  (doseq [[relation rows] (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud) (:given @ud))]
     (live/publish! (designing/source relation) rows)))
 
 (defn- field
@@ -211,12 +219,6 @@
            " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>"
            "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\">" editor "</div>")
       (get fields n ""))))
-
-(defn- type-names
-  "Every presentation type the draft's table knows, by name."
-  []
-  (let [types (get-in @ud [:draft "table" "types"])]
-    (sort (distinct (concat (keys types) (mapcat val types))))))
 
 (defn- run-source!
   "Run the query in the Sources pane as a table (only one with no inputs: one fed
@@ -336,10 +338,15 @@
   [el html]
   (dom/draw! el html))
 
-(defn- draw-pane! []
-  (let [{:keys [pane draft selected source-name source]} @ud
-        {:strs [problems sources slots keys]} draft
-        slot-names   (clojure.core/keys slots)
+(defn- draw-pane!
+  "Draw the pane shown. What it shows of the working copy is drawn from the
+  copy's relations (co.fwoar.moldable.designing: the ones published) — the
+  problems, the sources, the slots, the interaction's parts — by the functions
+  a component draws them with; the Component pane from the node selected, Dig
+  from what was dug, EDN from the text."
+  []
+  (let [{:keys [pane draft selected source-name source vocab]} @ud
+        rel (designing/relations draft vocab selected (:given @ud))
         el ($ "#ud-pane")]
     (doseq [b ($$ js/document ".ud-tabs button")]
       (dom/class! b "active" (= pane (dom/data b "pane"))))
@@ -378,37 +385,12 @@
                 "<button data-wrap=\"section\"" (gadget ["design-wrap" "section"]) " title=\"Put it in a section\">in section</button>"
                 "<button data-remove" (gadget ["design-remove"]) (when root? " disabled") " class=\"ud-danger\">remove</button>"
                 "</div>")))
-        (pane!
-         el
-         (str "<p class=\"g-empty\">Click a component on the canvas or in the outline. A palette click adds one.</p>"
-              (when (seq problems)
-                (str "<h4>Problems</h4><ul class=\"ud-problems\">"
-                     (str/join (for [{:strs [path message]} problems]
-                                 (str "<li><code>" (esc (str/join " " path)) "</code> — " (esc message) "</li>")))
-                     "</ul>")))))
+        (pane! el (designing/problems-html (:problems rel))))
 
       "sources"
-      (let [cur (first (filter #(= source-name (get % "name")) sources))]
-        (pane!
-         el
-         (str "<div class=\"ud-list\">"
-              (str/join (for [{:strs [name]} sources]
-                          (str "<button data-source=\"" (esc name) "\"" (gadget ["design-source" name]) (when (= name source-name) " class=\"active\"") ">"
-                               (esc name) "</button>")))
-              "<button data-source=\"\"" (gadget ["design-source" ""]) ">＋ new</button></div>"
-              "<label for=\"ud-src-name\">name</label>"
-              "<input id=\"ud-src-name\" value=\"" (esc (or (get cur "name") "")) "\"" (when cur " readonly") " placeholder=\"works\" />"
-              "<label for=\"ud-src-query\">query <span class=\"ud-doc\">Datalog</span></label>"
-              "<textarea id=\"ud-src-query\" rows=\"7\" spellcheck=\"false\" "
-              "placeholder=\"[:find ?w ?year :where [?w :work/year ?year]]\">" (esc (or (get cur "query") "")) "</textarea>"
-              "<label for=\"ud-src-inputs\">inputs <span class=\"ud-doc\">for its :in — e.g. [[:state :author]]; the source waits until each slot holds something, unless the input is [:optional [:state :venue]], which gives the query nil while the slot is empty</span></label>"
-              "<input id=\"ud-src-inputs\" value=\"" (esc (or (get cur "inputs") "")) "\" spellcheck=\"false\" />"
-              "<div class=\"ud-actions\">"
-              "<button data-src-apply" (gadget ["design-source-apply"]) " class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"
-              "<button data-src-run" (gadget ["design-source-run"]) ">Run</button>"
-              (when cur (str "<button data-src-remove" (gadget ["design-source-remove"]) " class=\"ud-danger\">remove</button>"))
-              "</div><div id=\"ud-src-out\" class=\"ud-out\"></div>"))
-        (when (and cur (str/blank? (get cur "inputs")))
+      (let [cur (first (filter #(= source-name (first %)) (:sources rel)))]
+        (pane! el (designing/sources-html (:sources rel) source-name))
+        (when (and cur (str/blank? (nth cur 2)))
           (run-source!)))
 
       "dig"
@@ -418,51 +400,7 @@
             (dig! (second (first (slot-refs))) [])))
 
       "state"
-      (pane!
-       el
-       (str "<h4>Slots</h4>"
-            "<p class=\"ud-doc\">A slot remembers a choice — which composer was clicked. What is written here is "
-            "what the screen <em>starts</em> with: leave it empty for nothing chosen, or type an object's id "
-            "(as its address has it) to start with that one chosen.</p>"
-            (str/join (for [s slot-names]
-                        (str "<div class=\"ud-slot\"><code>" (esc s) "</code>"
-                             "<input data-slot-value=\"" (esc s) "\"" (value-gadget ["design-slot-value" s]) " value=\"" (esc (get slots s)) "\" placeholder=\"starts empty — or an object's id, or a value\" />"
-                             ;; what it holds: its type (a view's object is what the view presents)
-                             (let [held (get (get draft "slot-types") s)]
-                               (if (and (= s "object") (get draft "presents"))
-                                 (str "<span class=\"ud-doc\">" (esc (or held "")) "</span>")
-                                 (str "<select data-slot-type=\"" (esc s) "\"" (value-gadget ["design-slot-type" s]) " title=\"what the slot holds\">"
-                                      "<option value=\"\">holds anything</option>"
-                                      (str/join (for [t (type-names)]
-                                                  (str "<option value=\"" (esc t) "\"" (when (= t held) " selected") ">"
-                                                       (esc t) "</option>")))
-                                      ;; a slot that holds a sequence (a path), as the document says it
-                                      (when (and held (str/starts-with? held "["))
-                                        (str "<option value=\"" (esc held) "\" selected>a path of "
-                                             (esc (subs held 1 (dec (count held)))) "</option>"))
-                                      "</select>")))
-                             "<button data-slot-remove=\"" (esc s) "\"" (gadget ["design-slot-remove" s]) " class=\"ud-danger\">✕</button></div>"
-                             ;; drawn on another object than the one it keeps (the one the
-                             ;; designer was opened on): said, and kept only when asked
-                             (let [on (get-in @ud [:given s])]
-                               (when (and on (not= (pr-str on) (get slots s)))
-                                 (str "<div class=\"ud-slot ud-given\"><span class=\"ud-doc\">drawn here on <code>" (esc on)
-                                      "</code>, the object it was opened on</span>"
-                                      "<button data-slot-example=\"" (esc s) "\"" (gadget ["design-slot-example" s]) " title=\"Keep this object as what the slot starts with: a view's example\">"
-                                      "keep it</button></div>"))))))
-            "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add" (gadget ["design-slot-add"]) ">add</button></div>"
-            "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
-            "until the slot holds something); a command sets one with <code>[:set :slot :arg]</code>.</p>"
-            (str/join
-             (for [[k what hint] [["commands" "What a click can do. Each has a name, the arguments it takes — a name and the type of thing it must be — and what it does with them: usually, put one in a slot."
-                                   "name → {:doc :key :args [[name type]] :do [[effect …]]}"]
-                                  ["translators" "Which command a click runs, said for a type of thing: a click on any composer, wherever one is shown, runs the command named, with :object standing for the one clicked."
-                                   "[{:from type :gesture :select :command [name :object] :when query}]"]
-                                  ["types" "Rarely needed: the types of plain values (a year, a word) this screen makes clickable. Objects have their types already."
-                                   "{type {:isa supertype}}"]]]
-               (str "<h4>" k "</h4><p class=\"ud-doc\">" (esc what) "</p><p class=\"ud-doc\"><code>" (esc hint) "</code></p>"
-                    "<textarea data-key=\"" k "\"" (value-gadget ["design-key" k]) " rows=\"" (if (= k "types") 2 6) "\" spellcheck=\"false\">"
-                    (esc (or (get keys k) "")) "</textarea>")))))
+      (pane! el (designing/state-html (:slots rel) (:keys rel) (map first (:types rel))))
 
       (pane!
        el
@@ -1077,9 +1015,10 @@
                  "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div>"
                  "<div class=\"ud-body\">"
                  "<aside class=\"ud-left\"><h3>Outline</h3>"
-                 "<div id=\"ud-outline\" data-follows=\"" (designing/source :outline) "\" data-rows=\"design-outline\"></div>"
+                 (designing/follower-html {:id "ud-outline" :live (designing/source :outline) :kind "design-outline"} designing/outline-html [])
                  "<h3>Components</h3>"
-                 "<div id=\"ud-palette\" data-follows=\"" (designing/source :components) "\" data-rows=\"design-palette\"></div></aside>"
+                 (designing/follower-html {:id "ud-palette" :live (designing/source :components) :kind "design-palette"} designing/palette-html [])
+                 "</aside>"
                  "<section class=\"ud-canvas\"><div id=\"ud-canvas\"></div></section>"
                  "<aside class=\"ud-right\"><div class=\"ud-tabs\">"
                  (str/join (for [[pane label] [["node" "Component"] ["sources" "Sources"] ["dig" "Dig"] ["state" "State"] ["edn" "EDN"]]]
