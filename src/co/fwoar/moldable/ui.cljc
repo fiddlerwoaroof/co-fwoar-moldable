@@ -242,6 +242,8 @@
 (def ^:private prop-ref? (partial form-ref? :prop))
 
 (def ^:private state-ref? (partial form-ref? :state))
+;; `[:rules name]` among a source's inputs: a rule set an application registered (g/rules!)
+(def ^:private rules-ref? (partial form-ref? :rules))
 
 ;; `[:source name]` where text is wanted (a prop of type :string): the first value
 ;; the source holds when the node is drawn — what an object holds now, read by a
@@ -437,8 +439,10 @@
   takes what only a gadget holds — says `:unlisted true`: the palette, which
   offers commands by name, leaves it out (co.fwoar.moldable.interact/listed?)."
   {:commands
-   {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :slot] [:value :any]] :do [[:assign :slot :value]]}
-    :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :slot]] :do [[:unassign :slot]]}
+   ;; (a slot of the UI's state is of the kind `state-slot`: a name of its own, so that an
+   ;; application's graph type — the wiki's `slot` of a frame — is never taken for it)
+   {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :state-slot] [:value :any]] :do [[:assign :slot :value]]}
+    :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :state-slot]] :do [[:unassign :slot]]}
     :show-tab     {:unlisted true :doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     ;; (a model is asked: only for a session that may)
@@ -1965,7 +1969,10 @@
                 (when (or (vector? (:query src)) (map? (:query src)))
                   (query-problems (conj path :query) (:query src)))
                 (when (and (contains? src :inputs) (not (sequential? (:inputs src))))
-                  [{:path (conj path :inputs) :message "must be a vector of values for the query's :in"}])))))))
+                  [{:path (conj path :inputs) :message "must be a vector of values for the query's :in"}])
+                (when (sequential? (:inputs src))
+                  (for [i (:inputs src) :when (rules-ref? i) :when (nil? (g/rule-set (second i)))]
+                    {:path (conj path :inputs) :message (str "no rule set " (second i) " is registered (co.fwoar.moldable.graph/rules!)")}))))))))
 
 (defn accepted-type
   "The presentation type a composite accepts an argument of (`:accepts {:type
@@ -2339,7 +2346,8 @@
 
 (defn- bind-sources
   "The sources with the state in: each `[:state slot]` input replaced by the
-  slot's value and each `[:object x]` (x a ref or `[:state slot]`) by its entity,
+  slot's value, each `[:object x]` (x a ref or `[:state slot]`) by its entity and
+  each `[:rules name]` by the rule set registered under that name (g/rules!),
   and :waiting [name ...] on a source one of whose inputs is still empty — it
   cannot run yet. An input written `[:optional input]` does not make its source
   wait: while it is empty the query is given nil for it, and says what that
@@ -2351,6 +2359,8 @@
         bare  (fn [i] (if (optional? i) (second i) i))
         value (fn [i]
                 (cond (optional? i)   (recur (second i))
+                      ;; `[:rules name]`: a rule set an application registered (g/rules!)
+                      (rules-ref? i)  (g/rule-set (second i))
                       (state-ref? i)  (object db (state (second i)))
                       (object-ref? i) (let [x (second i)]
                                         (object db (if (state-ref? x) (state (second x)) x)))
