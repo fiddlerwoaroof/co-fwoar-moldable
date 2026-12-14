@@ -196,13 +196,34 @@
 (live/drawer! "design-sources" (fn [rows el] (designing/sources-html rows (not-empty (dom/data el "shown")))))
 (live/drawer! "design-slots" (fn [rows el] (designing/slots-html rows (map first (get @live/live (dom/data el "types"))))))
 (live/drawer! "design-keys" (fn [rows _] (designing/keys-html rows)))
+;; the whole State pane: the slots it follows, then the interaction's parts, read by
+;; the names its hook says (data-keys, data-types)
+(live/drawer! "design-state" (fn [rows el] (designing/state-html rows (get @live/live (dom/data el "keys"))
+                                                                (map first (get @live/live (dom/data el "types"))))))
 
 (defn- publish!
   "Say the working copy as it stands to whatever follows it: its relations, each
   under its live name (`designing/source`)."
   []
-  (doseq [[relation rows] (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud) (:given @ud))]
-    (live/publish! (designing/source relation) rows)))
+  (let [rel (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud) (:given @ud))]
+    ;; (in this order: what a follower of another reads beside its own — the State
+    ;; pane's parts and types — is said before what it follows, its slots)
+    (doseq [relation (concat (remove #{:slots} (sort (keys rel))) [:slots])]
+      (live/publish! (designing/source relation) (get rel relation)))))
+
+(def ^:private pane-attributes ["follows" "rows" "shown" "keys" "types"])
+
+(defn- follow!
+  "Have the pane's own element follow a relation of the working copy while a pane
+  drawn from one is shown (`what`: {attribute value}, data-* without the prefix —
+  what it follows, the kind it is drawn by, what else its drawing reads), or
+  follow none (nil): so it is drawn again from the rows when they are published,
+  by its difference, and nothing is put around what it holds."
+  [el what]
+  (doseq [a pane-attributes]
+    (if-some [v (get what a)]
+      (.setAttribute el (str "data-" a) (str v))
+      (.removeAttribute el (str "data-" a)))))
 
 (defn- field
   "One published prop as the pane draws it: every property comes drawn through
@@ -350,6 +371,14 @@
         el ($ "#ud-pane")]
     (doseq [b ($$ js/document ".ud-tabs button")]
       (dom/class! b "active" (= pane (dom/data b "pane"))))
+    ;; the panes drawn from a relation follow it; the others are the designer's
+    (follow! el (case pane
+                  "node"    (when-not (and selected (node-at selected))
+                              {"follows" (designing/source :problems) "rows" "design-problems"})
+                  "sources" {"follows" (designing/source :sources) "rows" "design-sources" "shown" source-name}
+                  "state"   {"follows" (designing/source :slots) "rows" "design-state"
+                             "keys" (designing/source :keys) "types" (designing/source :types)}
+                  nil))
     (case pane
       "node"
       (if-let [n (and selected (node-at selected))]
