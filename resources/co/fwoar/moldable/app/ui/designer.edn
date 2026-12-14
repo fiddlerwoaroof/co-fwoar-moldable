@@ -1,0 +1,29 @@
+;; The designer's frame: what /ui/<name>?design=1 shows around the working copy. One of
+;; the documents the framework comes with (co.fwoar.moldable.builtin), drawn in the
+;; browser by the designer (co.fwoar.moldable.designer) with the state it holds — what is
+;; designed, how the copy stands, the pane shown, the node selected — and redrawn by its
+;; difference whenever that changes. The parts that show the working copy follow its
+;; relations, which the designer publishes live under the :working-copy's name.
+{:ui/title "Designer"
+ :ui/doc   "The designer's frame: the head line (what is designed, how the working copy stands, a request to a model), a model's proposal, the outline and the components, the canvas, and the panes — each part following the working copy's relations."
+ :ui/internal true
+ :ui/exemplifies [:working-copy :design-head :design-proposal :design-body :design-side :design-canvas
+                  :design-tabs :design-pane :design-outline :design-palette]
+ :ui/state {:name nil :status nil :bad false :models nil :can-ask false :asking false
+            :proposal nil :trying false :prompt-first false :left true :right true
+            :pane "node" :selected nil :shown nil}
+ :ui/sources
+ {:outline    {:from :designer :relation :outline}
+  :components {:from :designer :relation :components}}
+ :ui/layout
+ [:working-copy {:as :designer :prompt-first :prompt-first :left :left :right :right}
+  [:design-head {:name :name :status :status :bad :bad :models :models :ask :can-ask :asking :asking}]
+  [:design-proposal {:proposal :proposal}]
+  [:design-body
+   [:design-side {:side "left"}
+    [:design-outline {:source :outline :id "ud-outline" :title "Outline"}]
+    [:design-palette {:source :components :id "ud-palette" :title "Components"}]]
+   [:design-canvas {:trying :trying :proposal :proposal}]
+   [:design-side {:side "right"}
+    [:design-tabs {:pane :pane}]
+    [:design-pane {:designer "designer" :pane :pane :selected :selected :shown :shown}]]]]}

@@ -13,6 +13,8 @@
     uis      the list of UIs (what /ui shows): each document in brief, the ways to a
              new one, the components and views with the examples of each
     layout   the ways a document is laid out, each used once
+    designer the designer's frame, drawn in the browser around the working copy
+             (internal: co.fwoar.moldable.designer draws it with the state it holds)
 
   and, as views of any object, object-facts and object-text; of a part of the UI,
   its card (document-card …) and the small views the list is made of
@@ -30,7 +32,7 @@
 (defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
 
 (defn documents "The documents the framework comes with -> {name EDN-text}." []
-  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "uis" "layout"]
+  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "uis" "layout" "designer"]
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 
