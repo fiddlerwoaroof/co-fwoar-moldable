@@ -2221,6 +2221,22 @@
     (testing "an example chosen empties the query's own slots"
       (is (= [["assign" "preset" "name"] ["unassign" "query"] ["unassign" "inputs"] ["unassign" "view"]]
              (get-in (ui/table {}) ["commands" "query-preset" "do"]))))
+    (testing "an example is a query to start from: its box holds it, and Run holds what was run — the text, its inputs, its view — in their own slots, the example no longer"
+      (is (str/includes? (draw {:preset "=Named"} {:query-presets (constantly presets)})
+                         "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">[:find ?n :in $ ?p :where [?p :person/name ?n]]</textarea>"))
+      (is (str/includes? (draw {:preset "=Named"} {:query-presets (constantly presets)})
+                         "data-submit-command=\"[&quot;query-run&quot;,&quot;q&quot;,&quot;preset&quot;,&quot;in&quot;,&quot;view&quot;,&quot;=[\\&quot;ada\\&quot;]&quot;,&quot;=tree&quot;]\""))
+      (is (= [["unassign" "preset"] ["assign" "inputs" "given"] ["assign" "view" "shown"] ["assign" "query" "text"]]
+             (get-in (ui/table {}) ["commands" "query-run" "do"])))
+      (is (str/includes? (draw {} {:query-presets (constantly presets)})
+                         "data-submit-command=\"[&quot;query-run&quot;,&quot;q&quot;,&quot;preset&quot;,&quot;in&quot;,&quot;view&quot;,&quot;&quot;,&quot;&quot;]\"")
+          "the first, shown while nothing is chosen, gives no view and no inputs it does not have")
+      (let [edited {:q "=[:find ?n :where [_ :person/name ?n]]" :view "=tree"}]
+        (is (str/includes? (draw edited {:query-presets (constantly presets)}) "<option value=\"Names\" selected>")
+            "a query that is an example's as it was: the menu says which")
+        (is (not (str/includes? (draw (assoc edited :q "=[:find ?p :where [?p :person/name]]") {:query-presets (constantly presets)})
+                                " selected>"))
+            "one edited is no example's")))
     (testing "a port is told the same"
       (let [p (pane {})]
         (is (= "Names" (get-in p ["presets" "value"])))
@@ -2362,8 +2378,9 @@
       (is (= ["fact-retract" "ada" ":person/name" "Ada"] (get-in facts ["rows" 0 "remove" "activate"])))
       (is (nil? (get-in facts ["rows" 1 "remove"])))
       (is (= ["fact-assert" "ada"] (get-in facts ["forms" 0 "send" "activate"]))))
-    (testing "a query: its box, run by setting the slot, and the answer as a view's pane"
-      (is (= ["set-slot" "q"] (get-in query ["gadget" "value-changed"])))
+    (testing "a query: its box, run by putting its text in the slot, and the answer as a view's pane"
+      (is (= ["query-run" "q" "q" "q" "q" "" ""] (get-in query ["gadget" "value-changed"]))
+          "(the slots it is not given named as the query's, which is given the text last)")
       (is (= "table" (get-in query ["answer" "tag"])))
       (is (= #{["Ada"] ["Grace"]} (set (get-in query ["answer" "rows"])))))
     (testing "a query that cannot be run says why, where its answer would be"

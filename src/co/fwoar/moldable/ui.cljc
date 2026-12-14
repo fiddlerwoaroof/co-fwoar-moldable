@@ -451,10 +451,18 @@
    {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :state-slot] [:value :any]] :do [[:assign :slot :value]]}
     :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :state-slot]] :do [[:unassign :slot]]}
     ;; an example query chosen (the :query component's menu): its name in its slot, and
-    ;; the query's own slots emptied, so that the example is what is run
+    ;; the query's own slots emptied, so that the example is what its box holds and
+    ;; what is run — a query to start from, which the box offers to be edited
     :query-preset {:unlisted true :doc "Run an example query"
                    :args [[:preset :state-slot] [:query :state-slot] [:inputs :state-slot] [:view :state-slot] [:name :any]]
                    :do [[:assign :preset :name] [:unassign :query] [:unassign :inputs] [:unassign :view]]}
+    ;; a query run from its box (the :query component's Run): the text is the query, and
+    ;; what it was shown with — its inputs and its view, an example's too — is put in
+    ;; their own slots, so the example it began as is no longer what is held
+    :query-run    {:unlisted true :doc "Run the query"
+                   :args [[:query :state-slot] [:preset :state-slot] [:inputs :state-slot] [:view :state-slot]
+                          [:given :any] [:shown :any] [:text :any]]
+                   :do [[:unassign :preset] [:assign :inputs :given] [:assign :view :shown] [:assign :query :text]]}
     :show-tab     {:unlisted true :doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     ;; (a model is asked: only for a session that may)
@@ -4417,16 +4425,22 @@
                     (some #{(get base "view")} views/views)
                     view)]
     {:held q :text (or q query-placeholder) :ins ins :view shown :presets presets
-     :chosen (get base "name")}))
+     :chosen (or (get base "name")
+                 ;; (a query run that is an example's, as it was: the menu says which)
+                 (some #(when (and held (= held (get % "q"))) (get % "name")) presets))
+     :run (when-not (str/blank? (str (or (held-text views) (get base "view")))) shown)}))
 
 (defn- query-gadgets
   "The gadgets a :query component offers beside its box: the example queries (a
   menu: one chosen is run, with its inputs and its view) and the views its answer
   may be drawn in (a tab each)."
-  [{:keys [slot inputs views preset]} {:keys [presets chosen view]}]
-  ;; (a slot it is not given is named as the query's: emptying that twice is the same)
+  [{:keys [slot inputs views preset]} {:keys [presets chosen view ins run]}]
+  ;; (a slot it is not given is named as the query's: emptying that twice is the same,
+  ;; and Run puts the text in it last)
   (let [slot-of (fn [s] (name (:name (or s slot))))]
-    (cond-> {}
+    (cond-> {"run" ["query-run" (slot-of slot) (slot-of preset) (slot-of inputs) (slot-of views)
+                    (if (and inputs (seq ins)) (str value-mark (g/print-form ins)) "")
+                    (if (and views run) (str value-mark run) "")]}
       (seq presets)
       (assoc "presets" (gadget "option-pane" :label "preset queries" :none "" :value (or chosen "")
                                :options (vec (for [{n "name"} presets] {"value" n "text" n}))
@@ -4443,32 +4457,31 @@
    :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
            :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}
            :views {:type :slot :doc "the slot that holds how the answer is drawn, in place of :view: given, the four ways are offered as tabs above the answer"}
-           :preset {:type :slot :doc "the slot that holds the name of the example query chosen: given, the application's examples are offered in a menu — the one chosen is the query, with its inputs and its view, until the query is written; where nothing is chosen or written, the first is shown"}
+           :preset {:type :slot :doc "the slot that holds the name of the example query chosen: given, the application's examples are offered in a menu — the one chosen fills the box, and is run with its inputs and its view; where nothing is chosen or written, the first is. It is a query to start from: run from the box, edited or not, the query, its inputs and its view are held in their own slots and the example no longer"}
            :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself (text that is no vector is one input, as it is). A view's \"open in explorer\" fills it with what the view's query was given"}}
    :needs #{:query :query-data :query-presets}
    ;; for a port: the box (what it is given is the slot's), and the answer as a view's pane
-   :pane (fn [{:keys [query-data] :as caps} {:keys [slot inputs] :as props} _]
-           (let [slot-name (name (:name slot))
-                 {:keys [held text ins view] :as plan} (query-plan caps props)]
-             (cond-> (merge {"gadget" (assoc (gadget "text-area" :value text
-                                                     :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
-                                             "lines" 6)}
-                            (query-gadgets props plan))
+   :pane (fn [{:keys [query-data] :as caps} {:keys [inputs] :as props} _]
+           (let [{:keys [held text ins view] :as plan} (query-plan caps props)]
+             (cond-> (let [{:strs [run] :as gadgets} (query-gadgets props plan)]
+                       (merge {"gadget" (assoc (gadget "text-area" :value text
+                                                       :value-changed run :plain true :code true :label "Run")
+                                               "lines" 6)}
+                              (dissoc gadgets "run")))
                (seq ins) (assoc "inputs" (g/print-form ins))
                (and (seq ins) inputs) (assoc "clear-inputs" (gadget "push-button" :label "clear"
                                                                      :activate ["clear-slot" (name (:name inputs))]))
                held (assoc "answer" (query-data held view ins)))))
-   :render (fn [{:keys [query] :as caps} {:keys [slot inputs] :as props} _]
-             (let [slot-name (name (:name slot))
-                   {:keys [held text ins view] :as plan} (query-plan caps props)
-                   {:strs [presets views]} (query-gadgets props plan)
+   :render (fn [{:keys [query] :as caps} {:keys [inputs] :as props} _]
+             (let [{:keys [held text ins view] :as plan} (query-plan caps props)
+                   {:strs [presets views run]} (query-gadgets props plan)
                    {:keys [html status rows]} (when held (query held view ins))]
                (str "<div class=\"ui-query ui-part\">"
                     (when presets
                       (str "<div class=\"ui-query-presets\">" (gadget-html presets) "</div>"))
                     "<div class=\"ui-form\">"
                     "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">" (esc text) "</textarea>"
-                    "<button class=\"ui-button\" data-submit-command=\"" (attr-json ["set-slot" slot-name]) "\">Run</button>"
+                    "<button class=\"ui-button\" data-submit-command=\"" (attr-json run) "\">Run</button>"
                     "</div>"
                     ;; what the query is given: said, with a ✕ that runs it with nothing
                     (when (and (seq ins) inputs)
