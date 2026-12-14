@@ -287,6 +287,8 @@
   (cond
     (and (string? x) (re-find #"^\s*\[\s*\[" x)) (edn/read-string x)
     (and (string? x) (re-find keyword-text x))   (keyword (subs x 1))
+    ;; a list stays a list: in rules it is a call, and Datahike refuses a vector there
+    (seq? x)                                     (apply list (map normalize-input x))
     (sequential? x)                              (mapv normalize-input x)
     :else                                        x))
 
