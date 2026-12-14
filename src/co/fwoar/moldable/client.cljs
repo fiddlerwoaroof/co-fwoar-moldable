@@ -3,7 +3,7 @@
   page moldable-ui).
 
   The server draws a UI (GET /api/ui/<name>: wiki.ui); this places the HTML,
-  hydrates the views graph.js knows how to make interactive, and runs the
+  hydrates the views that are dragged or sorted (co.fwoar.moldable.force), and runs the
   interaction, which is CLIM's. Components wire no events. Everything that
   stands for something is a *presentation* — an element carrying data-pt (its
   presentation type) and data-pobj (the object) — and one listener on the UI's
@@ -24,6 +24,7 @@
             [shadow.cljs.modern :refer [js-await]]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
             [co.fwoar.moldable.files :as files]
+            [co.fwoar.moldable.force :as force]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.kept :as kept]
@@ -381,6 +382,13 @@
 
 (defn- address-path "The path of the address being shown." [] (.-pathname js/location))
 
+(defn- ui-address
+  "The address a UI is shown at: the route table's for showing it (`show-ui` with
+  its name), else the host's (/ui/<name>)."
+  [name]
+  (or (:path (route/path-for (route/table) "show-ui" {"name" name}))
+      (dom/ui-href name)))
+
 (defn ui-path [name given]
   (str (dom/api "ui/" (enc name))
        (when (seq given) (str "?state=" (enc (js/JSON.stringify (clj->js given)))))))
@@ -482,9 +490,26 @@
     (dom/data! out "rows" "1")
     (.addEventListener out "scroll" (fn [_] (more-rows! out)) #js {:passive true})))
 
+(defn- interactive!
+  "What the server drew of a query in `box` made interactive (`dom/hydrate-view!`),
+  `fig` the element it belongs to: a draggable graph takes its nodes' clicks itself,
+  and hands a click back through the command loop on that node's presentation; its
+  simulation is stopped when `fig` is evicted."
+  [fig box what]
+  (let [res (dom/hydrate-view! box what (fn [eid & [ev]] (node-click! fig eid ev)))]
+    (when (and res (.-then res))
+      ;; (a graph's layout — its script loaded, its simulation started — is the
+      ;; page's doing: counted, so `when-drawn` says when it is laid out)
+      (busy! res)
+      (.then res (fn [^js sim]
+                   (when sim
+                     (if (.-isConnected fig)
+                       (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
+                       (when (.-stop sim) (.stop sim)))))))))
+
 (defn hydrate!
   "Direct manipulation, which is not a command: a force graph can be dragged,
-  panned and zoomed (graph.js). Everything else is whole as the server drew it,
+  panned and zoomed (co.fwoar.moldable.force). Everything else is whole as the server drew it,
   and what can be done to it is a gadget's command. A graph is laid out for its
   box, so one in a hidden tab waits until its tab is shown (`shown?`)."
   ([root] (hydrate! root false))
@@ -504,27 +529,23 @@
            :when (and (= "graph" view)
                       (not (dom/data fig "waiting"))
                       (or shown? (not (dom/closest fig ".ui-tab-panel[hidden]"))))]
-     (let [res (dom/hydrate-view!
-                ($ fig ".dl-out")
-                {:src    (dom/data fig "q")
-                 :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
-                 :view   view
-                 :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}
-                ;; a draggable graph takes its nodes' clicks itself: hand a click
-                ;; back through the command loop on that node's presentation
-                (fn [eid & [ev]] (node-click! fig eid ev)))]
-       (when (and res (.-then res))
-         ;; (a graph's layout — its script loaded, its simulation started — is the
-         ;; page's doing: counted, so `when-drawn` says when it is laid out)
-         (busy! res)
-         (.then res (fn [sim]
-                      (when sim
-                        (if (.-isConnected fig)
-                          (dom/on-evict! fig (fn [] (when (.-stop sim) (.stop sim))))
-                          (when (.-stop sim) (.stop sim)))))))))))
+     (interactive! fig ($ fig ".dl-out")
+                   {:src    (dom/data fig "q")
+                    :inputs (js/JSON.parse (or (dom/data fig "in") "[]"))
+                    :view   view
+                    :opts   (if-let [h (dom/data fig "height")] {:height (js/Number h)} {})}))
+   ;; a query's answer (the :query component): a table sorted again by its headings, a
+   ;; graph dragged
+   (doseq [out (if (dom/matches? root ".ui-query-out") [root] ($$ root ".ui-query-out"))
+           :when (or shown? (not (dom/closest out ".ui-tab-panel[hidden]")))]
+     (interactive! out out
+                   {:src    (dom/data out "q")
+                    :inputs (js/JSON.parse (or (dom/data out "in") "[]"))
+                    :view   (dom/data out "view")
+                    :opts   {}}))))
 
 (def ^:private opaque-selector
-  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-markdown, .ui-sheet")
+  ".ui-region, .ui-view[data-view=\"graph\"], .ui-view[data-view=\"timeline\"], .ui-query-out, .ui-markdown, .ui-sheet")
 
 ;; An inspector comes with only the view it shows worked out. Another's panel
 ;; comes empty and marked (data-pending), and is drawn when its tab is chosen:
@@ -837,9 +858,10 @@
         out)
       (do
         ;; the state travels in the address — unless the UI is a page's view, whose
-        ;; address is the page's own
+        ;; address is the page's own — at the address the route table gives the UI
+        ;; (a row of its own, as /graph is; else /ui/<name>)
         (when (and push? (not (:route @rt)))
-          (let [href (str (if (listed?) (address-path) (dom/ui-href name))
+          (let [href (str (if (listed?) (address-path) (ui-address name))
                           (let [q (interact/state-query given)] (when (seq q) (str "?" q))))]
             (.pushState js/history nil "" href)
             (swap! rt assoc :href href)))
@@ -2794,3 +2816,5 @@
 ;; a command run by name: what a script outside the command loop asks of it (and the test)
 (unchecked-set js/window "uiRunCommand" (fn [command] (run-command! (js->clj command) {} nil)))
 (unchecked-set js/window "showUi" show)
+;; how many graphs' simulations have been started and stopped (the test counts them)
+(unchecked-set js/window "uiGraphSims" (fn [] (clj->js (force/counts))))

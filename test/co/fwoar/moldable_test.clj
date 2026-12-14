@@ -105,7 +105,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -2184,6 +2184,51 @@
              ((:explorer-href co.fwoar.moldable.objects/adapter) "[:find ?e]" ["42" "egg"] "table")))
       (is (= "/ui/query?q=%3D%5B%3Afind+%3Fe%5D"
              ((:explorer-href co.fwoar.moldable.objects/adapter) "[:find ?e]" [] "table"))))))
+
+(deftest a-query-offers-its-views-and-the-applications-examples
+  (adapt!)
+  (let [doc     {:ui/title "Q" :ui/state {:q nil :in nil :view nil :preset nil :open nil}
+                 :ui/layout [:stack
+                             [:query {:slot :q :inputs :in :views :view :preset :preset}]
+                             [:details {:summary "more" :slot :open} [:text "folded"]]]}
+        presets [{"name" "Names" "q" "[:find ?n :where [_ :person/name ?n]]"}
+                 {"name" "Named" "q" "[:find ?n :in $ ?p :where [?p :person/name ?n]]" "inputs" ["ada"] "view" "tree"}]
+        ada     (d/entid db [:person/id "ada"])
+        draw    (fn [state & [given]] (:html (ui/render {:db db :schema {}} doc (merge {:state state} given))))
+        pane    (fn [state] (get-in (ui/panes {:db db :schema {}} doc {:state state :query-presets (constantly presets)})
+                                    ["root" "children" 0]))]
+    (is (empty? (ui/check doc nil)))
+    (testing "without the application's examples it is the query and its views"
+      (let [html (draw {})]
+        (is (not (str/includes? html "ui-query-presets")))
+        (is (str/includes? html "<div class=\"ui-tabs ui-query-views\" role=\"tablist\"><button role=\"tab\" class=\"active\""))
+        (is (not (str/includes? html "ui-query-out")) "nothing written, nothing run")))
+    (testing "with them, the first is shown and run while nothing is chosen or written"
+      (let [html (draw {} {:query-presets (constantly presets)})]
+        (is (str/includes? html "<option value=\"Names\" selected>Names</option>"))
+        (is (str/includes? html "data-value-command=\"[&quot;query-preset&quot;,&quot;preset&quot;,&quot;q&quot;,&quot;in&quot;,&quot;view&quot;]\""))
+        (is (str/includes? html ">Ada<"))
+        (is (str/includes? html "data-q=\"[:find ?n :where [_ :person/name ?n]]\" data-in=\"[]\" data-view=\"table\""))))
+    (testing "the one chosen is the query, its inputs and its view, each until its own slot holds another"
+      (let [html (draw {:preset "=Named"} {:query-presets (constantly presets)})]
+        (is (str/includes? html "<option value=\"Named\" selected>"))
+        (is (str/includes? html "<button role=\"tab\" class=\"active\" aria-selected=\"true\" data-command=\"[&quot;set-slot&quot;,&quot;view&quot;,&quot;=tree&quot;]\">tree</button>"))
+        (is (str/includes? html "<span class=\"ui-chip-value mono\">[&quot;ada&quot;]</span>")))
+      (is (str/includes? (draw {:preset "=Named" :view "=graph"} {:query-presets (constantly presets)})
+                         "data-view=\"graph\"") "a view chosen")
+      (is (str/includes? (draw {:preset "=Named" :in (str "=[" ada "]")} {:query-presets (constantly presets)})
+                         (str "data-in=\"[" ada "]\"")) "inputs given"))
+    (testing "an example chosen empties the query's own slots"
+      (is (= [["assign" "preset" "name"] ["unassign" "query"] ["unassign" "inputs"] ["unassign" "view"]]
+             (get-in (ui/table {}) ["commands" "query-preset" "do"]))))
+    (testing "a port is told the same"
+      (let [p (pane {})]
+        (is (= "Names" (get-in p ["presets" "value"])))
+        (is (= ["table" "graph" "timeline" "tree"] (mapv #(get % "label") (get p "views"))))
+        (is (= [["Ada"]] (take 1 (get-in p ["answer" "rows"]))))))
+    (testing "a fold opens where its slot holds anything"
+      (is (not (str/includes? (draw {}) "<details class=\"ui-details\" open>")))
+      (is (str/includes? (draw {:open "=1"}) "<details class=\"ui-details\" open>")))))
 
 (deftest controls-regions-and-inspectors-are-panes-too
   (adapt!)
