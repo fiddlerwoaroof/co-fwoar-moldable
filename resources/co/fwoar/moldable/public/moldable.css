@@ -980,6 +980,15 @@ body.is-ui #margin-notes {
    face, in a row that wraps where its box is narrow. It is in the flow of whatever
    places it, never over what is under it. An item whose command does not apply is
    not there. */
+/* The moves an object may make from where it stands (:moves): its buttons side by side,
+   each as wide as its label, wrapping where the box is narrow. */
+.ui-moves {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  min-width: 0;
+}
 .ui-toolbar {
   display: flex;
   flex-wrap: wrap;
