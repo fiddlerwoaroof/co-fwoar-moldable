@@ -433,7 +433,7 @@
                   dy (- (+ (aget ys t) (aget vy t)) (+ (aget ys s) (aget vy s)))
                   dx (if (zero? dx) jig dx) dy (if (zero? dy) jig dy)
                   l  (Math/sqrt (+ (* dx dx) (* dy dy)))
-                  k  (* (/ (- l distance) l) alpha 0.4) ; graph.js set .strength(0.4)
+                  k  (* (/ (- l distance) l) alpha 0.4) ; d3-force's .strength(0.4)
                   fx (* dx k) fy (* dy k)
                   b  (/ (double (aget cnt s)) (+ (aget cnt s) (aget cnt t)))]
               (aset vx t (- (aget vx t) (* fx b))) (aset vy t (- (aget vy t) (* fy b)))
@@ -768,16 +768,18 @@
 (defn explorer-href
   "Where a query is explored — written out, to change and run again: the
   application's (the host's :explorer-href, (fn [src inputs view])), else an
-  explorer at /graph."
+  explorer at /graph whose state is the :query component's: the query (q), what
+  it is given (in, one vector, a plain value: \"=[...]\") and its view."
   [src inputs view]
   (if-let [f (:explorer-href @g/host)]
     (f src inputs view)
-    (str "/graph?q=" (enc src) (apply str (for [x inputs] (str "&in=" (enc x))))
+    (str "/graph?q=" (enc src)
+         (when (seq inputs) (str "&in=" (enc (str "=" (g/print-form (vec inputs))))))
          (when (not= view "table") (str "&view=" view)))))
 
 (defn block
-  "A whole ```datalog block, rendered: the figure graph.js would have built and
-  then filled, marked data-ssr so the viewer adopts it instead of querying again.
+  "A whole ```datalog block, rendered: the figure a datalog block is drawn as and
+  filled, marked data-ssr so the viewer adopts it instead of querying again.
   `snapshot` nil (no graph authority) leaves a note in place of the result."
   [snapshot src lang page-ref]
   (let [view   (query-view lang)

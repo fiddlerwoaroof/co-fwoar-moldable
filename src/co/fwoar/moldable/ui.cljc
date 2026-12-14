@@ -448,6 +448,11 @@
    ;; application's graph type — the wiki's `slot` of a frame — is never taken for it)
    {:set-slot     {:unlisted true :doc "Put a value in a slot" :args [[:slot :state-slot] [:value :any]] :do [[:assign :slot :value]]}
     :clear-slot   {:unlisted true :doc "Empty a slot" :args [[:slot :state-slot]] :do [[:unassign :slot]]}
+    ;; an example query chosen (the :query component's menu): its name in its slot, and
+    ;; the query's own slots emptied, so that the example is what is run
+    :query-preset {:unlisted true :doc "Run an example query"
+                   :args [[:preset :state-slot] [:query :state-slot] [:inputs :state-slot] [:view :state-slot] [:name :any]]
+                   :do [[:assign :preset :name] [:unassign :query] [:unassign :inputs] [:unassign :view]]}
     :show-tab     {:unlisted true :doc "Show a view" :args [[:view :view]] :do [[:tab :view]]}
     :sort-view    {:unlisted true :doc "Sort by a column" :args [[:column :column]] :do [[:sort :column]]}
     ;; (a model is asked: only for a session that may)
@@ -4379,45 +4384,111 @@
               (catch #?(:clj Exception :cljs :default) e
                 {"tag" view "error" (str "query error: " (or (ex-message e) (str e)))})))))))
 
+(capability! :query-presets
+  "(fn []) -> the application's example queries, offered where a query is written: [{\"name\" \"q\" (its text) \"inputs\" (a vector, or absent) \"view\" (\"table\" \"graph\" \"timeline\" \"tree\", or absent)} ...], or nil where it has none."
+  (fn [env] (fn [] (when-let [f (:query-presets (:given env))] (not-empty (vec (f)))))))
+
+(def ^:private query-placeholder "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
+
+(defn- held-text [slot]
+  (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v))))
+
+(defn- query-plan
+  "What a :query component shows -> {:held (the query to run, nil for none) :text
+  (what its box holds) :ins :view :presets :chosen (the example chosen, by name)}.
+  An example query chosen (its slot, `preset`) is the query, its inputs and its view
+  — each until the slot of its own holds another; where neither the query's slot
+  nor the example's holds anything, the first example is the one shown."
+  [{:keys [query-presets]} {:keys [slot view inputs views preset]}]
+  (let [presets (when (and preset query-presets) (query-presets))
+        held    (not-empty (str (held-text slot)))
+        named   (not-empty (str (held-text preset)))
+        base    (when presets
+                  (or (some #(when (= named (get % "name")) %) presets)
+                      (when-not (or held named) (first presets))))
+        q       (or held (not-empty (str (get base "q"))))
+        given   (query-inputs (:value inputs))
+        ins     (cond (seq given) given
+                      base        (vec (get base "inputs"))
+                      :else       [])
+        shown   (or (some #{(held-text views)} views/views)
+                    (some #{(get base "view")} views/views)
+                    view)]
+    {:held q :text (or q query-placeholder) :ins ins :view shown :presets presets
+     :chosen (get base "name")}))
+
+(defn- query-gadgets
+  "The gadgets a :query component offers beside its box: the example queries (a
+  menu: one chosen is run, with its inputs and its view) and the views its answer
+  may be drawn in (a tab each)."
+  [{:keys [slot inputs views preset]} {:keys [presets chosen view]}]
+  ;; (a slot it is not given is named as the query's: emptying that twice is the same)
+  (let [slot-of (fn [s] (name (:name (or s slot))))]
+    (cond-> {}
+      (seq presets)
+      (assoc "presets" (gadget "option-pane" :label "preset queries" :none "" :value (or chosen "")
+                               :options (vec (for [{n "name"} presets] {"value" n "text" n}))
+                               :value-changed ["query-preset" (slot-of preset) (slot-of slot) (slot-of inputs) (slot-of views)]))
+      views
+      (assoc "views" (vec (for [v views/views]
+                            (assoc (gadget "push-button" :label v
+                                           :activate ["set-slot" (slot-of views) (str value-mark v)])
+                                   "active" (= v (or view "table")))))))))
+
 (register! :query
   {:kind :control
-   :doc "a query written and run: a box for a Datalog query, and what the graph answers"
+   :doc "a query written and run: a box for a Datalog query, and what the graph answers. Given the slots for them, it offers the views the answer may be drawn in, and the application's example queries (:query-presets)"
    :props {:slot {:type :slot :required true :doc "the slot that holds the query's text"}
            :view {:type :string :doc "how the answer is drawn: table (the default), graph, timeline, tree"}
-           :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself. A view's \"open in explorer\" fills it with what the view's query was given"}}
-   :needs #{:query :query-data}
+           :views {:type :slot :doc "the slot that holds how the answer is drawn, in place of :view: given, the four ways are offered as tabs above the answer"}
+           :preset {:type :slot :doc "the slot that holds the name of the example query chosen: given, the application's examples are offered in a menu — the one chosen is the query, with its inputs and its view, until the query is written; where nothing is chosen or written, the first is shown"}
+           :inputs {:type :slot :doc "the slot that holds what the query is given as its inputs (after $), written as a vector: [42 \"egg\"] — an entity by its id, a value as itself (text that is no vector is one input, as it is). A view's \"open in explorer\" fills it with what the view's query was given"}}
+   :needs #{:query :query-data :query-presets}
    ;; for a port: the box (what it is given is the slot's), and the answer as a view's pane
-   :pane (fn [{:keys [query-data]} {:keys [slot view inputs]} _]
+   :pane (fn [{:keys [query-data] :as caps} {:keys [slot inputs] :as props} _]
            (let [slot-name (name (:name slot))
-                 held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                 ins  (query-inputs (:value inputs))]
-             (cond-> {"gadget" (assoc (gadget "text-area" :value (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                                              :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
-                                      "lines" 6)}
-               (seq ins) (assoc "inputs" (g/print-form ins)
-                                "clear-inputs" (gadget "push-button" :label "clear"
-                                                       :activate ["clear-slot" (name (:name inputs))]))
-               (seq (str held)) (assoc "answer" (query-data held view ins)))))
-   :render (fn [{:keys [query]} {:keys [slot view inputs]} _]
+                 {:keys [held text ins view] :as plan} (query-plan caps props)]
+             (cond-> (merge {"gadget" (assoc (gadget "text-area" :value text
+                                                     :value-changed ["set-slot" slot-name] :plain true :code true :label "Run")
+                                             "lines" 6)}
+                            (query-gadgets props plan))
+               (seq ins) (assoc "inputs" (g/print-form ins))
+               (and (seq ins) inputs) (assoc "clear-inputs" (gadget "push-button" :label "clear"
+                                                                     :activate ["clear-slot" (name (:name inputs))]))
+               held (assoc "answer" (query-data held view ins)))))
+   :render (fn [{:keys [query] :as caps} {:keys [slot inputs] :as props} _]
              (let [slot-name (name (:name slot))
-                   held (let [v (:value slot)] (when (string? v) (if (str/starts-with? v value-mark) (subs v 1) v)))
-                   text (if (seq (str held)) held "[:find ?e ?a ?v\n :where [?e ?a ?v]]")
-                   ins  (query-inputs (:value inputs))
-                   {:keys [html status]} (when (seq (str held)) (query held view ins))]
+                   {:keys [held text ins view] :as plan} (query-plan caps props)
+                   {:strs [presets views]} (query-gadgets props plan)
+                   {:keys [html status rows]} (when held (query held view ins))]
                (str "<div class=\"ui-query ui-part\">"
+                    (when presets
+                      (str "<div class=\"ui-query-presets\">" (gadget-html presets) "</div>"))
                     "<div class=\"ui-form\">"
                     "<textarea class=\"ui-query-text mono\" spellcheck=\"false\" rows=\"6\">" (esc text) "</textarea>"
                     "<button class=\"ui-button\" data-submit-command=\"" (attr-json ["set-slot" slot-name]) "\">Run</button>"
                     "</div>"
                     ;; what the query is given: said, with a ✕ that runs it with nothing
-                    (when (seq ins)
+                    (when (and (seq ins) inputs)
                       (str "<p class=\"ui-query-in\"><span class=\"ui-chip\" data-slot=\"" (esc (name (:name inputs))) "\">"
                            "<span class=\"ui-chip-label\">given</span><span class=\"ui-chip-value mono\">" (esc (g/print-form ins)) "</span>"
                            "<button class=\"ui-clear\" title=\"clear\" data-command=\"" (attr-json ["clear-slot" (name (:name inputs))])
                            "\">✕</button></span></p>"))
+                    (when views
+                      (str "<div class=\"ui-tabs ui-query-views\" role=\"tablist\">"
+                           (apply str (for [{:strs [label active] :as b} views]
+                                        (str "<button role=\"tab\"" (when active " class=\"active\"")
+                                             " aria-selected=\"" (if active "true" "false") "\""
+                                             " data-command=\"" (attr-json (get b "activate")) "\">" (esc label) "</button>")))
+                           "</div>"))
                     (when html
-                      (str (when (seq (str status)) (str "<p class=\"ui-import-what mono\">" (esc status) "</p>"))
-                           "<div class=\"ui-query-out\">" html "</div>"))
+                      (str (when (or (and views rows) (seq (str status)))
+                             (str "<p class=\"ui-import-what mono\">"
+                                  (when (and views rows) (str rows " row" (when (not= 1 rows) "s")))
+                                  (esc status) "</p>"))
+                           ;; (what it was drawn of: a table is sorted again, by the store, from it)
+                           "<div class=\"ui-query-out\" data-q=\"" (esc held) "\" data-in=\"" (attr-json ins) "\" data-view=\"" (esc (or view "table")) "\">"
+                           html "</div>"))
                     "</div>")))})
 
 ;; The graph edited: its attributes, and what it says of one object. What there
@@ -4997,11 +5068,12 @@
    :doc "its children folded away under a line that says what they are, opened by whoever wants them: what is secondary, or long"
    :props {:summary {:type :string :required true :doc "the line that is always shown"}
            :source  {:type :source :doc "a source whose first value follows the summary, in brackets: how many are folded away (a count)"}
-           :open    {:type :value :doc "true: open to begin with"}}
-   :render (fn [{:keys [draw]} {:keys [summary source open]} children]
-             (str "<details class=\"ui-details\"" (when open " open") "><summary>" (esc (summary-line summary source)) "</summary>"
+           :open    {:type :value :doc "true: open to begin with"}
+           :slot    {:type :slot :doc "a slot that opens it to begin with where it holds anything: an address can ask for it open (?health=1)"}}
+   :render (fn [{:keys [draw]} {:keys [summary source open slot]} children]
+             (str "<details class=\"ui-details\"" (when (or open (some? (:value slot))) " open") "><summary>" (esc (summary-line summary source)) "</summary>"
                   "<div class=\"ui-details-body\">" (apply str (map draw children)) "</div></details>"))
-   :pane (fn [_ {:keys [summary source open]} _] {"summary" (summary-line summary source) "open" (boolean open)})})
+   :pane (fn [_ {:keys [summary source open slot]} _] {"summary" (summary-line summary source) "open" (boolean (or open (some? (:value slot))))})})
 
 (register! :divider
   {:kind :control

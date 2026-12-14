@@ -557,8 +557,8 @@
          :current  nil
          :current! nil
          :route!   nil
-         :hydrate-view! (fn [_box _what _on-node-click] nil)
-         :render-into!  (fn [_box _what] (js/Promise.resolve nil))
+         :hydrate-view! nil
+         :render-into!  nil
          :ui-page       nil
          :view-html     nil}))
 
@@ -579,7 +579,9 @@
     :current (fn []) / :current! (fn [m]) what is being shown, as the application keeps it
     :route!  (fn []) show what the address names (default: the router's)
     :hydrate-view! (fn [box {:src :inputs :view :opts} on-node-click]) makes a drawn graph draggable
+             (default: the framework's, co.fwoar.moldable.force)
     :render-into! (fn [box {:src :inputs :view :opts}]) -> a promise: draws a query's result in a box
+             (default: the framework's)
     :ui-page (fn [name given]) -> a promise of a UI page map {\"html\" \"title\" ...}
     :view-html (fn [{:name :source :state :object :view :type :signal}]) -> a promise of what an
              inspector's panel holds for one view of an object, drawn here from the view's
@@ -634,15 +636,23 @@
   (.pushState js/history nil "" href)
   (route!))
 
+(defonce ^{:doc "What makes a drawn query interactive where the application says nothing
+  else: {:hydrate-view! :render-into!}, set by co.fwoar.moldable.force."}
+  direct (atom nil))
+
 (defn hydrate-view!
-  "Make a server-drawn table or graph interactive (the application's script)."
+  "Make a server-drawn table or graph interactive: the application's way, else the
+  framework's (co.fwoar.moldable.force) -> a promise of a graph's simulation, or nil."
   [box what on-node-click]
-  ((:hydrate-view! @host) box what on-node-click))
+  (when-let [f (or (:hydrate-view! @host) (:hydrate-view! @direct))]
+    (f box what on-node-click)))
 
 (defn render-into!
   "Draw a query's result into a box -> a promise."
   [box src view]
-  ((:render-into! @host) box {:src src :inputs [] :view view :opts {}}))
+  (if-let [f (or (:render-into! @host) (:render-into! @direct))]
+    (f box {:src src :inputs [] :view view :opts {}})
+    (js/Promise.resolve nil)))
 
 (defn graph-render
   "The server's drawing of a query in a view (GET <api>/graph?fn=render) -> a
