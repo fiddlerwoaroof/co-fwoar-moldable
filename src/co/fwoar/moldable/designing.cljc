@@ -14,7 +14,8 @@
   Plain string code, portable: what draws here in the browser can draw on a
   server."
   (:require [clojure.string :as str]
-            [co.fwoar.moldable.json :as json]))
+            [co.fwoar.moldable.json :as json]
+            [co.fwoar.moldable.ui :as ui]))
 
 (defn esc "Text escaped for HTML, as the browser's own drawing escapes it." [s]
   (-> (str s)
@@ -140,3 +141,49 @@
                                   (gadget ["design-add" tag])
                                   " title=\"" (esc doc) "\">" (esc tag) "</button>")))
                 "</details>"))))
+
+;; ------------------------------------------------------------- a property's row
+
+(defn property-html
+  "A property of a component as the designer's pane edits it, one labelled row:
+  its name (and a mark where it is required) and what it is for, then a control
+  holding its value — `input` \"text\", \"number\" or \"edn\" (a field), or
+  \"menu\" (a menu of `options`, [value label] each, after one whose label is
+  `blank` that holds nothing; `chosen` the one held), with `note` after a menu.
+  The control holds the value under `live` (data-live): it is an `:edit`'s view,
+  and a change of it runs the `:edit`'s command."
+  [{:keys [name doc required input value options blank chosen note live]}]
+  (let [n     (str name)
+        id    (str "ud-prop-" n)
+        held  (when live (str " data-live=\"" (esc live) "\""))]
+    (str "<label for=\"" id "\"><code>" (esc n) "</code>" (when required " *")
+         " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>"
+         (if (= input "menu")
+           (str "<select id=\"" id "\" data-prop=\"" n "\"" held "><option value=\"\">" (esc (or blank "—")) "</option>"
+                (apply str (for [[v label] options]
+                             (str "<option value=\"" (esc v) "\"" (when (= (str v) (str chosen)) " selected") ">"
+                                  (esc label) "</option>")))
+                "</select>"
+                (when (seq note) (str "<span class=\"ud-doc\">" (esc note) "</span>")))
+           (str "<input id=\"" id "\" data-prop=\"" n "\"" held " type=\"" (if (= input "number") "number" "text") "\""
+                " value=\"" (esc (or value "")) "\" placeholder=\"" (if (= input "edn") "EDN" "") "\" />")))))
+
+(ui/register! :property-field
+  {:kind :control
+   :doc "a property of a component as the designer edits it, in one labelled row: its name, what it is for, and a field or a menu holding its value. It is the view of an :edit written with it ([:edit {:command [:design-set-prop \"title\"]} [:property-field {:as :title :name \"title\" :input \"text\"}]]), which runs its command when the value changes"
+   :props {:name     {:type :string :required true :doc "the property"}
+           :doc      {:type :string :doc "what the property is for"}
+           :required {:type :value :doc "true where the component must be given it"}
+           :input    {:type :string :doc "how its value is given: \"text\", \"number\", \"edn\" (a field) or \"menu\" (one of :options)"}
+           :value    {:type :string :doc "the value as it stands, as written (a field's)"}
+           :options  {:type :value :doc "a menu's choices: [[value label] ...]"}
+           :blank    {:type :string :doc "what a menu's choice of nothing is called"}
+           :chosen   {:type :string :doc "the choice a menu holds (an option's value)"}
+           :note     {:type :string :doc "a line after a menu"}}
+   :provides {:value {:doc "the value its control holds (read in the browser)" :columns ["value"] :live true
+                      :rows (fn [_ {:keys [value chosen]} _] (if-let [v (not-empty (or chosen value))] [[v]] []))}}
+   :render (fn [_ {:keys [as] :as props} _]
+             (property-html (assoc props :live (when (keyword? as) (ui/live-name as :value)))))
+   :pane (fn [_ {:keys [name value chosen]} _]
+           (cond-> {"label" (str name)}
+             (or chosen value) (assoc "value" (str (or chosen value)))))})

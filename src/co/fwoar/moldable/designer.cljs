@@ -26,8 +26,8 @@
   a change means — only the canvas's, which issues `design-select`, and the
   drag's and the prompt's, which issue `design-edit` and `design-ask`. The
   working copy is said as live relations (co.fwoar.moldable.designing), which
-  the outline and the palette follow; a property a view edits comes drawn
-  through :edit with the draft."
+  the outline and the palette follow; every property comes drawn through
+  :edit with the draft."
   (:require [cljs.reader :as edn]
             [clojure.string :as str]
             [co.fwoar.moldable.client :as client]
@@ -196,73 +196,21 @@
   (doseq [[relation rows] (designing/relations (:draft @ud) (:vocab @ud) (:selected @ud))]
     (live/publish! (designing/source relation) rows)))
 
-(declare held-type fits? type-names)
-
 (defn- field
-  "One published prop as a form field: a menu of the sources or slots there are,
-  a number, text, or EDN for the rest."
-  [{:strs [name type required doc] kind "is"} value sources slots props editors]
-  (let [n     (bare name)
-        id    (str "ud-prop-" n)
-        label (str "<label for=\"" id "\"><code>" (esc n) "</code>" (when required " *")
-                   " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>")
-        menu  (fn [xs]
-                (str "<select id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) "><option value=\"\">—</option>"
-                     (str/join (for [x xs]
-                                 (str "<option value=\"" (esc x) "\"" (when (= (str ":" x) value) " selected") ">"
-                                      (esc x) "</option>")))
-                     "</select>"))]
-    (str label
-         (cond
-           ;; a property that says what kind of value it holds is edited by the view
-           ;; registered for that kind (a composite that :edits it), where there is one.
-           ;; It is drawn through :edit, by the store with the working copy
-           ;; (the draft's "editors"): the view, under a wrapper that names the value it
-           ;; holds and the command a change of it runs — design-set-prop, which the
-           ;; command loop runs as it runs any :edit's. Nothing here draws the view
-           ;; or reads what it holds.
-           (get editors n)
-           (str "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\">"
-                (get editors n) "</div>")
-           ;; a view of an object's type, by its component's name: the views there are
-           ;; (those that fit what the node's object is said to be — the type of the
-           ;; slot it is read from — where that is said; the one already named stays)
-           (= kind "view")
-           (let [holds (held-type (get props "object"))]
-             (str "<select id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) "><option value=\"\">— the first of its type's —</option>"
-                  (str/join (for [{:strs [tag presents]} (:vocab @ud) :when presents
-                                  :let [x (bare tag)]
-                                  :when (or (nil? holds) (= x (bare value)) (fits? (bare presents) holds))]
-                              (str "<option value=\"" (esc x) "\"" (when (= x (bare value)) " selected") ">"
-                                   (esc x) " · " (esc (bare presents)) "</option>")))
-                  "</select>"
-                  (when holds
-                    (str "<span class=\"ud-doc\">views of " (esc holds) ", the type of its slot</span>"))))
-           :else
-           (case type
-           ":source" (menu sources)
-           ":slot"   (menu slots)
-           (str "<input id=\"" id "\" data-prop=\"" n "\"" (value-gadget ["design-set-prop" n]) " type=\"" (if (= type ":number") "number" "text") "\""
-                " value=\"" (esc (or value "")) "\" placeholder=\"" (if (#{":string" ":number"} type) "" "EDN") "\" />"))))))
-
-(defn- held-type
-  "The type of what a node's object is, where the document says: the object is
-  `[:state slot]` (as its EDN text) and the slot says what it holds."
-  [object]
-  (let [v (try (edn/read-string (str object)) (catch :default _ nil))]
-    (when (and (vector? v) (= :state (first v)) (keyword? (second v)))
-      ;; (a slot that holds a sequence — "[entity]" — holds no one object)
-      (let [t (get-in @ud [:draft "slot-types" (name (second v))])]
-        (when-not (and t (str/starts-with? t "[")) t)))))
-
-(defn- fits?
-  "May a view that presents one type show an object of another? Where one is the
-  other or among its supertypes (co.fwoar.moldable.ui/types-fit?), by the draft's
-  table of types."
-  [presents holds]
-  (let [table (get-in @ud [:draft "table"])
-        chain (fn [t] (interact/ancestors-of table t))]
-    (boolean (or (some #{holds} (chain presents)) (some #{presents} (chain holds))))))
+  "One published prop as the pane draws it: every property comes drawn through
+  :edit with the working copy (co.fwoar.moldable.store/draft) — one a view edits
+  (by the kind of value it holds: the draft's \"editors\") under its label here,
+  and the rest (text, numbers, EDN, the menus of the sources, the slots and the
+  views of a type: the draft's \"fields\") as the pane's labelled row, whole.
+  Either way a change of the value runs the :edit's command, design-set-prop,
+  in the command loop; nothing here draws a control or reads what it holds."
+  [{:strs [name required doc] kind "is"} editors fields]
+  (let [n (bare name)]
+    (if-let [editor (get editors n)]
+      (str "<label for=\"ud-prop-" n "\"><code>" (esc n) "</code>" (when required " *")
+           " <span class=\"ud-doc\">" (esc (or doc "")) "</span></label>"
+           "<div class=\"ud-editor\" data-editor-prop=\"" n "\" data-kind=\"" (esc kind) "\">" editor "</div>")
+      (get fields n ""))))
 
 (defn- type-names
   "Every presentation type the draft's table knows, by name."
@@ -391,7 +339,6 @@
 (defn- draw-pane! []
   (let [{:keys [pane draft selected source-name source]} @ud
         {:strs [problems sources slots keys]} draft
-        source-names (map #(get % "name") sources)
         slot-names   (clojure.core/keys slots)
         el ($ "#ud-pane")]
     (doseq [b ($$ js/document ".ud-tabs button")]
@@ -401,8 +348,9 @@
       (if-let [n (and selected (node-at selected))]
         (let [{:strs [tag kind path props text]} n
               spec  (spec-of tag)
-              ;; its properties that a view edits, each drawn through :edit
+              ;; its properties, each drawn through :edit
               editors (get-in draft ["editors" (path-key path)])
+              fields  (get-in draft ["fields" (path-key path)])
               root? (empty? path)]
           (pane!
            el
@@ -412,14 +360,14 @@
                   (str "<label for=\"ud-text\">text <span class=\"ud-doc\">one string per line</span></label>"
                        "<textarea id=\"ud-text\"" (value-gadget ["design-set-text"]) " rows=\"4\">" (esc (str/join "\n" text)) "</textarea>"))
                 (str/join (for [p (remove #(get % "common") (get spec "props"))]
-                            (field p (get props (bare (get p "name"))) source-names slot-names props editors)))
+                            (field p editors fields)))
                 ;; what every component takes: out of the way until wanted, open where set
                 (let [common (filter #(get % "common") (get spec "props"))]
                   (when (seq common)
                     (str "<details class=\"ud-common\"" (when (some #(get props (bare (get % "name"))) common) " open") ">"
                          "<summary>id and class</summary>"
                          (str/join (for [p common]
-                                     (field p (get props (bare (get p "name"))) source-names slot-names props editors)))
+                                     (field p editors fields)))
                          "</details>")))
                 "<div class=\"ud-actions\">"
                 "<button data-move=\"-1\"" (gadget ["design-move" -1]) (when root? " disabled") " title=\"Move earlier\">↑</button>"
@@ -786,14 +734,16 @@
         (then-select (apply! [["move-node" path grand at]]) (conj grand at))))))
 
 (defn- set-prop!
-  "Give a property of the selected node the value a control holds (`at`: a
-  number where the control is one's; nothing clears it)."
+  "Give a property of the selected node the value a control holds (`at`: the
+  :edit whose view holds it — a number where the control is one's; nothing
+  clears it)."
   [prop v at]
   (when-let [n (selected-node)]
-    (apply! [["set-prop" (get n "path") prop
-              (cond (= "" v) nil
-                    (and at (= "number" (.-type at))) (js/Number v)
-                    :else v)]])))
+    (let [control (or (some-> at (dom/closest "[data-edit-live]") ($ "[data-live]")) at)]
+      (apply! [["set-prop" (get n "path") prop
+                (cond (= "" v) nil
+                      (and control (= "number" (.-type control))) (js/Number v)
+                      :else v)]]))))
 
 (def ^:private edits
   "The designer's edits: name -> [what it does, its arguments, (fn [args at])].

@@ -11,6 +11,7 @@
   directory is (`configure!`), and hands a drawing what its capabilities read
   by binding `*given*`."
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
@@ -20,6 +21,7 @@
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.designing]
             [co.fwoar.moldable.files]
             [co.fwoar.moldable.ui :as ui])
   (:import (java.io File)))
@@ -533,6 +535,29 @@
               *print-namespace-maps* false]
       (str/replace (with-out-str (pprint/pprint ordered)) #",(\r?\n)" "$1"))))
 
+(def ^:private set-prop-command
+  ;; (the command is the designer's own, in force in the browser while the designer
+  ;; is shown — its mode's, which the command loop runs: here it is said so that a
+  ;; fragment is a document that names a command it has)
+  {:design-set-prop {:doc "Set a property of the selected component"
+                     :args [[:property :any] [:value :any]]
+                     :do [[:design-set-prop :property :value]]
+                     :unlisted true}})
+
+(defn- bare-name
+  "A keyword or a keyword's text without its colon."
+  [x]
+  (let [s (str x)] (if (str/starts-with? s ":") (subs s 1) s)))
+
+(defn- unrooted
+  "A drawing's fragment without the root it is drawn in (`ui/render`'s
+  `.ui-root`): what goes in a place of the designer's pane."
+  [html]
+  (let [open "<div class=\"ui-root\">" close "</div>"]
+    (if (and (str/starts-with? html open) (str/ends-with? html close))
+      (subs html (count open) (- (count html) (count close)))
+      html)))
+
 (defn- property-editors
   "The properties of a working copy's nodes that are edited by a view — those
   whose component says what kind of value they hold (:is) where a composite
@@ -550,14 +575,7 @@
         draw  (fn [kind prop value]
                 (:html (ui/render snapshot
                                   {:ui/title prop
-                                   ;; (the command is the designer's own, in force in the
-                                   ;; browser while the designer is shown — its mode's, which
-                                   ;; the command loop runs: here it is said so that the
-                                   ;; fragment is a document that names a command it has)
-                                   :ui/commands {:design-set-prop {:doc "Set a property of the selected component"
-                                                                   :args [[:property :any] [:value :any]]
-                                                                   :do [[:design-set-prop :property :value]]
-                                                                   :unlisted true}}
+                                   :ui/commands set-prop-command
                                    :ui/layout [:edit (cond-> {:is kind :as (keyword (str "property-" prop))
                                                               :command [:design-set-prop prop]}
                                                        (some? value) (assoc :value value))]}
@@ -568,12 +586,75 @@
                [(str/join "," path)
                 (into {} (for [[prop kind] edited] [prop (draw kind prop (get props prop))]))]))))
 
+(defn- property-fields
+  "The properties of a working copy's nodes that no view edits — text, numbers,
+  EDN, and the menus of its sources, its slots and the views of a type — each
+  drawn as the designer's pane has them, one labelled row (`:property-field`,
+  co.fwoar.moldable.designing), through an `:edit` written with that row as its
+  view, whose command is `design-set-prop` with the property -> {path {property
+  html}}. The row is the pane's as it was drawn in the browser, so a change of
+  its value runs the `:edit`'s command and nothing else changes.
+
+  `slot-types` is the draft's (slot name -> what it holds), `table` its command
+  table (the types a view's menu is fitted by)."
+  [snapshot doc outline components edited slot-types table]
+  (let [vocab   (ui/vocabulary components)
+        specs   (into {} (for [{:keys [tag props]} vocab] [(name tag) props]))
+        views   (for [{:keys [tag presents]} vocab :when presents] [(bare-name tag) (bare-name presents)])
+        sources (map name (keys (when (map? (:ui/sources doc)) (:ui/sources doc))))
+        slots   (map name (keys (when (map? (:ui/state doc)) (:ui/state doc))))
+        chain   (fn [t] (interact/ancestors-of table t))
+        fits?   (fn [presents holds] (boolean (or (some #{holds} (chain presents)) (some #{presents} (chain holds)))))
+        held    (fn [object]
+                  ;; the type of what a node's object is, where the document says: the
+                  ;; object is [:state slot] and the slot says what it holds (one that
+                  ;; holds a sequence — "[entity]" — holds no one object)
+                  (let [v (try (edn/read-string (str object)) (catch Exception _ nil))]
+                    (when (and (vector? v) (= :state (first v)) (keyword? (second v)))
+                      (let [t (get slot-types (name (second v)))]
+                        (when-not (and t (str/starts-with? t "[")) t)))))
+        row     (fn [p value props]
+                  (let [n    (name (:name p))
+                        menu (fn [xs] {:input "menu" :blank "—"
+                                       :options (mapv (fn [x] [x x]) xs)
+                                       :chosen (some #(when (= (str ":" %) value) %) xs)})
+                        how  (cond
+                               (= "view" (:is p))
+                               (let [holds (held (get props "object"))
+                                     at    (bare-name value)]
+                                 (cond-> {:input "menu" :blank "— the first of its type's —" :chosen at
+                                          :options (vec (for [[x presents] views
+                                                              :when (or (nil? holds) (= x at) (fits? presents holds))]
+                                                          [x (str x " · " presents)]))}
+                                   holds (assoc :note (str "views of " holds ", the type of its slot"))))
+                               (= :source (:type p)) (menu sources)
+                               (= :slot (:type p))   (menu slots)
+                               :else {:input (case (:type p) :number "number" :string "text" "edn")
+                                      :value (or value "")})]
+                    (unrooted
+                     (:html (ui/render snapshot
+                                       {:ui/title n
+                                        :ui/commands set-prop-command
+                                        :ui/layout [:edit {:command [:design-set-prop n]}
+                                                    [:property-field
+                                                     (into {:as (keyword (str "property-" n)) :name n}
+                                                           (remove (comp nil? val))
+                                                           (merge {:doc (:doc p) :required (when (:required p) true)} how))]]}
+                                       (merge *given* {:library components}))))))]
+    (into {} (for [{:strs [path tag props]} (tree-seq map? #(get % "children") outline)
+                   :let [mine (get edited (str/join "," path))
+                         ps   (remove #(contains? mine (name (:name %))) (get specs tag))]
+                   :when (seq ps)]
+               [(str/join "," path)
+                (into {} (for [p ps :let [n (name (:name p))]]
+                           [n (row p (get props n) props)]))]))))
+
 (defn draft
   "A designer's working copy, edited and drawn without being saved: read
   `source` (EDN text), apply `commands` in order (co.fwoar.moldable.ui/edit), and draw the
   result in `state` -> {\"source\" (the new text) \"title\" \"html\" (each node of the
   layout boxed with its path) \"problems\" \"state\" \"table\" \"outline\" \"editors\" {path {property
-  html}} (`property-editors`) \"sources\" [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
+  html}} (`property-editors`) \"fields\" {path {property html}} (`property-fields`) \"sources\" [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
   EDN-text}}. A command that cannot apply
   leaves the text as it was and says why in \"error\"."
   [snapshot source commands given grant]
@@ -596,11 +677,6 @@
                                       (ui/enabled-commands snapshot doc state components
                                                            (ui/gadget-objects (ui/table doc (:db snapshot) components) html)))}
              "outline"  (ui/outline doc components)
-             ;; the properties a view edits, each drawn through :edit
-             "editors"  (if-let [outline (ui/outline doc components)]
-                          (binding [mg/*granted* (merge mg/*granted* grant)]
-                            (property-editors snapshot outline components))
-                          {})
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)
                                 "query" (ui/format-query (:query src))
@@ -619,7 +695,22 @@
                                                (binding [pprint/*print-right-margin* 60]
                                                  (str/trim (with-out-str (pprint/pprint (doc k)))))
                                                "")]))}
-      error (assoc "error" error))))
+      error (assoc "error" error)
+      ;; every property of every node, each drawn through :edit: those a view edits
+      ;; (by the kind they hold) and the rest, as the pane's labelled rows
+      true (as-> out
+             (let [outline (get out "outline")
+                   editors (if outline
+                             (binding [mg/*granted* (merge mg/*granted* grant)]
+                               (property-editors snapshot outline components))
+                             {})]
+               (assoc out
+                      "editors" editors
+                      "fields"  (if outline
+                                  (binding [mg/*granted* (merge mg/*granted* grant)]
+                                    (property-fields snapshot doc outline components editors
+                                                     (get out "slot-types") (get out "table")))
+                                  {})))))))
 
 (declare drawn-problems)
 

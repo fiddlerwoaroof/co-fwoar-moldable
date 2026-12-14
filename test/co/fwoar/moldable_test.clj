@@ -1290,6 +1290,16 @@
       (is (seq (ui/check (assoc doc :ui/layout [:edit {:value "x" :command [:no-such-command]}]) lib)))
       (is (seq (ui/check (assoc doc :ui/layout [:edit {:value "x"}]) lib)) "a command is required")
       (is (seq (ui/check (assoc doc :ui/layout [:edit {:is :rows :command [:set-slot :rows]}]) lib))))
+    (testing "written with its view (one child, named): that child is the view, and what it holds the value (ticket:b1b723be)"
+      (let [doc (assoc doc :ui/layout [:edit {:command [:set-slot :word]} [:field {:as :typed :value "w"}]])
+            [_ props child] (:ui/layout (:doc (ui/expand doc lib)))
+            h   (:html (ui/render snap doc opts))]
+        (is (empty? (ui/check doc lib)))
+        (is (= {:command [:set-slot :word] :live "typed/value"} props))
+        (is (= [:field {:as :typed :value "w"}] child))
+        (is (str/includes? h (str "<div class=\"ui-edit\" data-edit-live=\"typed/value\" data-edit-command=\"[&quot;set-slot&quot;,&quot;word&quot;]\">"
+                                  "<label class=\"ui-input ui-field\"><input type=\"text\" data-live=\"typed/value\" value=\"w\"")))
+        (is (= (:doc (ui/expand doc lib)) (:doc (ui/expand (:doc (ui/expand doc lib)) lib))) "expanded again, it stays as it is")))
     (testing "in a composite: each instance's own name"
       (let [lib (assoc lib :two {:doc "two" :props {} :layout [:stack [:edit {:command [:set-slot :word]}] [:edit {:command [:set-slot :word]}]]})
             doc (assoc doc :ui/layout [:stack [:two] [:two]])
@@ -1782,7 +1792,30 @@
         (is (str/includes? html "<details class=\"ud-kinds\"><summary class=\"ud-kind mono\">island"))
         (is (str/includes? html (str "<button class=\"ud-comp\" draggable=\"true\" data-add=\"clock\""
                                      " data-command=\"[&quot;design-add&quot;,&quot;clock&quot;]\""
-                                     " title=\"the &quot;time&quot;\">clock</button>")))))))
+                                     " title=\"the &quot;time&quot;\">clock</button>")))))
+    (testing "a property's row (ticket:b1b723be): the pane's labelled row as it was drawn in the browser, the control holding the value under the :edit's live name in place of a command of its own"
+      (is (= (str "<label for=\"ud-prop-title\"><code>title</code> * <span class=\"ud-doc\">a caption &amp; more</span></label>"
+                  "<input id=\"ud-prop-title\" data-prop=\"title\" data-live=\"p/value\" type=\"text\" value=\"x &lt;y&gt;\" placeholder=\"\" />")
+             (designing/property-html {:name "title" :doc "a caption & more" :required true :input "text" :value "x <y>" :live "p/value"})))
+      (is (str/includes? (designing/property-html {:name "n" :input "number" :value "3"}) "type=\"number\" value=\"3\" placeholder=\"\" />"))
+      (is (str/includes? (designing/property-html {:name "fill" :input "edn"}) "type=\"text\" value=\"\" placeholder=\"EDN\" />"))
+      (is (= (str "<label for=\"ud-prop-view\"><code>view</code> <span class=\"ud-doc\"></span></label>"
+                  "<select id=\"ud-prop-view\" data-prop=\"view\" data-live=\"v/value\"><option value=\"\">— the first of its type&#39;s —</option>"
+                  "<option value=\"a\">a · person</option><option value=\"b\" selected>b · person</option></select>"
+                  "<span class=\"ud-doc\">views of person, the type of its slot</span>")
+             (designing/property-html {:name "view" :input "menu" :blank "— the first of its type's —" :chosen "b"
+                                       :options [["a" "a · person"] ["b" "b · person"]] :note "views of person, the type of its slot"
+                                       :live "v/value"})))
+      (let [doc {:ui/title "t" :ui/commands {:put {:doc "put" :args [[:p :any] [:v :any]] :do [[:assign :p :v]]}}
+                 :ui/layout [:edit {:command [:put "source"]}
+                             [:property-field {:as :property-source :name "source" :input "menu" :blank "—"
+                                               :options [["people" "people"]] :chosen "people"}]]}]
+        (is (empty? (ui/check doc {})))
+        (is (str/includes? (:html (ui/render {:db db :schema {}} doc {}))
+                           (str "<div class=\"ui-edit\" data-edit-live=\"property-source/value\" data-edit-command=\"[&quot;put&quot;,&quot;source&quot;]\">"
+                                "<label for=\"ud-prop-source\"><code>source</code> <span class=\"ud-doc\"></span></label>"
+                                "<select id=\"ud-prop-source\" data-prop=\"source\" data-live=\"property-source/value\"><option value=\"\">—</option>"
+                                "<option value=\"people\" selected>people</option></select></div>")))))))
 
 (deftest a-toolbar-of-the-commands-in-force
   (adapt!)

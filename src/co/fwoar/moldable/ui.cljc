@@ -1578,6 +1578,14 @@
                              [[:field (cond-> {:as as} (some? value) (assoc :value value))] :value])]
     [:edit (-> props (dissoc :as) (assoc :live (live-name as relation))) child]))
 
+(defn- written-editor
+  "The name of the view an `:edit` is written with — its one child, a node named
+  with :as — or nil."
+  [kids]
+  (let [k (first kids)]
+    (when (and (vector? k) (keyword? (first k)))
+      (:as (second (node-parts k))))))
+
 (defn- acceptor-node
   "An `[:acceptor {:type kind :as name}]` node made whole: its child is the view
   that :edits that kind of value (`editor-node`, as an `:edit`'s is), given no
@@ -1739,6 +1747,13 @@
                     (if (and scoped? (vector? out))
                       (vary-meta out update :ui/scope (fnil conj []) (name tag))
                       out)))
+
+                ;; a value edited in place by a view written in it: its one child, named
+                ;; (:as), is the view, and the value is what that child holds
+                (and (= :edit tag) (= 1 (count kids)) (not (:live props)) (keyword? (written-editor kids)))
+                (-> [:edit (-> props (dissoc :as) (assoc :live (live-name (written-editor kids) :value))) (first kids)]
+                    (walk (pop path) depth nil epath)
+                    mark)
 
                 ;; a value edited in place: the node is made whole here, where the views
                 ;; are at hand — its child the view that edits that kind of value
@@ -5157,7 +5172,7 @@
 
 (register! :edit
   {:kind :container
-   :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded"
+   :doc "a value edited in place, through the view that edits its kind: [:edit {:is \"routes\" :value [:state :routes] :command [:set-slot :routes]}] shows the value in the view that :edits a \"routes\" (a plain :field where no view edits the kind, or none is said), and when what that view holds changes it runs the command with the new value last, as written (a plain value). It takes no children: the view is put in it when the document is expanded — or one, a node named with :as, which is then its view: [:edit {:command [:design-set-prop \"title\"]} [:property-field {:as :title :name \"title\"}]]"
    :props {:is      {:type :string :doc "the kind of value it is: what the view that :edits it is found by (as a property's :is, a command argument's kind)"}
            :value   {:type :string :doc "the value as it stands, as written — or [:state slot] for what a slot holds"}
            :current {:type :source :doc "in place of :value: a source whose first value is what is held now (an attribute of an object, read by a query). The view shows it as it is drawn, and the command is given it before the new value — what a change is from: [:edit {:is \"text\" :current :held :command [:change [:prop :object] \":task/detail\"]}] runs [:change object attribute held new]"}
