@@ -35,10 +35,11 @@ body.moldable-app #article { min-height: calc(100vh - 2.6rem); padding: 1.2rem 1
 body.moldable-app a.wl { color: var(--oxblood); }
 body.moldable-app .mono { font-family: var(--mono); font-size: 0.82em; }
 body.moldable-app h1 { font-family: var(--display); font-weight: 500; margin: 0 0 0.8rem; }
-/* the designer has the whole page */
-body.moldable-app #article:has(> .ud) { padding: 0; }
+/* the designer is the main region's: it fills it, under the frame's toolbar */
+body.moldable-app #article:has(> .ud),
+body.moldable-app #article:has(> .ui-in-place) { padding: 0; }
 body.moldable-app #article > .ud,
-body.moldable-app #article > .ui-over > .ud { min-height: calc(100vh - 2.6rem); padding: 0 1rem 1rem; }
+body.moldable-app #article > .ui-in-place > .ud { height: calc(100dvh - 2.6rem); border: 0; }
 /* the links between the screens: a line across the top, the one being shown marked */
 body.moldable-app .moldable-nav {
   display: flex;
@@ -973,8 +974,8 @@ body.is-ui #margin-notes {
 }
 
 /* ---------------- the toolbar ---------------- */
-/* A bar of the commands in force (the :toolbar component), drawn as the designer's
-   own bar is (.ud-bar): one bar along the top edge of what it governs — the card's
+/* A bar of the commands in force (the :toolbar component) — the designer's among
+   them while it is shown: one bar along the top edge of what it governs — the card's
    paper behind it, a rule beneath — its items plain bordered buttons in the text
    face, in a row that wraps where its box is narrow. It is in the flow of whatever
    places it, never over what is under it. An item whose command does not apply is
@@ -1055,29 +1056,37 @@ body.is-ui #margin-notes {
   }
 }
 
-/* ---------------- the designer (viewer/ui-design.js) ---------------- */
-/* The designer wraps the whole page: it takes the window, a bar on top and the UI
-   being designed under it at the width it will be read at; its two sides — the
-   outline and the components, and what is selected — fold away. */
-html:has(> body .ud) {
-  overflow: hidden;
-}
+/* ---------------- the designer (co.fwoar.moldable.designer) ---------------- */
+/* The designer is drawn in the main region, in the place of what is shown there:
+   the frame — its sidebar, its toolbar, which holds the designer's commands while
+   it is shown — stays as it is around it. A head line (what is designed, how the
+   working copy stands, a request to a model), and under it the UI being designed
+   at the width the region gives it, between two sides — the outline and the
+   components, and what is selected — that fold away. It is as tall as the window
+   leaves under the toolbar, so its sides and canvas scroll on their own. Nothing
+   moves it in: it is there as it is drawn. */
 .ud {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
+  height: calc(100dvh - var(--toolbar-height, 0px));
+  min-height: 24rem;
+  border: 1px solid var(--rule);
   background: var(--paper, #f4eee0);
   font-size: 0.85rem;
   container: ud / inline-size;
-  /* it is the window's, whatever the place it was put in does to what arrives there */
   animation: none !important;
-  transform: none !important;
-  opacity: 1 !important;
 }
-.ud-bar {
+/* Molding in place: the UI the designer was reached from is set aside in the main
+   region as it is (co.fwoar.moldable.client/set-aside!), after the box the design
+   view is drawn in, and is not shown until it is brought back. */
+.ui-in-place {
+  animation: none !important;
+}
+.ui-in-place ~ * {
+  display: none !important;
+}
+.ud-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1094,61 +1103,15 @@ html:has(> body .ud) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ud-spacer {
-  flex: 1;
-}
-.ud-group {
-  display: inline-flex;
-}
-.ud .ud-group button {
-  border-radius: 0;
-  margin-left: -1px;
-}
-.ud .ud-group button:first-child {
-  border-radius: 3px 0 0 3px;
-  margin-left: 0;
-}
-.ud .ud-group button:last-child {
-  border-radius: 0 3px 3px 0;
-}
-.ud .ud-sides button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--brass) 22%, var(--paper-card, #faf6ec));
-  border-color: var(--brass);
-  position: relative;
-}
-.ud-try {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  white-space: nowrap;
-}
 #ud-status {
   font-size: 0.68rem;
   color: var(--ink-faint);
   white-space: nowrap;
 }
-/* The bar's commands are the toolbar's items (the commands in force that name the
-   designer's groups), in three parts of the bar: undo and redo joined as the
-   sides' switches are, "try it", and — its items the bar's own — save, close and
-   the frame's commands. */
-.ud-group > .ui-toolbar-group,
-.ud-try > .ui-toolbar-group {
-  display: inline-flex;
-  gap: 0;
-  padding: 0;
-  border: 0;
-}
-.ud-tools,
-.ud-tools > .ui-toolbar-group {
-  display: contents;
-}
-.ud .ui-toolbar-item[data-key="designer-save"] {
+/* the designer's commands are the frame's toolbar's items while it is shown */
+.ui-toolbar-item[data-key="designer-save"] {
   border-color: var(--oxblood);
   color: var(--oxblood);
-}
-.ud .ui-toolbar-item[data-key="designer-try"][aria-pressed="true"] {
-  background: color-mix(in srgb, var(--brass) 22%, var(--paper-card, #faf6ec));
-  border-color: var(--brass);
 }
 .ud-bad {
   color: var(--oxblood);
@@ -1204,7 +1167,7 @@ html:has(> body .ud) {
 .ud.ud-no-right .ud-right {
   display: none;
 }
-/* where the window is narrow the sides lie over the canvas, not beside it */
+/* where the region is narrow the sides lie over the canvas, not beside it */
 @container ud (max-width: 52rem) {
   .ud-left,
   .ud-right {
@@ -1632,9 +1595,7 @@ html:has(> body .ud) {
 /* prompt first: the designer with only its prompt and the result; the outline,
    palette and panes come back with "show the designer" */
 .ud.ud-prompt-first .ud-left,
-.ud.ud-prompt-first .ud-right,
-.ud.ud-prompt-first .ud-group,
-.ud.ud-prompt-first .ud-try {
+.ud.ud-prompt-first .ud-right {
   display: none;
 }
 .ud.ud-prompt-first .ud-ask {
@@ -1704,9 +1665,6 @@ html:has(> body .ud) {
   .ud .ud-tabs button {
     min-height: 2.5rem;
   }
-}
-.ud:not(.ud-prompt-first) #ud-full {
-  display: none;
 }
 .ui-ask input {
   flex: 1 1 auto;
