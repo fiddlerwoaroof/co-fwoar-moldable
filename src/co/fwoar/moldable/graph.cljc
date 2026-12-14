@@ -706,6 +706,10 @@
                                   ;; one a view may change (co.fwoar.moldable.change)
                                   (and (true? (get spec ":graph/writable")) (contains? (:ds vocab) :attr/writable))
                                   (assoc :attr/writable true)
+                                  ;; a reference what it points at does not list: the
+                                  ;; holder's views show it, the target's leave it out
+                                  (and (true? (get spec ":graph/quiet")) (contains? (:ds vocab) :attr/quiet))
+                                  (assoc :attr/quiet true)
                                   ;; the values it may hold, where the schema says: what a
                                   ;; menu that changes it offers
                                   (and (seq (get spec ":graph/values")) (contains? (:ds vocab) :attr/values))
