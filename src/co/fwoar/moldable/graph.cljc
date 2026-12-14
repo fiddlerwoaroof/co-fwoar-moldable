@@ -718,6 +718,14 @@
     (doseq [tx base]
       (d/transact! conn (tx->edn (:refs vocab) tx)))))
 
+(defn- net-count
+  "How many facts a transaction changed: a fact it both added and retracted is no
+  change. (DataScript reports both datoms of such a pair, Datahike neither: counted
+  so, the engines agree.)"
+  [tx-data]
+  (count (remove (fn [ds] (and (some :added ds) (some (complement :added) ds)))
+                 (vals (group-by (juxt :e :a :v) tx-data)))))
+
 (defn apply-tx!
   "Apply one *authored* file, {:file :data tx-json :committed iso-string}, validated by
   `prepare-tx` (whose `opts` these are). What cannot be applied is not, and said.
@@ -738,7 +746,7 @@
         (let [rep (d/transact! conn (:tx prep))]
           {:warnings (:warnings prep)
            :report   {:file   file
-                      :datoms (count (:tx-data rep))
+                      :datoms (net-count (:tx-data rep))
                       :minted (count (:minted prep))}})
         (catch #?(:clj Throwable :cljs :default) e
           {:warnings (conj (:warnings prep)
