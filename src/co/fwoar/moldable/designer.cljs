@@ -25,7 +25,8 @@
   tab, button and field of its panes is a
   gadget naming one (`edits`). It has no listener that decides what a click or
   a change means — only the canvas's, which issues `design-select`, and the
-  drag's and the prompt's, which issue `design-edit` and `design-ask`. The
+  drag's, which issues `design-edit`. (The prompt is a gadget too: its form
+  names `design-ask`, which the loop issues when it is submitted.) The
   working copy is said as live relations (co.fwoar.moldable.designing), which
   the outline and the palette follow; every property comes drawn through
   :edit with the draft."
@@ -742,8 +743,9 @@
                                (when (:proposal @ud) (settle! "discarded"))
                                (swap! ud dissoc :proposal)
                                (draw!))]
-     "design-ask"           ["Ask the model chosen for the change the prompt holds" []
-                             (fn [_ _] (ask! (str/trim (.-value ($ "#ud-prompt")))))]}))
+     ;; (the prompt is a gadget: submitted, its form issues this with what it holds)
+     "design-ask"           ["Ask the model chosen for the change the prompt holds" ["request"]
+                             (fn [[request] _] (ask! (str/trim (str (plain request)))))]}))
 
 (def ^:private edit-commands
   "The designer's edits as commands of its table: each a gadget's own
@@ -962,11 +964,7 @@
                (dom/on! el "dragstart" on-dragstart)
                (dom/on! el "dragover" on-dragover)
                (dom/on! el "drop" on-drop)
-               (dom/on! el "dragend" on-dragend)
-               (dom/on! ($ "#ud-ask") "submit"
-                        (fn [ev]
-                          (.preventDefault ev)
-                          (client/run-command! ["design-ask"])))))
+               (dom/on! el "dragend" on-dragend)))
            ;; the designer's commands are in force from here until it is left
            (client/mode! {"commands" (merge commands edit-commands)} (holds) here?)
            (.then (apply! [] false)

@@ -2176,6 +2176,24 @@
         hit  (when p (first (interact/applicable (env) p g)))]
     (when hit (fire! hit p))))
 
+(defn- form-gadget?
+  "Is `el` a form that names the command it issues (data-submit-command)? It
+  issues it when it is submitted, never when something in it is clicked."
+  [el]
+  (and (= "FORM" (.-tagName el)) (dom/matches? el "[data-submit-command]")))
+
+(defn- submit!
+  "Issue the command a submit gadget names, with the text it sends last (a plain
+  value): a form's own field (its first textarea or text field), else the
+  textarea of the reply or form box the gadget is in."
+  [send]
+  (let [area (if (form-gadget? send)
+               ($ send "textarea, input:not([type]), input[type=text], input[type=search]")
+               (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea")))]
+    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
+                        {"value" (str (when area (.-value area)))})
+                  {} send)))
+
 (defn listen!
   "The one listener, on an element: everything a UI's events do is decided here
   — a gadget's command, a gesture on a presentation, a control's new value — for
@@ -2229,15 +2247,13 @@
                          header (dom/closest target ".ui-view[data-view=table] th[data-col]")]
                      (cond
                        ;; a gadget that sends what was typed beside it: its command,
-                       ;; with the text last (a plain value)
+                       ;; with the text last (a plain value). (A form that names one
+                       ;; sends it when it is submitted — below — not when it is clicked.)
                        (when-let [send (dom/closest target "[data-submit-command]")]
                          (and (.contains root send)
+                              (not (form-gadget? send))
                               (do (.preventDefault ev)
-                                  (when-not (:accepting @rt)
-                                    (let [area (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea"))]
-                                      (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
-                                                          {"value" (str (when area (.-value area)))})
-                                                    {} send)))
+                                  (when-not (:accepting @rt) (submit! send))
                                   true)))
                        nil
 
@@ -2293,6 +2309,16 @@
                            (do (.preventDefault ev) (.stopPropagation ev))
                            ;; while accepting, a click that answers nothing does nothing
                            (and p (:accepting @rt)) (.preventDefault ev))))))))
+      ;; a form that names a command (data-submit-command): submitted — Enter in
+      ;; its field, its submit button — it issues the command, with its text last,
+      ;; as a gadget beside a field does when clicked; the browser sends nothing
+      (dom/on! root "submit"
+               (fn [ev]
+                 (when (owned? (.-target ev) root)
+                   (let [form (target-el (.-target ev))]
+                     (when (and form (form-gadget? form) (.contains root form))
+                       (.preventDefault ev)
+                       (when-not (:accepting @rt) (submit! form)))))))
       ;; a gadget whose double-click issues a command (editing a margin note in place)
       (dom/on! root "dblclick"
                (fn [ev]

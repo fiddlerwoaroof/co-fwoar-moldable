@@ -584,7 +584,7 @@
                (str "<div class=\"ud-head\">"
                     "<strong class=\"ud-name\">" (esc (or (held name) "")) "</strong>"
                     "<span id=\"ud-status\" class=\"mono" (when bad? " ud-bad") "\">" (esc (or text "")) "</span>"
-                    "<form id=\"ud-ask\" class=\"ud-ask\">"
+                    "<form id=\"ud-ask\" class=\"ud-ask\" data-submit-command=\"" (esc (json/write ["design-ask"])) "\">"
                     "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
                     " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
                     "<select id=\"ud-model\" aria-label=\"Model\">"
