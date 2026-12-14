@@ -1900,6 +1900,9 @@
                         :can-ask true :pane "node" :selected ""})]
         (is (empty? (ui/check doc {})))
         (is (true? (:ui/internal doc)))
+        (is (ui/browser-only? doc {}) "a part of a browser tool: no port is given it")
+        (is (not-any? #(ui/browser-only? (ui/parse %) {}) (vals (dissoc (builtin/documents) "designer")))
+            "the framework's other documents are drawn natively")
         (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div class=\"ud-head\"><strong class=\"ud-name\">zz</strong><span id=\"ud-status\" class=\"mono\">saved</span>"))
         (is (str/includes? html "<select id=\"ud-model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
         (is (str/includes? html "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div><div class=\"ud-body\"><aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div><h3>Components</h3>"))

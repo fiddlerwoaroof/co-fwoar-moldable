@@ -494,6 +494,8 @@
                           (mapv #(subs (str %) 1) (filter keyword? (:ui/exemplifies doc)))
                           [])}
            (:ui/internal doc) (assoc "internal" true)
+           ;; a part of a browser tool (the designer's frame): a native port lists it not
+           (ui/browser-only? doc (:components (library))) (assoc "browser" true)
            ;; one the application comes with, which the directory has no file for
            (not (.isFile (dir (str n ".edn")))) (assoc "builtin" true)))))
 

@@ -547,6 +547,7 @@
 
 (ui/register! :working-copy
   {:kind :container
+   :browser true
    :doc "a designer's working copy of a UI document, as data, and the frame of the parts that follow it (its children). It provides, live — kept current by the designer as the copy changes — :outline, :components, :problems, :sources, :slots, :keys, :types, :node, :fields, :text, :dug and :attributes (co.fwoar.moldable.designing/relations), and :kinds, the kinds of component in the palette's order. Named :designer, it is what the designer publishes (\"designer/outline\" …); the :design-* components follow it. Its slots say whether the designer shows only its prompt, and whether its sides are folded away"
    :props {:prompt-first {:type :slot :doc "the slot that says the designer shows only its prompt and the result (true)"}
            :left         {:type :slot :doc "the slot that says the left side (the outline, the components) is shown: false folds it away"}
@@ -566,6 +567,7 @@
 
 (ui/register! :design-head
   {:kind :control
+   :browser true
    :doc "a designer's head line: what is designed, how the working copy stands, and the request to a model — the box, the model picker, Ask (sent by the command design-ask)"
    :props {:name   {:type :slot :doc "the slot that holds what is designed, as the head line names it"}
            :status {:type :slot :doc "the slot that holds how the working copy stands, as the head line says it"}
@@ -596,6 +598,7 @@
 
 (ui/register! :design-proposal
   {:kind :control
+   :browser true
    :doc "a designer's proposal: what a model would do to the working copy, as the commands themselves, to accept or discard (design-accept, design-discard); nothing while there is none"
    :props {:proposal {:type :slot :doc "the slot that holds the proposal: {\"commands\" \"model\" \"problems\"}, or nil"}}
    :pane (fn [_ {:keys [proposal]} _] {"proposed" (some? (held proposal))})
@@ -616,6 +619,7 @@
 
 (ui/register! :design-body
   {:kind :container
+   :browser true
    :doc "a designer's body: its sides and its canvas, side by side"
    :props {}
    :pane (fn [_ _ _] {})
@@ -624,6 +628,7 @@
 
 (ui/register! :design-side
   {:kind :container
+   :browser true
    :doc "a side of a designer, which folds away: \"left\" (the outline and the components) or \"right\" (the panes)"
    :props {:side {:type :string :required true :doc "\"left\" or \"right\""}}
    :pane (fn [_ {:keys [side]} _] {"side" (str side)})
@@ -632,6 +637,7 @@
 
 (ui/register! :design-canvas
   {:kind :control
+   :browser true
    :doc "a designer's canvas: where the working copy is drawn — a picture to select and move its nodes in, or, tried, the UI running. What it holds is the designer's drawing"
    :props {:trying   {:type :slot :doc "the slot that says the working copy is being tried (true)"}
            :proposal {:type :slot :doc "the slot that holds a model's proposal, which the canvas shows"}}
@@ -647,6 +653,7 @@
 
 (ui/register! :design-tabs
   {:kind :control
+   :browser true
    :doc "a designer's tabs: one for each pane, a gadget that shows it (design-pane), the one shown marked"
    :props {:pane {:type :slot :doc "the slot that holds the pane shown"}}
    :pane (fn [_ {:keys [pane]} _] {"pane" (str (held pane))})
@@ -677,6 +684,7 @@
 
 (ui/register! :design-pane
   {:kind :control
+   :browser true
    :doc "a designer's pane: the one its tabs show, drawn from the relation of a :working-copy that it follows — the node selected (or the problems, where none is), the sources, what was dug, the slots and the interaction, the text. It is the follower of whichever it shows, itself: nothing is put around what it holds"
    :props {:pane     {:type :slot :doc "the slot that holds the pane shown"}
            :selected {:type :slot :doc "the slot that holds the path of the node selected, or nil"}
@@ -698,6 +706,7 @@
   [tag kind doc draw & {:keys [props attrs]}]
   (ui/register! tag
     {:kind :control
+     :browser true
      :doc doc
      :main "div"
      :props (merge {:source {:type :source :required true :doc "the relation it follows: a :working-copy's"}

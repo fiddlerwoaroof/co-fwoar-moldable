@@ -36,6 +36,8 @@
       (testing "it has no UI yet (which is what opens the designer), and whoever reaches it may design"
         (is (= [["browse" true] ["describe" true] ["designer" true] ["facts" true] ["guide" true] ["import" true] ["inspect" true] ["layout" true] ["moldable" true] ["query" true] ["schema" true] ["uis" true]] (map (juxt #(get % "name") #(get % "builtin")) (get (body (get* "/api/ui")) "uis")))
             "none of its own: only what the framework comes with")
+        (is (= ["designer"] (keep #(when (get % "browser") (get % "name")) (get (body (get* "/api/ui")) "uis")))
+            "the designer's frame is listed as a part of a browser tool: a port lists it not")
         (is (some #{"table"} (map #(subs (get % "tag") 1) (get (body (get* "/api/ui")) "components"))))
         (is (= {"auth" false "signed_in" false "ops" ["read" "edit" "design"]} (body (get* "/api/session"))))
         (is (= 404 (:status (get* "/api/ui/main")))))
