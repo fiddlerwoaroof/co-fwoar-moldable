@@ -75,6 +75,34 @@
   ":graph/layer": "base",
   ":graph/doc": "what the application uses the attribute for: id, title, type, text, link"
  },
+ ":move/attribute": {
+  ":graph/layer": "base",
+  ":graph/doc": "the attribute a move changes, as a keyword: one entity per move an attribute's :graph/moves declares"
+ },
+ ":move/from": {
+  ":graph/layer": "base",
+  ":graph/doc": "the value a move goes from"
+ },
+ ":move/to": {
+  ":graph/layer": "base",
+  ":graph/doc": "the value a move goes to"
+ },
+ ":move/label": {
+  ":graph/layer": "base",
+  ":graph/doc": "what the control that makes the move says"
+ },
+ ":move/asks": {
+  ":graph/layer": "base",
+  ":graph/doc": "the attribute a move asks a value of, as a keyword, where it asks for one"
+ },
+ ":move/doc": {
+  ":graph/layer": "base",
+  ":graph/doc": "what a move does"
+ },
+ ":move/order": {
+  ":graph/layer": "base",
+  ":graph/doc": "a move's place among its attribute's"
+ },
  ":tx/source": {
   ":graph/layer": "base"
  },

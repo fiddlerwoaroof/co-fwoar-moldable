@@ -213,7 +213,7 @@
 
 (defn set-attribute!
   "Add an attribute to the project's schema, or change it."
-  [^File root {:strs [ident kind many unique doc writable]}]
+  [^File root {:strs [ident kind many unique doc writable moves]}]
   (let [ident (ident-of ident)]
     (write-json! (io/file root "graph" "schema.json")
                  (assoc (own-schema root) ident
@@ -223,6 +223,8 @@
                           (true? unique)    (assoc ":db/unique" ":db.unique/identity")
                           ;; one a view may change (co.fwoar.moldable.change)
                           (true? writable)  (assoc ":graph/writable" true)
+                          ;; the steps it may take, value to value (co.fwoar.moldable.graph/moves)
+                          (and (sequential? moves) (seq moves)) (assoc ":graph/moves" (vec moves))
                           (seq (str doc))   (assoc ":graph/doc" (str doc)))))
     {"ident" ident}))
 
@@ -398,12 +400,20 @@
 
 (defn change-fact!
   "Write a transaction changing one attribute of an object from one value to
-  another: what co.fwoar.moldable.change checked."
-  [^File root {:keys [ref attr old new]}]
-  (let [f (next-transaction root "change")]
+  another — and setting the one its move asks for (`with`) — what
+  co.fwoar.moldable.change checked."
+  [^File root {:keys [ref attr old new with eid]} db]
+  (let [f (next-transaction root "change")
+        held (fn [a] (when (and db eid) (get (d/entity db eid) (keyword (subs a 1)))))]
     (write-json! f (cond-> []
                      (some? old) (conj [":db/retract" [":object/id" ref] attr old])
                      (some? new) (conj {":object/id" ref attr new})
+                     true        (into (for [[a v] (sort-by key with)
+                                             :let [h (held a)]
+                                             op (cond-> []
+                                                  (and (some? h) (not= h v)) (conj [":db/retract" [":object/id" ref] a h])
+                                                  (not= h v) (conj {":object/id" ref a v}))]
+                                         op))
                      true        (conj {":db/id" "datomic.tx" ":tx/label" (str "changed " attr " of " ref)})))
     {"file" (.getName f) "ref" ref "attr" attr "new" new}))
 
@@ -442,6 +452,7 @@
                                                  (into (vec (concat
                                                              [{":type/name" "moldable"}
                                                               {":type/name" "attribute-def"}
+                                                              {":type/name" "move-def"}
                                                               {":type/name" "type-def"}
                                                               {":type/name" "transaction"}]
                                                              (for [k meta/kinds] {":type/name" k ":type/isa" ["moldable"]})))
@@ -785,7 +796,7 @@
               (respond-json 200 (locking built
                                   (let [now (snapshot root)]
                                     (change/change! (:db now) (:schema now) :object/id scope @req
-                                                    #(change-fact! root %))))))
+                                                    #(change-fact! root % (:db now)))))))
             ;; what the graph says of one object: the designer's Dig pane
             "/api/ui-attributes"
             (if-let [out (store/attributes @snap (str (get @req "ref" "")))]

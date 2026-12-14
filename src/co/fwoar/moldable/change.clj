@@ -20,13 +20,24 @@
   - **the form**: the entity is the scope's; the attribute must be one the schema
     marks `:graph/writable`, never an identity, a component or a derived one, nor
     (yet) a reference or a many-valued one; the values are plain.
+  - **the moves**: an attribute whose schema declares its moves (`:graph/moves`,
+    co.fwoar.moldable.graph/moves) changes only by one of them — from a value it
+    may go from to one it may go to — and a move that asks for a value of another
+    attribute (`asks`) is given it, as the request's `with`:
+
+      {\"attr\": \":ticket/status\", \"old\": \"doing\", \"new\": \"done\",
+       \"with\": {\":ticket/outcome\": \"abc1234: drawn\"}}
+
+    The value asked for is set with the move, whatever the object held of it
+    before; nothing else may come with a change.
   - **the result**: the change is laid over the graph first (nothing written), and
     what it would alter is compared with what was asked.
 
   What is then written is the application's: it gives `change!` a writer."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.cap :as cap]
-            [co.fwoar.moldable.db :as d]))
+            [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.graph :as g]))
 
 (def scope-header
   "The request header that names the object a change is scoped to."
@@ -76,26 +87,49 @@
   [db]
   (count (remove #(= :db/txInstant (:a %)) (d/datoms db :eavt))))
 
+(defn- unchangeable
+  "Why the attribute `a` (its `spec`) cannot be set by a view, or nil: an identity,
+  a part, a derived attribute, a reference or a many-valued one."
+  [a spec k ident]
+  (cond
+    (nil? spec)                                   (str a " is not an attribute of the schema")
+    (or (= k ident) (get spec ":db/unique"))      (str a " is an object's identity")
+    (get spec ":db/isComponent")                  (str a " holds a part of the object")
+    (= "derived" (get spec ":graph/layer"))       (str a " is derived")
+    (= ":db.type/ref" (get spec ":db/valueType")) (str a " holds another object: not yet changed this way")
+    (= ":db.cardinality/many" (get spec ":db/cardinality")) (str a " holds many values: not yet changed this way")))
+
+(defn- the-move
+  "The move a change of `a` from `old` to `new` makes, where its `spec` declares
+  moves (co.fwoar.moldable.graph/moves) -> the move, or nil where it declares none;
+  throws (400) where it declares some and this is none of them."
+  [a spec old new]
+  (let [ms (g/moves spec)]
+    (when (seq ms)
+      (or (some #(when (and (= old (:from %)) (= new (:to %))) %) ms)
+          (refuse 400 a " does not move from " (shown old) " to " (shown new) " (its moves: "
+                  (str/join ", " (for [{:keys [from to]} ms] (str from " → " to))) ")")))))
+
 (defn checked
   "A change asked of the object `scope`, checked against the graph `db` and its
   `schema` (the schema file's map: \":attr\" -> its spec) -> {:ref :eid :attr :old
-  :new}, or throws with a :status: 400 for what may not be asked, 404 for no such
-  object, 409 when the object no longer holds `old` (:current says what it does;
-  an `old` of \"\" is nothing where the object holds nothing).
+  :new :with}, or throws with a :status: 400 for what may not be asked, 404 for no
+  such object, 409 when the object no longer holds `old` (:current says what it
+  does; an `old` of \"\" is nothing where the object holds nothing).
+  Where the attribute declares its moves the change must be one of them, and a move
+  that asks for a value is given it in `with` ({\":attr\" value}: :with, the
+  value asked for set with the move; {} where it asks for none).
   `ident` is the attribute an object's id is held in. Nothing is written."
-  [db schema ident scope {:strs [attr old new]}]
+  [db schema ident scope {:strs [attr old new with]}]
   (when-not scope (refuse 400 "a change names the object it is scoped to (the " scope-header " header)"))
   (let [a    (attr-name attr)
         spec (get schema a)
-        k    (keyword (subs a 1))]
+        k    (keyword (subs a 1))
+        with (if (map? with) (into {} (for [[wa v] with] [(attr-name wa) v])) {})]
     (cond
       (nil? spec)                                   (refuse 400 a " is not an attribute of the schema")
       (not (true? (get spec ":graph/writable")))    (refuse 400 a " is not an attribute a view may change (the schema does not mark it :graph/writable)")
-      (or (= k ident) (get spec ":db/unique"))      (refuse 400 a " is an object's identity")
-      (get spec ":db/isComponent")                  (refuse 400 a " holds a part of the object")
-      (= "derived" (get spec ":graph/layer"))       (refuse 400 a " is derived")
-      (= ":db.type/ref" (get spec ":db/valueType")) (refuse 400 a " holds another object: not yet changed this way")
-      (= ":db.cardinality/many" (get spec ":db/cardinality")) (refuse 400 a " holds many values: not yet changed this way")
+      (unchangeable a spec k ident)                 (refuse 400 (unchangeable a spec k ident))
       (not (and (plain? old) (plain? new)))         (refuse 400 "a change's values are text, numbers, true, false or nothing")
       (= old new)                                   (refuse 400 "nothing to change: " a " from " (shown old) " to itself")
       (and (some? new) (seq (get spec ":graph/values")) (not (some #{new} (get spec ":graph/values"))))
@@ -105,27 +139,47 @@
       (let [current (get (d/entity db eid) k)
             ;; an object that holds nothing is changed from the empty text as from
             ;; nothing: a view that edits in place shows both alike (:edit)
-            old     (if (and (nil? current) (= "" old)) nil old)]
-        (when (= old new) (refuse 400 "nothing to change: " a " from " (shown old) " to itself"))
+            old     (if (and (nil? current) (= "" old)) nil old)
+            _       (when (= old new) (refuse 400 "nothing to change: " a " from " (shown old) " to itself"))
+            move    (the-move a spec old new)
+            asks    (:asks move)
+            ask-k   (when asks (keyword (subs (attr-name asks) 1)))
+            given   (when asks (get with (attr-name asks)))]
+        ;; what comes with a change is what its move asks for, and nothing else
+        (when-let [extra (seq (remove #{(some-> asks attr-name)} (keys with)))]
+          (refuse 400 "a change of " a (if move (str " from " (shown old) " to " (shown new)) "")
+                  " sets nothing else (not " (str/join ", " (sort extra)) ")"))
+        (when asks
+          (when-let [why (unchangeable (attr-name asks) (get schema (attr-name asks)) ask-k ident)]
+            (refuse 400 "the move asks for " (attr-name asks) ", which cannot be set: " why))
+          (when (or (not (plain? given)) (str/blank? (str given)))
+            (refuse 400 a " from " (shown old) " to " (shown new) " asks for " (attr-name asks)
+                    (when (:label move) (str " (" (:label move) ")")))))
         (when-not (= current old)
           (throw (ex-info (str scope "'s " a " is " (shown current) ", not " (shown old))
                           {:status 409 :moldable/error true :current current})))
-        ;; laid over the graph, the change alters this object's one attribute and
-        ;; nothing else
-        (let [tx     (cond-> []
+        ;; laid over the graph, the change alters this object's one attribute — and the
+        ;; one its move asks for — and nothing else
+        (let [held   (when asks (get (d/entity db eid) ask-k))
+              tx     (cond-> []
                        (some? old) (conj [:db/retract eid k old])
-                       (some? new) (conj [:db/add eid k new]))
+                       (some? new) (conj [:db/add eid k new])
+                       (and asks (some? held) (not= held given)) (conj [:db/retract eid ask-k held])
+                       (and asks (not= held given)) (conj [:db/add eid ask-k given]))
               after  (d/db-with db tx)
-              want   (cond-> (disj (facts-of db eid) [k old]) (some? new) (conj [k new]))
+              want   (cond-> (disj (facts-of db eid) [k old])
+                       (some? new) (conj [k new])
+                       asks        (-> (disj [ask-k held]) (conj [ask-k given])))
               have   (facts-of after eid)]
           (when-not (and (= want have)
                          (= (- (size after) (size db)) (- (count have) (count (facts-of db eid)))))
             (refuse 500 "the change would alter more than " a " of " scope ": not made"))
-          {:ref scope :eid eid :attr a :old old :new new})))))
+          {:ref scope :eid eid :attr a :old old :new new
+           :with (if asks {(attr-name asks) given} {})})))))
 
 (defn change!
   "Check a change (`checked`) and have the application write it: `write` is
-  (fn [{:keys [ref eid attr old new]}]), and what it answers is answered. The
+  (fn [{:keys [ref eid attr old new with]}]), and what it answers is answered. The
   writer makes the change last — under its own lock, comparing again where what
   it writes to can change beneath it."
   [db schema ident scope body write]

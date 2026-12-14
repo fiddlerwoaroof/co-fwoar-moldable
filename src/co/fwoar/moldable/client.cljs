@@ -903,7 +903,7 @@
   the command came from (a gadget, or the presentation a translator fired on):
   the effects that act on a view find the view from it. `own?`: the command is
   the mode's own (`own-command?`), and the state its effects set is the mode's."
-  [[effect a b c d :as form] at own?]
+  [[effect a b c d e f :as form] at own?]
   (let [done    (fn [changed?] (js/Promise.resolve (boolean changed?)))
         object  (fn [p] (when (map? p) (:object p)))
         ;; an argument as plain data: a presentation's object, or a literal
@@ -1067,7 +1067,11 @@
                                      {:method "POST"
                                       :headers {"Content-Type" "application/json"
                                                 "Moldable-Scope" (str (plain a))}
-                                      :body (js/JSON.stringify (clj->js {:attr (str (value b)) :old (value c) :new (value d)}))})
+                                      ;; (a move that asks for a value: the attribute it asks
+                                      ;; for, and the value, set with it)
+                                      :body (js/JSON.stringify
+                                             (clj->js (cond-> {:attr (str (value b)) :old (value c) :new (value d)}
+                                                        (seq (str (value e))) (assoc :with {(str (value e)) (value f)}))))})
                      (.then (fn [_] (pointer-doc! "") true))
                      (.catch (fn [e] (pointer-doc! (str "not changed: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'

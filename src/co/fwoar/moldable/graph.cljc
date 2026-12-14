@@ -684,6 +684,43 @@
   (let [ident (:ident @host)]
     (and ident (contains? (:ds vocab) ident) (contains? (:ds vocab) :attr/ident))))
 
+(defn moves
+  "The moves an attribute's spec declares (`:graph/moves`: [{\"from\" \"to\" \"label\"
+  \"asks\" \"doc\"} ...], \"from\" one value or a list of them) -> [{:from :to :label
+  :asks :doc :order} ...], one for each value it goes from, in the order written. A
+  move is one step the attribute may take: an object that holds `from` may be changed
+  to `to` — and only so, where an attribute declares any (co.fwoar.moldable.change) —
+  and where it `asks` (an attribute's name, \":ticket/outcome\"), a value of that
+  attribute is given with it."
+  [spec]
+  (vec (map-indexed
+        (fn [i m] (assoc m :order i))
+        (for [m (let [ms (get spec ":graph/moves")] (when (sequential? ms) ms))
+              :when (and (map? m) (contains? m "to"))
+              :let [from (get m "from")]
+              f (if (sequential? from) from [from])
+              :when (some? f)]
+          (cond-> {:from f :to (get m "to")}
+            (string? (get m "label")) (assoc :label (get m "label"))
+            (seq (str (get m "asks"))) (assoc :asks (str (get m "asks")))
+            (string? (get m "doc"))   (assoc :doc (get m "doc")))))))
+
+(defn- moves-of
+  "Every attribute's moves (`moves`), as entities: what the schema says of each,
+  the attribute and the one asked for as keywords (as :attr/ident names them), and
+  — where objects are named (`ident`) — its name, move:<attribute>/<from>/<to>, and
+  type (`type-attr`)."
+  [schema ident type-attr]
+  (for [[a spec] (sort-by key schema)
+        :let [aname (if (str/starts-with? (str a) ":") (subs (str a) 1) (str a))]
+        {:keys [from to label asks doc order]} (moves spec)]
+    (cond-> {:move/attribute (kw a) :move/from from :move/to to :move/order order}
+      label (assoc :move/label label)
+      asks  (assoc :move/asks (kw asks))
+      doc   (assoc :move/doc doc)
+      ident (assoc ident (str "move:" aname "/" from "/" to))
+      (and ident type-attr) (assoc type-attr "move-def"))))
+
 (defn load-base!
   "The schema's own entities, then the *base* transactions, as they are."
   [conn vocab {:keys [schema base]}]
@@ -695,7 +732,7 @@
     ;; of carrying a list of them that goes stale
     (when (contains? (:ds vocab) :attr/ident)
       (d/transact! conn
-                   (conj (vec (for [[a spec] (sort-by key schema)
+                   (conj (into (vec (for [[a spec] (sort-by key schema)
                                     :let [aname (if (str/starts-with? (str a) ":") (subs (str a) 1) (str a))]]
                                 (cond-> {:attr/ident (kw a)
                                          :attr/kind  (if (= ":db.type/ref" (get spec ":db/valueType")) "ref" "value")}
@@ -718,6 +755,9 @@
                                   (and (get spec ":graph/role") (contains? (:ds vocab) :attr/role))
                                   (assoc :attr/role (get spec ":graph/role"))
                                   (get spec ":graph/doc")   (assoc :attr/doc (get spec ":graph/doc")))))
+                               ;; and its moves, where it declares them: one entity each
+                               (when (contains? (:ds vocab) :move/attribute)
+                                 (moves-of schema (when stamp? ident) type-attr)))
                          {:db/id "datomic.tx" :tx/source "schema" :tx/label "attributes"})))
     (doseq [tx base]
       (d/transact! conn (tx->edn (:refs vocab) tx)))))
