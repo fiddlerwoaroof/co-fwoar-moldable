@@ -32,6 +32,7 @@
             [co.fwoar.moldable.live :as live]
             [co.fwoar.moldable.replay :as replay]
             [co.fwoar.moldable.route :as route]
+            [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.sheet :as sheet]
             [co.fwoar.moldable.toolbar :as toolbar]))
 
@@ -965,7 +966,9 @@
       ;; molding in place: the designer on a view, with the object in hand — the
       ;; address the inspector's "✎ design this view" link has, so it opens over the
       ;; UI that is showing (`set-aside!`)
-      "design"   (do (dom/navigate! (str (dom/ui-href (str "view:" (plain a))) "?design=1&object=" (enc (str (plain b)))))
+      ;; (with a type, the third: a new view of that kind, begun from a prompt — the
+      ;; "+ view" link's address)
+      "design"   (do (dom/navigate! (str (dom/ui-href (str "view:" (plain a))) (routes/design-query (plain b) (plain c))))
                      (done false))
       ;; a link that presents the object goes where it links (a section of the page)
       "navigate" (do (when-let [o (object a)]
