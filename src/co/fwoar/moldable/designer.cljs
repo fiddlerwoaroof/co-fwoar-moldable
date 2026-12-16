@@ -281,14 +281,20 @@
   []
   (designing/slot-refs (:slots (relations))))
 
+(defn- pane-holds
+  "What the pane shown holds for a command's argument: the value of the field that
+  carries its name (designing/held-as), or nil."
+  [argument]
+  (some-> ($ (str "#ud-pane [data-live=\"" argument "\"]")) .-value))
+
 (defn- run-source!
-  "Run the query in the Sources pane as a table (only one with no inputs: one fed
+  "Run a query of the Sources pane's as a table (only one with no inputs: one fed
   from the state has nothing to run on here)."
-  []
+  [query inputs]
   (let [out ($ "#ud-src-out")
-        q   (some-> ($ "#ud-src-query") .-value str/trim)]
+        q   (str/trim (str query))]
     (when (and out (seq q))
-      (if (seq (str/trim (.-value ($ "#ud-src-inputs"))))
+      (if (seq (str/trim (str inputs)))
         (dom/html! out "<p class=\"ud-doc\">Fed by inputs: try it on the canvas.</p>")
         (do (dom/html! out "<span class=\"mono g-status\">querying…</span>")
             (-> (dom/render-into! out q "table")
@@ -385,7 +391,7 @@
   (case (frame "pane")
     "sources" (let [cur (first (filter #(= (frame "shown") (first %)) (:sources (relations))))]
                 (when (and cur (str/blank? (nth cur 2)))
-                  (run-source!)))
+                  (run-source! (pane-holds "query") (pane-holds "inputs"))))
     "dig"     (when (and (nil? (:dig @ud)) (seq (slot-refs)))
                 (dig! (second (first (slot-refs))) []))
     nil))
@@ -649,18 +655,11 @@
         (then-select (apply! [["move-node" path grand at]]) (conj grand at))))))
 
 (defn- set-prop!
-  "Give a property of the selected node the value a control holds (`at`: the
-  :edit whose view holds it — a number where the control is one's; nothing
-  clears it)."
-  [prop v at]
+  "Give a property of the selected node a value (a number where the property is
+  one; nothing clears it)."
+  [prop v]
   (when-let [n (selected-node)]
-    ;; (the element that holds the value: `at` itself where it carries the :edit's
-    ;; command, else the one inside the :edit's wrapper)
-    (let [control (if (and at (dom/matches? at "[data-live]")) at (or ($ at "[data-live]") at))]
-      (apply! [["set-prop" (get n "path") prop
-                (cond (= "" v) nil
-                      (and control (= "number" (.-type control))) (js/Number v)
-                      :else v)]]))))
+    (apply! [["set-prop" (get n "path") prop (designing/prop-value (:vocab @ud) (get n "tag") prop v)]])))
 
 (def ^:private edits
   "The designer's edits: name -> [what it does, its arguments, (fn [args at])].
@@ -683,7 +682,7 @@
                                  (frame! "selected" nil)
                                  (apply! [["remove-node" path]])))]
      "design-set-prop"      ["Set a property of the selected component" ["property" "value"]
-                             (fn [[prop value] at] (set-prop! (str (plain prop)) (text value) at))]
+                             (fn [[prop value] _] (set-prop! (str (plain prop)) (text value)))]
      "design-set-text"      ["Set the selected component's text" ["value"]
                              (fn [[value] _]
                                (when-let [n (selected-node)]
@@ -694,28 +693,28 @@
                              (fn [[command] _]
                                (frame! "selected" nil)
                                (apply! [(vec (plain command))]))]
-     "design-source-apply"  ["Add the source the Sources pane holds, or change it" []
-                             (fn [_ _]
-                               (let [name (str/trim (.-value ($ "#ud-src-name")))]
-                                 (.then (apply! [["set-source" name (.-value ($ "#ud-src-query")) (.-value ($ "#ud-src-inputs"))]])
+     "design-source-apply"  ["Add the source the Sources pane holds, or change it" ["name" "query" "inputs"]
+                             (fn [[name query inputs] _]
+                               (let [name (str/trim (text name))]
+                                 (.then (apply! [["set-source" name (text query) (text inputs)]])
                                         (fn [ok?] (when ok? (frame! "shown" name) (refresh!))))))]
-     "design-source-run"    ["Run the query the Sources pane holds" [] (fn [_ _] (run-source!))]
+     "design-source-run"    ["Run the query the Sources pane holds" ["query" "inputs"]
+                             (fn [[query inputs] _] (run-source! (text query) (text inputs)))]
      "design-source-remove" ["Remove the source shown" []
                              (fn [_ _]
                                (let [name (not-empty (frame "shown"))]
                                  (frame! "shown" nil)
                                  (apply! [["remove-source" name]])))]
-     "design-dig"           ["Dig from the object named" []
-                             (fn [_ _]
-                               (let [ref (str/trim (.-value ($ "#ud-dig-ref")))]
+     "design-dig"           ["Dig from the object named" ["object"]
+                             (fn [[ref] _]
+                               (let [ref (str/trim (text ref))]
                                  (when (seq ref) (dig! ref []))))]
-     ;; (the reference followed is what the gadget shows: its attribute, its direction)
-     "design-dig-into"      ["Dig into what a reference leads to" ["object"]
-                             (fn [[ref] at]
-                               (dig! (str (plain ref))
-                                     (conj (vec (get-in @ud [:dig :steps]))
-                                           {"attr" (dom/data at "dig-attr") "dir" (dom/data at "dig-dir")
-                                            "title" (.-textContent at) "ref" (str (plain ref))})))]
+     "design-dig-into"      ["Dig into what a reference leads to" ["object" "attribute" "direction"]
+                             (fn [[ref attr dir] _]
+                               (let [ref (str (plain ref)) attr (str (plain attr)) dir (str (plain dir))]
+                                 (dig! ref (conj (vec (get-in @ud [:dig :steps]))
+                                                 {"attr" attr "dir" dir "ref" ref
+                                                  "title" (designing/title-of (get-in @ud [:dig :data]) attr dir ref)}))))]
      "design-dig-back"      ["Go back along the path dug" ["steps"]
                              (fn [[n] _]
                                (let [n     (js/Number (plain n))
@@ -723,8 +722,8 @@
                                  (dig! (if (zero? n) (get-in @ud [:dig :root]) (get (peek steps) "ref")) steps)))]
      "design-dig-source"    ["Make the path to an attribute a source" ["attribute" "direction" "from"]
                              (fn [[attr dir from] _] (dig-source! (str (plain attr)) (str (plain dir)) (str (plain from))))]
-     "design-slot-add"      ["Add the slot named in the State pane" []
-                             (fn [_ _] (apply! [["set-slot" (str/trim (.-value ($ "#ud-slot-new"))) ""]]))]
+     "design-slot-add"      ["Add the slot named in the State pane" ["slot"]
+                             (fn [[slot] _] (apply! [["set-slot" (str/trim (text slot)) ""]]))]
      "design-slot-remove"   ["Remove a slot" ["slot"]
                              (fn [[slot] _] (apply! [["remove-slot" (str (plain slot))]]))]
      ;; the object in hand kept as what the slot starts with (a view's example)
@@ -739,8 +738,8 @@
                              (fn [[slot type] _] (apply! [["set-slot-type" (str (plain slot)) (text type)]]))]
      "design-key"           ["Set the document's commands, translators or types" ["key" "value"]
                              (fn [[k value] _] (apply! [["set-key" (str (plain k)) (text value)]]))]
-     "design-edn-apply"     ["Take the EDN pane's text as the document" []
-                             (fn [_ _] (apply! [["replace" (.-value ($ "#ud-edn"))]]))]
+     "design-edn-apply"     ["Take the EDN pane's text as the document" ["document"]
+                             (fn [[document] _] (apply! [["replace" (text document)]]))]
      ;; a proposal accepted is one undoable change, like any other
      "design-accept"        ["Accept the model's proposal" []
                              (fn [_ _]
@@ -759,8 +758,8 @@
                                (swap! ud dissoc :proposal)
                                (draw!))]
      ;; (the prompt is a gadget: submitted, its form issues this with what it holds)
-     "design-ask"           ["Ask the model chosen for the change the prompt holds" ["request"]
-                             (fn [[request] _] (ask! (str/trim (str (plain request)))))]}))
+     "design-ask"           ["Ask the model chosen for the change the prompt holds" ["request" "model"]
+                             (fn [[request model] _] (ask! (str/trim (str (plain request))) (text model)))]}))
 
 (def ^:private edit-commands
   "The designer's edits as commands of its table: each a gadget's own
@@ -803,53 +802,52 @@
 
 (defn- ask!
   "Have a model answer a request with commands; show what comes back as a proposal."
-  [request]
+  [request model]
   (when (and (seq request) (not (true? (frame "asking"))))
-    (let [model (some-> ($ "#ud-model") .-value)]
-      (frame! "asking" true)
-      (swap! ud dissoc :proposal)
-      ;; (the frame draws Ask disabled while one is under way)
-      (status! (str "asking " (or (not-empty model) "the model") "…") false)
-      (-> (dom/post-json (dom/api "ui-prompt")
-                         {:source (:source @ud) :prompt request :model model
-                          :selected (selected) :state (or (:given @ud) {})
-                          :history (vec (take-last 8 (:history @ud)))})
-          (.then
-           (fn [out]
-             (cond
-               (not (here?)) nil
-               (get out "error")
-               (do (remember! request out (str "could not be used: " (get out "error")))
-                   (draw!)
-                   (status! (str "the model's answer could not be applied: " (get out "error")) true))
-               (empty? (get out "commands"))
-               (do (remember! request out "no change proposed")
-                   (draw!) (status! "the model proposed no change" true))
-               ;; prompt first: what was asked for from nothing is simply taken (it can
-               ;; be undone, or asked for again); later answers are proposals as usual
-               (:take-next? @ud)
-               (do (remember! request out "taken")
-                   (frame! "selected" nil)
-                   (swap! ud (fn [{:keys [source] :as m}]
-                               (-> m
-                                   (update :undo conj source)
-                                   (assoc :redo [] :source (get out "source") :draft out :take-next? false))))
-                   (draw!)
-                   ;; what the server found amiss in what it drew (a query that finds nothing) is said
-                   (if-let [advice (get out "advice")]
-                     (status! (str (count (get out "commands")) " change(s) made, but " advice) true)
-                     (status! (str (count (get out "commands")) " change(s) made — ask for more, or save") false)))
-               :else
-               (do (remember! request out pending)
-                   (swap! ud assoc :proposal out)
-                   (draw!)
-                   (if-let [advice (get out "advice")]
-                     (status! (str "a proposal: accept or discard — but " advice) true)
-                     (status! "a proposal: accept or discard" false))))))
-          (.catch (fn [e] (remember! request nil (str "failed: " (.-message e))) (status! (.-message e) true)))
-          (.finally (fn []
-                      (frame! "asking" false)
-                      (draw-frame!)))))))
+    (frame! "asking" true)
+    (swap! ud dissoc :proposal)
+    ;; (the frame draws Ask disabled while one is under way)
+    (status! (str "asking " (or (not-empty model) "the model") "…") false)
+    (-> (dom/post-json (dom/api "ui-prompt")
+                       {:source (:source @ud) :prompt request :model model
+                        :selected (selected) :state (or (:given @ud) {})
+                        :history (vec (take-last 8 (:history @ud)))})
+        (.then
+         (fn [out]
+           (cond
+             (not (here?)) nil
+             (get out "error")
+             (do (remember! request out (str "could not be used: " (get out "error")))
+                 (draw!)
+                 (status! (str "the model's answer could not be applied: " (get out "error")) true))
+             (empty? (get out "commands"))
+             (do (remember! request out "no change proposed")
+                 (draw!) (status! "the model proposed no change" true))
+             ;; prompt first: what was asked for from nothing is simply taken (it can
+             ;; be undone, or asked for again); later answers are proposals as usual
+             (:take-next? @ud)
+             (do (remember! request out "taken")
+                 (frame! "selected" nil)
+                 (swap! ud (fn [{:keys [source] :as m}]
+                             (-> m
+                                 (update :undo conj source)
+                                 (assoc :redo [] :source (get out "source") :draft out :take-next? false))))
+                 (draw!)
+                 ;; what the server found amiss in what it drew (a query that finds nothing) is said
+                 (if-let [advice (get out "advice")]
+                   (status! (str (count (get out "commands")) " change(s) made, but " advice) true)
+                   (status! (str (count (get out "commands")) " change(s) made — ask for more, or save") false)))
+             :else
+             (do (remember! request out pending)
+                 (swap! ud assoc :proposal out)
+                 (draw!)
+                 (if-let [advice (get out "advice")]
+                   (status! (str "a proposal: accept or discard — but " advice) true)
+                   (status! "a proposal: accept or discard" false))))))
+        (.catch (fn [e] (remember! request nil (str "failed: " (.-message e))) (status! (.-message e) true)))
+        (.finally (fn []
+                    (frame! "asking" false)
+                    (draw-frame!))))))
 
 ;; ----------------------------------------------------------------- drag and drop
 ;;

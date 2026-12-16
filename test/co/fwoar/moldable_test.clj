@@ -1933,11 +1933,11 @@
             none  (designing/sources-html (:sources rel) nil)]
         (is (str/starts-with? shown (str "<div class=\"ud-list\"><button data-source=\"people\" data-command=\"[&quot;design-source&quot;,&quot;people&quot;]\" class=\"active\">people</button>"
                                          "<button data-source=\"\" data-command=\"[&quot;design-source&quot;,&quot;&quot;]\">＋ new</button></div>")))
-        (is (str/includes? shown "<input id=\"ud-src-name\" value=\"people\" readonly placeholder=\"works\" />"))
+        (is (str/includes? shown "<input id=\"ud-src-name\" data-live=\"name\" value=\"people\" readonly placeholder=\"works\" />"))
         (is (str/includes? shown ">[:find ?p]</textarea>"))
         (is (str/includes? shown " class=\"ud-primary\">Apply</button>"))
         (is (str/includes? shown "class=\"ud-danger\">remove</button>"))
-        (is (str/includes? none "<input id=\"ud-src-name\" value=\"\" placeholder=\"works\" />") "no source shown: a new one")
+        (is (str/includes? none "<input id=\"ud-src-name\" data-live=\"name\" value=\"\" placeholder=\"works\" />") "no source shown: a new one")
         (is (str/includes? none " class=\"ud-primary\">Add</button>"))
         (is (not (str/includes? none "remove</button>"))))
       (let [html (designing/state-html (:slots (designing/relations draft vocab nil {"who" "p:1"})) (:keys rel) ["entity" "person"])]
@@ -2003,14 +2003,14 @@
           (is (str/includes? html "<button data-move=\"-1\" data-command=\"[&quot;design-move&quot;,-1]\" title=\"Move earlier\">")))
         (let [html (designing/dig-html (:dug rel) (:attributes rel) [["object" "\"p:1\"" "person" true nil]])]
           (is (str/includes? html "value=\"p:1\" /><datalist id=\"ud-dig-refs\"><option value=\"p:1\">object</option></datalist>"))
-          (is (str/includes? html "<button class=\"ud-dig-go\" data-dig-go=\"p:2\" data-command=\"[&quot;design-dig-into&quot;,&quot;p:2&quot;]\" data-dig-attr=\":person/name\" data-dig-dir=\"out\" title=\"dig into p:2\">Byron</button>"))
+          (is (str/includes? html "<button class=\"ud-dig-go\" data-dig-go=\"p:2\" data-command=\"[&quot;design-dig-into&quot;,&quot;p:2&quot;,&quot;:person/name&quot;,&quot;out&quot;]\" data-dig-attr=\":person/name\" data-dig-dir=\"out\" title=\"dig into p:2\">Byron</button>"))
           (is (str/includes? html " <span class=\"ud-doc\">3</span>") "more values than shown")
           (is (str/includes? html "＋ this</button>") "the slot that holds where it began")
           (is (str/includes? html " → <code>:person/born</code> <button data-dig-back=\"1\""))
           (is (not (str/includes? html "Points at it"))))
         (is (str/includes? (designing/dig-html [[nil nil nil [] [] nil false]] [] []) "<datalist id=\"ud-dig-refs\"></datalist>") "nothing dug: the box to begin")
-        (is (= (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">{:ui/title &quot;t&quot;}</textarea>"
-                    "<div class=\"ud-actions\"><button data-edn-apply data-command=\"[&quot;design-edn-apply&quot;]\" class=\"ud-primary\">Apply</button></div>")
+        (is (= (str "<textarea id=\"ud-edn\" data-live=\"document\" rows=\"28\" spellcheck=\"false\">{:ui/title &quot;t&quot;}</textarea>"
+                    "<div class=\"ud-actions\"><button data-edn-apply data-accept-command=\"[&quot;design-edn-apply&quot;]\" class=\"ud-primary\">Apply</button></div>")
                (designing/edn-html (:text rel))))))
     (testing "the designer's frame is the framework's document `designer` (ticket:100782d4): drawn from the state the designer holds, each pane following its relation on the pane itself"
       (let [doc  (ui/parse (get (builtin/documents) "designer"))
@@ -2023,7 +2023,7 @@
         (is (not-any? #(ui/browser-only? (ui/parse %) {}) (vals (dissoc (builtin/documents) "designer")))
             "the framework's other documents are drawn natively")
         (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div class=\"ud-head\"><strong class=\"ud-name\">zz</strong><span id=\"ud-status\" class=\"mono\">saved</span>"))
-        (is (str/includes? html "<select id=\"ud-model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
+        (is (str/includes? html "<select id=\"ud-model\" data-live=\"model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
         (is (str/includes? html "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div><div class=\"ud-body\"><aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div><h3>Components</h3>"))
         (is (str/includes? html "<section class=\"ud-canvas\"><div id=\"ud-canvas\" class=\"ud-designing\"></div></section>"))
         (is (str/includes? html "<button data-pane=\"node\" data-command=\"[&quot;design-pane&quot;,&quot;node&quot;]\" class=\"active\">Component</button>"))
