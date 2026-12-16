@@ -220,6 +220,19 @@
   [{:keys [table] :as env}]
   (vec (sort (remove #(enabled? env %) (keys (get table "commands"))))))
 
+(defn withheld
+  "The commands of the table this session may not run for want of an operation ->
+  {name why}, in words: what a control that stays in its place though disabled (a menu's
+  entry) says of itself. One whose :when does not hold just now is not among them."
+  [{:keys [table ops]}]
+  (let [held (or ops (get table "ops"))]
+    (into {}
+          (for [[n cmd] (when held (get table "commands"))
+                :let [lacks (when (map? cmd) (remove (set held) (get cmd "ops")))]
+                :when (seq lacks)]
+            [n (str "Not allowed here: it needs " (str/join " and " (map #(str "“" % "”") lacks))
+                    ", which this connection was not given.")]))))
+
 (defn tests-commands?
   "Does a command of the table have a :when for the server to answer?"
   [table]

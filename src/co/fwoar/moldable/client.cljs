@@ -967,6 +967,10 @@
                       (dom/navigate! (str (dom/ui-href name) "?design=1"))
                       (pointer-doc! "a UI's name is letters, digits, - and _"))
                     (done false))
+      "design-shown" (do (if-let [name (not-empty (str (:name @rt)))]
+                           (dom/navigate! (str (dom/ui-href name) "?design=1"))
+                           (pointer-doc! "there is no view here to design"))
+                         (done false))
       ;; … and on a new one a model is to draft from what was asked for: named from
       ;; the request's first words, a name no UI has yet. (The designer shows the
       ;; models and asks nothing until one is chosen.)
