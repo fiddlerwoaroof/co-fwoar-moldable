@@ -14,9 +14,8 @@
   (:require [co.fwoar.moldable.json :as json]
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as g]
-            [co.fwoar.moldable.db :as d])
-  #?(:clj (:import (java.net URLEncoder)
-                   (java.nio.charset StandardCharsets))))
+            [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.platform :as platform]))
 
 (defn href "An object's address, by its ref: the application's (the host's :href)." [ref] ((:href @g/host) ref))
 
@@ -34,16 +33,10 @@
       (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")
       (str/replace "\"" "&quot;") (str/replace "'" "&#39;")))
 
-(defn- enc
+(def url-encode
   "A string as one URL component, as the viewer's encodeURIComponent writes it:
   everything but letters, digits and - _ . ! ~ * ' ( ) escaped."
-  [s]
-  #?(:clj (-> (URLEncoder/encode (str s) StandardCharsets/UTF_8)
-              ;; URLEncoder writes a space as + and escapes ! ' ( ) ~, which encodeURIComponent leaves
-              (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
-              (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))
-     :cljs (js/encodeURIComponent (str s))))
-(defn url-encode "A string as one URL component." [s] (enc s))
+  platform/encode-component)
 
 (defn- ns-color
   "The colour a graph draws a node of this namespace in: the application's (the
@@ -773,8 +766,8 @@
   [src inputs view]
   (if-let [f (:explorer-href @g/host)]
     (f src inputs view)
-    (str "/graph?q=" (enc src)
-         (when (seq inputs) (str "&in=" (enc (str "=" (g/print-form (vec inputs))))))
+    (str "/graph?q=" (url-encode src)
+         (when (seq inputs) (str "&in=" (url-encode (str "=" (g/print-form (vec inputs))))))
          (when (not= view "table") (str "&view=" view)))))
 
 (defn block

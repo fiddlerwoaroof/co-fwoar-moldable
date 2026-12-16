@@ -17,7 +17,7 @@
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
-            [co.fwoar.moldable.cut :as cut]
+            [co.fwoar.moldable.recording :as recording]
             [co.fwoar.moldable.graph :as mg]
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.json :as mjson]
@@ -399,9 +399,9 @@
           (binding [mg/*granted* (merge mg/*granted* grant)]
             (if draw?
               (some-> (ui/view-drawing snapshot doc (opts *given*) (str object) (str view) as) answer)
-              (let [rec (cut/recording snapshot *given*)]
+              (let [rec (recording/recording snapshot *given*)]
                 (when-let [made (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) (str object) (str view) as)]
-                  (let [data (cut/data rec)]
+                  (let [data (recording/data rec)]
                     (if (get data "problem")
                       (answer made)
                       (let [texts (component-texts)

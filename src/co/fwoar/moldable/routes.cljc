@@ -20,10 +20,11 @@
     ;=> {:command \"show-ui\" :params {\"name\" \"browse\"}}
     (path-for (compile-routes routes) \"show-ui\" {\"name\" \"browse\"})
     ;=> {:path \"/ui/browse\" :history nil}"
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [co.fwoar.moldable.platform :as platform]))
 
 (defn- index-of [s x from]
-  #?(:clj (.indexOf ^String s ^String x (int from)) :cljs (.indexOf s x from)))
+  (or (str/index-of s x from) -1))
 
 ;; ---------------------------------------------------------------- the table
 
@@ -94,21 +95,13 @@
   ;; the first route that fits is the one taken, whether or not it has a name
   (first (some (fn [{:keys [parts]}] (when (fits parts path) [(own-key parts)])) table)))
 
-(defn- encode-component
-  "A piece of an address, percent-encoded as a browser's encodeURIComponent does."
-  [s]
-  #?(:cljs (js/encodeURIComponent s)
-     :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
-               (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
-               (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~"))))
-
 (defn- encode
   "A caught value as it is written in an address: each part between slashes
   encoded, a namespace's colon left as it is."
   [v rest?]
-  (let [enc (fn [s] (str/replace-first (encode-component s) "%3A" ":"))]
+  (let [enc (fn [s] (str/replace-first (platform/encode-component s) "%3A" ":"))]
     (if rest?
-      (str/join "/" (map-indexed (fn [i part] (if (zero? i) (enc part) (encode-component part)))
+      (str/join "/" (map-indexed (fn [i part] (if (zero? i) (enc part) (platform/encode-component part)))
                                  (str/split (str v) #"/")))
       (enc (str v)))))
 
@@ -135,15 +128,15 @@
   view should show. One address, said once: the inspector's links, the browser's
   `design` effect and the one a native port's core hands it all have it."
   [object presents]
-  (str "?design=1&object=" (encode-component (str object))
+  (str "?design=1&object=" (platform/encode-component (str object))
        (when (seq (str presents))
-         (str "&presents=" (encode-component (str presents)) "&first=prompt"))))
+         (str "&presents=" (platform/encode-component (str presents)) "&first=prompt"))))
 
 (defn design-address
   "Where a view is designed in an application served at the root: /ui/view:<tag>
   and `design-query` (the browser's host says its own for the path)."
   [view object presents]
-  (str "/ui/view:" (encode-component (str view)) (design-query object presents)))
+  (str "/ui/view:" (platform/encode-component (str view)) (design-query object presents)))
 
 ;; ------------------------------------------------ what is being shown
 

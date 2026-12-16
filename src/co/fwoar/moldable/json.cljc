@@ -34,9 +34,8 @@
     nil         `null`
 
   Anything else throws: a drawing that holds it would differ by platform."
-  (:require [clojure.string :as str]))
-
-(defn- code [s i] #?(:clj (int (.charAt ^String s (int i))) :cljs (.charCodeAt s i)))
+  (:require [clojure.string :as str]
+            [co.fwoar.moldable.platform :as platform]))
 
 (def ^:private hex "0123456789abcdef")
 
@@ -53,7 +52,7 @@
     (loop [i 0, out ["\""]]
       (if (>= i n)
         (str/join (conj out "\""))
-        (let [c (code s i)]
+        (let [c (platform/code-at s i)]
           (cond
             (= c 34) (recur (inc i) (conj out "\\\""))
             (= c 92) (recur (inc i) (conj out "\\\\"))
@@ -64,38 +63,10 @@
             (= c 9)  (recur (inc i) (conj out "\\t"))
             (< c 32) (recur (inc i) (conj out (u-escape c)))
             ;; a pair is two characters of the text, written as they are
-            (and (high-surrogate? c) (< (inc i) n) (low-surrogate? (code s (inc i))))
+            (and (high-surrogate? c) (< (inc i) n) (low-surrogate? (platform/code-at s (inc i))))
             (recur (+ i 2) (conj out (subs s i (+ i 2))))
             (or (high-surrogate? c) (low-surrogate? c)) (recur (inc i) (conj out (u-escape c)))
             :else (recur (inc i) (conj out (subs s i (inc i))))))))))
-
-#?(:clj
-   (defn- write-double
-     "A double as JavaScript's Number::toString prints it: plain digits from 1e-6
-  up to 1e21, an exponent (`e+21`, `e-7`) beyond."
-     [^double d]
-     (cond
-       (or (Double/isNaN d) (Double/isInfinite d)) "null"
-       (zero? d) "0"
-       :else
-       (let [b   (BigDecimal. (Double/toString d))
-             a   (Math/abs d)
-             neg (when (neg? d) "-")]
-         (if (and (>= a 1e-6) (< a 1e21))
-           (.toPlainString (.stripTrailingZeros b))
-           (let [u      (.unscaledValue (.stripTrailingZeros (.abs b)))
-                 digits (str u)
-                 ;; the value is 0.d1d2… × 10^(exp+1): exp is the exponent of its first digit
-                 exp    (- (dec (count digits)) (.scale (.stripTrailingZeros (.abs b))))]
-             (str neg (subs digits 0 1) (when (> (count digits) 1) (str "." (subs digits 1)))
-                  "e" (if (neg? exp) "-" "+") (Math/abs (long exp)))))))))
-
-(defn- write-number [x]
-  #?(:clj  (cond
-             (or (integer? x) (instance? java.math.BigInteger x)) (str x)
-             (ratio? x) (write-double (double x))
-             :else (write-double (double x)))
-     :cljs (if (js/isFinite x) (str x) "null")))
 
 (defn- key-text [k]
   (cond
@@ -103,7 +74,7 @@
     (keyword? k) (subs (str k) 1)
     (symbol? k)  (str k)
     (nil? k)     "null"
-    (number? k)  (write-number k)
+    (number? k)  (platform/number-json k)
     (boolean? k) (str k)
     :else (throw (ex-info "json: a map's key must be a string, a keyword, a symbol or a number" {:key k}))))
 
@@ -115,7 +86,7 @@
     (nil? x)     "null"
     (string? x)  (write-string x)
     (boolean? x) (str x)
-    (number? x)  (write-number x)
+    (number? x)  (platform/number-json x)
     (keyword? x) (write-string (name x))
     (symbol? x)  (write-string (str x))
     (map? x)     (let [entries (map (fn [[k v]] [(key-text k) v]) x)
@@ -125,8 +96,5 @@
     (or (sequential? x) (coll? x)) (str "[" (str/join "," (map write x)) "]")
     (uuid? x)    (write-string (str x))
     (char? x)    (write-string (str x))
-    (inst? x)    (write-string #?(:clj  (.format (.withZone (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
-                                                            java.time.ZoneOffset/UTC)
-                                                 (java.time.Instant/ofEpochMilli (inst-ms x)))
-                                  :cljs (.toISOString x)))
-    :else (throw (ex-info "json: a value that cannot be written" {:value #?(:clj (str (class x)) :cljs (str (type x)))}))))
+    (inst? x)    (write-string (platform/instant-text x))
+    :else (throw (ex-info "json: a value that cannot be written" {:value (platform/type-name x)}))))

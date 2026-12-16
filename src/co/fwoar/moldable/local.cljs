@@ -22,6 +22,7 @@
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.dom :as dom]
             [co.fwoar.moldable.files]
+            [co.fwoar.moldable.snapshot :as sent]
             [co.fwoar.moldable.ui :as ui]
             [shadow.cljs.modern :refer [js-await]]))
 
@@ -57,7 +58,7 @@
            :else
            (do (when-let [^js f (.-frame out)]
                  (reset! frame {:stamp   (.-stamp out)
-                                :library (ui/load-library (.-library f))
+                                :library (sent/load-library (.-library f))
                                 :schema  (js->clj (.-schema f))}))
                (let [{:keys [library schema]} @frame
                      ^js snap (.-snapshot out)

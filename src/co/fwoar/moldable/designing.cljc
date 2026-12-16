@@ -13,7 +13,7 @@
 
   Plain string code, portable: what draws here in the browser can draw on a
   server."
-  (:require #?(:clj [clojure.edn :as edn] :cljs [cljs.reader :as edn])
+  (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.ui :as ui]))
@@ -110,8 +110,8 @@
   where it writes none."
   [text]
   (when-let [t (re-matches #"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*" (str text))]
-    (let [n #?(:clj (Double/parseDouble (second t)) :cljs (js/Number (second t)))]
-      #?(:clj (if (and (== n (Math/rint n)) (< (Math/abs n) 1e15)) (long n) n) :cljs n))))
+    (let [n (double (parse-double (second t)))]
+      (if (and (== n (Math/floor n)) (< (Math/abs n) 1e15)) (long n) n))))
 
 (defn prop-value
   "What was typed (`text`) for a property of the component called `tag`, as the edit
