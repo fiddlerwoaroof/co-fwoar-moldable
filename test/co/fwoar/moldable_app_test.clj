@@ -379,6 +379,28 @@
       (is (= 200 (:status ((app/handler root {:anonymous #{}}) {:request-method :get :uri "/" :headers {}}))))
       (is (= 200 (:status ((app/handler root {:auth? false}) {:request-method :post :uri "/api/ui-save" :body (json/write-str save)})))))))
 
+(deftest an-act-caveat-is-exactly-what-it-lists
+  ;; a token made of a plan (`act`): it does each listed act to its object and nothing
+  ;; else — no other object, no other act, nothing that names no act — and no `allowed-ops`
+  ;; is opened by it, since it holds only of what it lists
+  (let [root   (temp-dir)
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        plan   (cap/attenuate keeper full ["allow edit" (str "act " (cap/act-item "write" "wiki/a.md") "," (cap/act-item "stage" "x,y"))])
+        t      (cap/decode keeper plan)
+        may?   (fn [ctx] (and (cap/authentic? keeper t) (cap/permits? t (merge {:op "edit"} ctx))))]
+    (is (may? {:act "write" :ref "wiki/a.md"}))
+    (is (may? {:act "stage" :ref "x,y"}) "a comma in a ref is escaped as a ref caveat escapes it")
+    (is (not (may? {:act "write" :ref "wiki/b.md"})) "another object")
+    (is (not (may? {:act "edit" :ref "wiki/a.md"})) "another act on the same object")
+    (is (not (may? {:act "write" :ref "libs/x.clj"})))
+    (is (not (may? {:ref "wiki/a.md"})) "a request that names no act")
+    (is (not (may? {:act "write" :ref "wiki/a.md" :op "read"})) "the operation is still the token's")
+    (is (= ["edit"] (cap/allowed-ops keeper (:caveats t))) "the operations it leaves open, ignoring what it is of")
+    (let [narrower (cap/decode keeper (cap/attenuate keeper plan [(str "act " (cap/act-item "write" "wiki/a.md"))]))]
+      (is (cap/permits? narrower {:op "edit" :act "write" :ref "wiki/a.md"}))
+      (is (not (cap/permits? narrower {:op "edit" :act "stage" :ref "x,y"})) "narrowed again, by its holder"))))
+
 (deftest a-project-is-given-what-it-takes-to-run-it
   (let [root (temp-dir)]
     (is (= ["deps.edn" ".gitignore"] (run/init-project! root)))

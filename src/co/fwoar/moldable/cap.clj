@@ -27,6 +27,15 @@
                             owns or under one (own/…): what is kept apart from its
                             holder — others' work of a kind — and the part of it
                             that is its own
+    act <act>=<ref>[,<act>=<ref>...]
+                            the request is to do one of these things to one of
+                            these objects: its context names what it does (:act, a
+                            word of the application's: write, edit, stage …) and
+                            to what (:ref), and the pair is listed (the ref written
+                            as a `ref` caveat writes it). A request that names no
+                            act is refused, as one that names no object is by `ref`:
+                            a token carrying it does exactly what it lists — a plan
+                            made a capability (a world's, wiki.frame-write)
     mode <word>             always holds; for the application to read
     before <instant>        the time is before this (ISO-8601, e.g. 2026-12-31T00:00:00Z)
     endpoint <id>           the request came over Iroh from this endpoint (the id
@@ -170,6 +179,12 @@
   [r]
   (-> (str r) (str/replace "%" "%25") (str/replace "," "%2C")))
 
+(defn act-item
+  "What an `act` caveat lists for doing `act` to `ref`: act=ref, the ref written as a
+  `ref` caveat writes it."
+  [act ref]
+  (str act "=" (ref-item ref)))
+
 (defn- list-of [s] (set (remove #(= "" %) (map str/trim (str/split s #",")))))
 
 (defn- confined?
@@ -186,10 +201,11 @@
   :spend}? A
   caveat about something the request does not involve (an ns caveat on a read)
   holds — except `ref`, which holds only for a request that names a page it
-  lists, and `confine`, only for one that names an object: a page-limited token,
-  or one kept from part of the graph, must not open the routes that serve
+  lists, `confine`, only for one that names an object, and `act`, only for one
+  that names what it does and to what: a page-limited token, one kept from part of
+  the graph, or one made of a plan, must not open the routes that serve
   everything."
-  [caveat {:keys [op ns model ref now endpoint spend]}]
+  [caveat {:keys [op ns model ref act now endpoint spend]}]
   (let [[kind arg] (str/split caveat #"\s+" 2)
         arg (or arg "")]
     (case kind
@@ -198,6 +214,7 @@
       "model"  (or (nil? model) (contains? (list-of arg) model))
       "ref"    (boolean (and ref (contains? (list-of arg) (ref-item ref))))
       "confine" (boolean (and ref (confined? arg (ref-item ref))))
+      "act"    (boolean (and act ref (contains? (list-of arg) (act-item act ref))))
       "before" (try (.isBefore ^Instant (or now (Instant/now)) (Instant/parse (str/trim arg)))
                     (catch Exception _ false))
       "endpoint" (boolean (and endpoint (= (str/trim arg) endpoint)))
@@ -224,7 +241,7 @@
   ([keeper caveats] (allowed-ops keeper caveats nil))
   ([{:keys [ops]} caveats ctx]
    (let [general (remove #(or (str/starts-with? % "before ") (str/starts-with? % "ref ")
-                              (str/starts-with? % "confine ")) caveats)]
+                              (str/starts-with? % "confine ") (str/starts-with? % "act ")) caveats)]
      (filterv (fn [op] (every? #(holds? % (assoc ctx :op op)) general)) ops))))
 
 ;; ------------------------------------------------------------------------ CLI
