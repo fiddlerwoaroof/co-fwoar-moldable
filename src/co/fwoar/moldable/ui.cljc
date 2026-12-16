@@ -2724,7 +2724,7 @@
 (def ^:private own-options
   "The options of a drawing that are its own: what else it is given is for its
   capabilities (:given)."
-  [:library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :every-view? :versioned])
+  [:library :state :design? :designing? :cache :doc-key :cap-version :authority :stats :known-tokens :every-view? :versioned])
 
 ;; ------------------------------------------- what a drawing read, and its version
 ;;
@@ -3810,9 +3810,10 @@
   \"reuse\" true} in its place: the caller puts back the pane it has.
 
   An inspector's views but the one shown are left pending (`inspect-pane`); with
-  :every-view? each has its pane."
+  :every-view? each has its pane. With :designing? the tree is a designer's canvas (a
+  picture of the working copy): no view in it offers to be designed."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens every-view? versioned] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens every-view? designing? versioned] given :state :as opts}]
    (let [state    (state doc given)
          problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
@@ -3834,6 +3835,7 @@
                                 :design?  false
                                 :known-tokens known-tokens
                                 :every-view? every-view?
+                                :designing? designing?
                                 :doc      doc
                                 ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
                                 :disabled (delay (disabled-commands snapshot doc state library))
@@ -3937,8 +3939,9 @@
 
 (capability! :inspect
   "(fn [ref]) or (fn [ref type]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...] :problem (nil, or what is wrong as data: {\"kind\" \"missing\" \"ref\" \"message\"})} — the views that present its type, each drawable, and no way to draw anything else. A plain value (a marked string, \"=egg\") is inspected as a presentation of `type` — the value root where none is given — through the views that present that type: :value? is true of it."
-  (fn [{:keys [snapshot doc library design? every-view?] :as env}]
+  (fn [{:keys [snapshot doc library design? designing? every-view?] :as env}]
     (let [db       (:db snapshot)
+          design?  (or design? designing?)
           new-view (fn [type]
                      ;; a name no component has yet, for a new view of this type
                      ;; (not while designing: the canvas is not where one leaves to design another)
@@ -4409,6 +4412,10 @@
                     \"value-changed\" runs with the new value last (data-value-command),
                     marked as a plain value (\"=…\") where \"plain\" says so
                     (data-value-plain), as the browser's command loop marks it
+
+    \"outline\"       a tree to choose a row of: \"rows\" nested ({\"id\" \"title\" \"detail\"
+                    \"symbol\" \"children\"}), \"value\" the id of the one chosen;
+                    \"value-changed\" runs with the id last
 
   or, instead of a callback, \"live\": the name it provides what it holds under (a
   `live-name`), kept by the port while the gadget is shown and read when a command is
@@ -5923,6 +5930,11 @@
       (assoc (panes snapshot doc (assoc opts :library library :every-view? true))
              "title" title
              "args" args))))
+
+(defn edited-natively?
+  "Does a view edit a `kind` of value that a native port draws (`edit-panes`)?"
+  [library kind]
+  (boolean (when-let [[_ d] (editing library kind)] (drawn-natively? library d))))
 
 (defn edit-panes
   "The view that :edits a `kind` of value, as a pane tree (what a native port

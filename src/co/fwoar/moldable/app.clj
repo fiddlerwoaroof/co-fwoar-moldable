@@ -730,7 +730,7 @@
             (respond-json 200 (store/draft @snap (str (get @req "source" ""))
                                            (filter sequential? (get @req "commands"))
                                            (let [st (get @req "state")] (if (map? st) st {}))
-                                           nil))
+                                           nil (when (= "panes" (get @req "form")) :panes)))
             ;; a model's proposal for the working copy. The request names its model — the
             ;; one chosen in the picker beside the prompt: with none it is refused
             "/api/ui-prompt"

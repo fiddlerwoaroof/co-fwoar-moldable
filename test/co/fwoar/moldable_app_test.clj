@@ -832,3 +832,46 @@
         (let [known (collect (get tree "root"))]
           (is (string? (get-in tree ["root" "children" 1 "token"])))
           (is (true? (get-in (second (post "/api/ui-panes" {"name" "main" "state" {} "known" known})) ["root" "reuse"])) "and all it is in"))))))
+
+(deftest a-working-copy-is-drawn-as-panes-for-a-native-designer
+  ;; ticket:6c6427bb: the same draft, its canvas and its properties as pane trees
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        post (fn [uri b] (let [r (h {:request-method :post :uri uri :body (json/write-str b)})]
+                           (is (= 200 (:status r)))
+                           (json/read-str (:body r))))
+        text (pr-str '{:ui/title "T"
+                       :ui/state {:who nil}
+                       :ui/sources {:all {:query [:find ?e :where [?e :object/id]]}}
+                       :ui/layout [:stack [:heading {:level 2} "Hello"] [:list {:source :all}]
+                                   [:inspector {:slot :who}]
+                                   [:acceptor {:type "text" :as :t}]]})
+        ask  (fn [form] (post "/api/ui-draft" (cond-> {"source" text "commands" [] "state" {}} form (assoc "form" form))))
+        html (ask nil)
+        out  (ask "panes")
+        edit (fn [path prop] (or (get-in out ["fields" path prop]) (get-in out ["editors" path prop])))]
+    (is (= "panes" (get out "form")))
+    (is (not (contains? out "html")))
+    (is (= (dissoc html "html" "editors" "fields" "tested") (dissoc out "form" "root" "editors" "fields" "tested"))
+        "all else is what the browser is answered")
+    (testing "the canvas: each node of the layout says where it is"
+      (is (= [[] [0] [1] [2] [3]] (cons (get-in out ["root" "path"]) (map #(get % "path") (get-in out ["root" "children"]))))))
+    (testing "every property the browser has, each an :edit's pane: its command, and a gadget holding the value"
+      (doseq [part ["fields" "editors"] [path props] (get html part)]
+        (doseq [prop (keys props)]
+          (let [pane (edit path prop)]
+            (is (= ["edit" ["design-set-prop" prop]] [(get pane "tag") (get pane "changed")]) (str path " " prop))
+            (is (= (str "property-" prop "/value") (get pane "edits")))))))
+    (let [source (get-in (edit "1" "source") ["children" 0])
+          level  (get-in (edit "0" "level") ["children" 0])]
+      (is (= ["option-pane" "all" [{"value" "all" "text" "all"}] "property-source/value"]
+             (map (get source "gadget") ["class" "value" "options" "live"])) "a source is chosen among the copy's")
+      (is (true? (get source "required")))
+      (is (= ["text-field" "2"] (map (get level "gadget") ["class" "value"])))
+      (is (seq (get level "doc"))))
+    (testing "text that does not check: its problems, and no canvas"
+      (let [bad (post "/api/ui-draft" {"source" "{:ui/title \"T\" :ui/layout [:stack [:nope]]}" "commands" [] "form" "panes"})]
+        (is (= (get (post "/api/ui-draft" {"source" "{:ui/title \"T\" :ui/layout [:stack [:nope]]}" "commands" []}) "problems")
+               (get bad "problems")))
+        (is (seq (get bad "problems")))
+        (is (nil? (get bad "root")))))))

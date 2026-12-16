@@ -595,6 +595,24 @@
       (subs html (count open) (- (count html) (count close)))
       html)))
 
+(defn- drawn-each
+  "Each property of one node drawn through its `:edit` ({property edit-node}), apart,
+  as HTML -> {property html}."
+  [snapshot components edits]
+  (into {} (for [[prop edit] edits]
+             [prop (:html (ui/render snapshot
+                                     {:ui/title prop :ui/commands set-prop-command :ui/layout edit}
+                                     (merge *given* {:library components})))])))
+
+(defn- panes-each
+  "The same as panes, for a port that draws them natively -> {property pane}: one tree
+  for the node, whose children are the properties'."
+  [snapshot components edits]
+  (let [tree (ui/panes snapshot
+                       {:ui/title "Properties" :ui/commands set-prop-command :ui/layout (into [:stack] (map second edits))}
+                       (merge *given* {:library components :every-view? true}))]
+    (zipmap (map first edits) (get-in tree ["root" "children"]))))
+
 (defn- property-editors
   "The properties of a working copy's nodes that are edited by a view — those
   whose component says what kind of value they hold (:is) where a composite
@@ -603,25 +621,23 @@
   view found for the kind, given the value as it stands (as written), under a
   wrapper that names the live value and the command a change of it runs —
   `design-set-prop` with the property, the designer's own, which sets it on the
-  node selected. So the designer draws no editor and reads no change itself."
-  [snapshot outline components]
+  node selected. So the designer draws no editor and reads no change itself.
+  `draw` draws a node's ({property edit-node}) -> {property drawn}; `edited?` says
+  which kinds some view edits."
+  [draw edited? outline components]
   (let [kinds (into {} (for [{:keys [tag props]} (ui/vocabulary components)]
                          [(name tag) (into {} (for [{:keys [is] prop :name} props
-                                                    :when (and (string? is) (ui/editing components is))]
+                                                    :when (and (string? is) (edited? is))]
                                                 [(name prop) is]))]))
-        draw  (fn [kind prop value]
-                (:html (ui/render snapshot
-                                  {:ui/title prop
-                                   :ui/commands set-prop-command
-                                   :ui/layout [:edit (cond-> {:is kind :as (keyword (str "property-" prop))
-                                                              :command [:design-set-prop prop]}
-                                                       (some? value) (assoc :value value))]}
-                                  (merge *given* {:library components}))))]
+        edit  (fn [kind prop value]
+                [:edit (cond-> {:is kind :as (keyword (str "property-" prop))
+                                :command [:design-set-prop prop]}
+                         (some? value) (assoc :value value))])]
     (into {} (for [{:strs [path tag props]} (tree-seq map? #(get % "children") outline)
                    :let [edited (get kinds tag)]
                    :when (seq edited)]
                [(str/join "," path)
-                (into {} (for [[prop kind] edited] [prop (draw kind prop (get props prop))]))]))))
+                (draw (for [[prop kind] edited] [prop (edit kind prop (get props prop))]))]))))
 
 (defn- property-fields
   "The properties of a working copy's nodes that no view edits — text, numbers,
@@ -633,8 +649,8 @@
   its value runs the `:edit`'s command and nothing else changes.
 
   `slot-types` is the draft's (slot name -> what it holds), `table` its command
-  table (the types a view's menu is fitted by)."
-  [snapshot doc outline components edited slot-types table]
+  table (the types a view's menu is fitted by), `draw` as `property-editors` has it."
+  [draw doc outline components edited slot-types table]
   (let [vocab   (ui/vocabulary components)
         specs   (into {} (for [{:keys [tag props]} vocab] [(name tag) props]))
         views   (for [{:keys [tag presents]} vocab :when presents] [(bare-name tag) (bare-name presents)])
@@ -668,23 +684,20 @@
                                (= :slot (:type p))   (menu slots)
                                :else {:input (case (:type p) :number "number" :string "text" "edn")
                                       :value (or value "")})]
-                    (unrooted
-                     (:html (ui/render snapshot
-                                       {:ui/title n
-                                        :ui/commands set-prop-command
-                                        :ui/layout [:edit {:command [:design-set-prop n]}
-                                                    [:property-field
-                                                     (into {:as (keyword (str "property-" n)) :name n}
-                                                           (remove (comp nil? val))
-                                                           (merge {:doc (:doc p) :required (when (:required p) true)} how))]]}
-                                       (merge *given* {:library components}))))))]
+                    ;; (the value as it stands, on the :edit too: what a port tells a new one by)
+                    [:edit (let [held (or (:chosen how) (not-empty (:value how)))]
+                             (cond-> {:command [:design-set-prop n]} held (assoc :value (str held))))
+                     [:property-field
+                      (into {:as (keyword (str "property-" n)) :name n}
+                            (remove (comp nil? val))
+                            (merge {:doc (:doc p) :required (when (:required p) true)} how))]]))]
     (into {} (for [{:strs [path tag props]} (tree-seq map? #(get % "children") outline)
                    :let [mine (get edited (str/join "," path))
                          ps   (remove #(contains? mine (name (:name %))) (get specs tag))]
                    :when (seq ps)]
                [(str/join "," path)
-                (into {} (for [p ps :let [n (name (:name p))]]
-                           [n (row p (get props n) props)]))]))))
+                (draw (for [p ps :let [n (name (:name p))]]
+                        [n (row p (get props n) props)]))]))))
 
 (defn draft
   "A designer's working copy, edited and drawn without being saved: read
@@ -693,26 +706,39 @@
   layout boxed with its path) \"problems\" \"state\" \"table\" \"outline\" \"editors\" {path {property
   html}} (`property-editors`) \"fields\" {path {property html}} (`property-fields`) \"sources\" [{name query inputs}] \"slots\" {name value-text} \"keys\" {commands|translators|types
   EDN-text}}. A command that cannot apply
-  leaves the text as it was and says why in \"error\"."
-  [snapshot source commands given grant]
+  leaves the text as it was and says why in \"error\".
+
+  With `form` :panes it is drawn for a port that draws natively: in place of the
+  \"html\", \"root\" — the copy's pane tree (`co.fwoar.moldable.ui/panes`), each node of
+  the layout saying its \"path\" — and the \"editors\" and \"fields\" are panes (a kind
+  of value whose view a port cannot draw is edited in a plain field). The answer says
+  so: \"form\" \"panes\"."
+  ([snapshot source commands given grant] (draft snapshot source commands given grant nil))
+  ([snapshot source commands given grant form]
   (let [{:keys [components problems]} (library)
         before (ui/parse source)
         [doc error] (try [(reduce #(ui/edit %1 components %2) before commands) nil]
                          (catch clojure.lang.ExceptionInfo e [before (ex-message e)]))
-        {:keys [title html state] found :problems}
+        panes? (= :panes form)
+        {:keys [title html state root tested] found :problems}
         (binding [mg/*granted* (merge mg/*granted* grant)]
-          (ui/render snapshot doc (merge *given* {:library components :design? true
-                                   :state (into {} (for [[k v] given] [(keyword k) v]))})))]
+          (let [opts (merge *given* {:library components :state (into {} (for [[k v] given] [(keyword k) v]))})]
+            (if panes?
+              (let [tree (ui/panes snapshot doc (assoc opts :designing? true))]
+                {:title (get tree "title") :root (get tree "root") :state (get tree "state")
+                 :tested (get tree "tested") :problems (seq (get tree "problems"))})
+              (ui/render snapshot doc (assoc opts :design? true)))))]
     (cond-> {"source"   (print-doc doc)
              "title"    title
-             "html"     html
-             "problems" (vec (for [{:keys [path message]} (concat found (when (seq found) problems))]
-                               {"path" (mapv pr-str path) "message" message}))
+             "problems" (vec (for [{:keys [path message] :as problem} (concat found (when (seq found) problems))]
+                               ;; (a pane tree's are said already)
+                               (if path {"path" (mapv pr-str path) "message" message} problem)))
              "state"    (ui/plain (or state {}))
              "table"    (ui/table doc (:db snapshot) components)
-             "tested"   {"commands" (if (seq found) {}
-                                      (ui/enabled-commands snapshot doc state components
-                                                           (ui/gadget-objects (ui/table doc (:db snapshot) components) html)))}
+             "tested"   (or tested
+                            {"commands" (if (seq found) {}
+                                          (ui/enabled-commands snapshot doc state components
+                                                               (ui/gadget-objects (ui/table doc (:db snapshot) components) html)))})
              "outline"  (ui/outline doc components)
              "sources"  (vec (for [[k src] (when (map? (:ui/sources doc)) (:ui/sources doc))]
                                {"name" (name k)
@@ -732,22 +758,27 @@
                                                (binding [pprint/*print-right-margin* 60]
                                                  (str/trim (with-out-str (pprint/pprint (doc k)))))
                                                "")]))}
+      (not panes?) (assoc "html" html)
+      panes?       (assoc "form" "panes" "root" root)
       error (assoc "error" error)
       ;; every property of every node, each drawn through :edit: those a view edits
       ;; (by the kind they hold) and the rest, as the pane's labelled rows
       true (as-> out
              (let [outline (get out "outline")
+                   draw    (fn [edits] ((if panes? panes-each drawn-each) snapshot components edits))
+                   edited? (if panes? #(ui/edited-natively? components %) #(ui/editing components %))
                    editors (if outline
                              (binding [mg/*granted* (merge mg/*granted* grant)]
-                               (property-editors snapshot outline components))
+                               (property-editors draw edited? outline components))
                              {})]
                (assoc out
                       "editors" editors
                       "fields"  (if outline
                                   (binding [mg/*granted* (merge mg/*granted* grant)]
-                                    (property-fields snapshot doc outline components editors
+                                    (property-fields (if panes? draw #(update-vals (draw %) unrooted))
+                                                     doc outline components editors
                                                      (get out "slot-types") (get out "table")))
-                                  {})))))))
+                                  {}))))))))
 
 (declare drawn-problems)
 

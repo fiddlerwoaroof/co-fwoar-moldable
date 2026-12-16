@@ -321,9 +321,20 @@
                       :rows (fn [_ {:keys [value chosen]} _] (if-let [v (not-empty (or chosen value))] [[v]] []))}}
    :render (fn [_ {:keys [as] :as props} _]
              (property-html (assoc props :live (when (keyword? as) (ui/live-name as :value)))))
-   :pane (fn [_ {:keys [name value chosen]} _]
-           (cond-> {"label" (str name)}
-             (or chosen value) (assoc "value" (str (or chosen value)))))})
+   ;; for a port: the property, what it is for, and the gadget that holds its value
+   :pane (fn [_ {:keys [as name doc required input value options blank chosen note]} _]
+           (let [held (str (or chosen value ""))
+                 live (when (keyword? as) (ui/live-name as :value))]
+             (cond-> {"label"  (str name)
+                      "gadget" (if (= input "menu")
+                                 (ui/gadget "option-pane" :none "" :blank (or blank "—") :value held :live live
+                                            :options (vec (for [[v label] options] {"value" (str v) "text" (str label)})))
+                                 (ui/gadget "text-field" :value held :live live
+                                            :placeholder (when (= input "edn") "EDN")))}
+               (or chosen value) (assoc "value" held)
+               (seq doc)         (assoc "doc" doc)
+               required          (assoc "required" true)
+               (seq note)        (assoc "note" note))))})
 
 ;; ------------------------------------------------------------------ the panes
 ;;
@@ -552,6 +563,84 @@
   [rows]
   (str "<textarea id=\"ud-edn\"" (held-as "document") " rows=\"28\" spellcheck=\"false\">" (esc (ffirst rows)) "</textarea>"
        "<div class=\"ud-actions\"><button data-edn-apply" (taking-gadget ["design-edn-apply"]) " class=\"ud-primary\">Apply</button></div>"))
+
+;; ------------------------------------------------- the same, as panes for a port
+;;
+;; What a port that draws natively is given of a working copy (its draft asked for as
+;; panes: co.fwoar.moldable.store/draft's `form`): the outline as a gadget with a
+;; selection, the node selected and its properties, each the `:edit` pane the store made,
+;; the problems. A port draws each with its platform's own controls; which command a
+;; choice or a changed value runs is said here, as it is in the markup above.
+
+(def ^:private kind-symbols
+  "What a kind of component is drawn with beside its name, as SF Symbols are named
+  (what a command's \"symbol\" is)."
+  {"container" "rectangle.split.2x1" "view" "tablecells" "text" "textformat" "control" "switch.2"
+   "composite" "square.stack.3d.up" "island" "safari" "behaviour" "gearshape"})
+
+(defn outline-pane
+  "The outline of a draft (the store's \"outline\") as a pane: a gadget of class
+  \"outline\", its \"rows\" nested ({\"id\" \"title\" \"detail\" \"symbol\" \"children\"}),
+  its \"value\" the id of the row selected; choosing a row runs `design-select` with its id."
+  [outline selected]
+  (letfn [(row [{:strs [path tag kind children] :as node}]
+            (let [[_ _ hint] (first (outline-rows (dissoc node "children") nil))]
+              (cond-> {"id" (path-key path) "title" (str tag) "symbol" (kind-symbols kind "questionmark.square.dashed")}
+                (seq hint)     (assoc "detail" hint)
+                (seq children) (assoc "children" (mapv row children)))))]
+    {"tag" "design-outline" "kind" "control"
+     "gadget" (ui/gadget "outline" :rows (if outline [(row outline)] [])
+                         :value (some-> selected path-key)
+                         :value-changed ["design-select"])}))
+
+(defn palette-pane
+  "The palette as a pane, from its rows (the working copy's :components): \"menus\", a
+  menu of push-buttons for each kind of component there is (\"label\" the kind, \"items\"
+  gadgets that place one), and \"remove\", the push-button that takes away the node
+  selected (the root of a layout is not taken away)."
+  [rows selected]
+  {"tag" "design-palette" "kind" "control"
+   "menus" (vec (for [kind kinds
+                      :let [cs (filter #(= kind (second %)) rows)]
+                      :when (seq cs)]
+                  {"label" kind
+                   "items" (vec (for [[tag _ doc] cs]
+                                  (ui/gadget "push-button" :label (str tag) :title (str doc) :activate ["design-add" (str tag)])))}))
+   "remove" (ui/gadget "push-button" :label "Remove" :enabled (boolean (seq selected)) :activate ["design-remove"])})
+
+(defn node-pane
+  "The node selected as a pane — its \"title\" (its component), \"of\" (the kind of
+  component), \"doc\", and its \"fields\" and \"common\" (an id and a class, which every
+  component takes): each property {\"name\" \"doc\" \"required\" \"set\" \"pane\"}, the pane
+  the `:edit` the draft has for it; a text component's text is the first field. `spec`
+  is the component as the store lists it (`spec-of`)."
+  [{:strs [editors fields]} {:strs [path tag kind text props]} spec]
+  (let [k     (path-key path)
+        drawn (merge (get fields k) (get editors k))
+        field (fn [{:strs [doc required] :as p}]
+                (let [n (bare (get p "name"))]
+                  (cond-> {"name" n "set" (some? (get props n)) "pane" (get drawn n)}
+                    (seq doc) (assoc "doc" doc)
+                    required  (assoc "required" true))))
+        ps    (filter #(get drawn (bare (get % "name"))) (get spec "props"))
+        live  "property text/value"
+        words (str/join "\n" text)]
+    {"tag" "design-node" "kind" "control"
+     "title" (str tag) "of" (str kind) "doc" (str (or (get spec "doc") ""))
+     "fields" (into (if (= "text" kind)
+                      [{"name" "text" "doc" "One string a line" "set" (boolean (seq text))
+                        "pane" {"tag" "edit" "kind" "container" "edits" live "changed" ["design-set-text"] "value" words
+                                "children" [{"tag" "field" "kind" "control"
+                                             "gadget" (ui/gadget "text-area" :lines 4 :live live :value words)}]}}]
+                      [])
+                    (map field) (remove #(get % "common") ps))
+     "common" (mapv field (filter #(get % "common") ps))}))
+
+(defn problems-pane
+  "The working copy's problems (its :problems rows) as a pane, each {\"path\" \"message\"}."
+  [rows]
+  {"tag" "design-problems" "kind" "control"
+   "problems" (vec (for [[path message] rows] {"path" path "message" message}))})
 
 ;; ------------------------------------------------------------- the components
 ;;
