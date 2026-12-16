@@ -4308,11 +4308,16 @@
   [text source]
   (str/join "\n\n" (cond->> (source-strings source) (some? text) (cons (str text)))))
 
+(defn- nothing-read?
+  "Has a :markdown block's source been read, and holds nothing?"
+  [source]
+  (boolean (and source (not (:waiting source)) (empty? (source-strings source)))))
+
 (register! :markdown
   {:kind :control :doc "Markdown, drawn: the text an object's ref names (a page), or a piece of text given as it is or read from a source"
    :props {:object {:type :object :doc "the object whose text it is: a ref, or [:state slot] for the one a slot holds"}
            :text   {:type :string :doc "a piece of Markdown to draw as it is (where there is no :object)"}
-           :source {:type :source :doc "a source whose first column is Markdown to draw, each value a block of its own, after any :text (where there is no :object)"}
+           :source {:type :source :doc "a source whose first column is Markdown to draw, each value a block of its own, after any :text (where there is no :object); with no :text, a source that holds nothing says so"}
            :plain  {:type :value :doc "true for the drawing alone, with no element of the component's own around it: for a region that is itself the page's article"}}
    :needs #{:page :markdown :markdown-doc}
    ;; a Markdown block is a data source: what it says of itself, as rows
@@ -4331,6 +4336,7 @@
                          [id (or kind "annotation") text]))}}
    :render (fn [{:keys [page markdown]} {:keys [object text plain source]} _]
              (cond
+               (and (nil? object) (nil? text) (nothing-read? source)) no-results
                (and (nil? object) (or (some? text) source))
                (let [html (markdown (markdown-text text source))] (if plain html (str "<div class=\"ui-markdown\">" html "</div>")))
                (nil? object) "<p class=\"g-empty\">no page chosen</p>"
@@ -4345,6 +4351,7 @@
    ;; Markdown document (a piece of text, a plain file) is its drawing, an island
    :pane (fn [{:keys [page markdown-doc]} {:keys [object text source]} _]
            (cond
+             (and (nil? object) (nil? text) (nothing-read? source)) {"empty" "no results"}
              (and (nil? object) (or (some? text) source)) {"doc" (markdown-doc (markdown-text text source))}
              (nil? object)                    {"empty" "no page chosen"}
              :else (let [{:keys [doc html]} (page object)
