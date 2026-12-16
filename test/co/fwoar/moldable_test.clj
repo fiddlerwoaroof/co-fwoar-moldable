@@ -964,6 +964,20 @@
                   "do" [["design" "view" "object"]] "ops" ["design"]}
                  (get-in (ui/table {}) ["commands" "design-view"]))
               "only for a session that may design")))
+      (testing "and a new view made of its kind of thing: the pane's gadget and the drawing's link name the same view, object and type (ticket:27b7c3fc)"
+        (is (= {"class" "push-button" "label" "design a new view" "activate" ["new-view" "=person-view" "=ada" "=person"]}
+               (get (pane {} {}) "new-view")
+               (get (pane {:tab :tab} {}) "new-view")))
+        (is (str/includes? (draw {} {}) "href=\"/ui/view:person-view?design=1&amp;object=ada&amp;presents=person&amp;first=prompt\">+ view</a>"))
+        (is (= {"unlisted" true "doc" "Design a new view of this kind of thing"
+                "args" [["view" "any"] ["object" "any"] ["type" "any"]]
+                "do" [["design" "view" "object" "type"]] "ops" ["design"]}
+               (get-in (ui/table {}) ["commands" "new-view"])))
+        (is (nil? (get (pane {} {:who "nobody"}) "new-view")) "nothing to make a view of")
+        (is (= "=person-view-2"
+               (get-in (ui/panes snap (doc {}) {:library (assoc library :person-view {:layout [:text "x"]}) :state {}})
+                       ["root" "inspecting" "new-view" "activate" 1]))
+            "a name no component has"))
       (finally (swap! ui/registry dissoc :test-mark)))))
 
 (deftest a-view-is-drawn-again-from-what-its-drawing-read

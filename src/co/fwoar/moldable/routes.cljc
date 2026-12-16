@@ -126,6 +126,25 @@
              :history history}))
         table))
 
+;; ------------------------------------------------ the designer's address
+
+(defn design-query
+  "The query of the designer's address for a view, with `object` in hand:
+  ?design=1&object=…, and for a new view of the kind `presents` (nil: the view
+  is one there is) &presents=…&first=prompt — it begins by being asked what the
+  view should show. One address, said once: the inspector's links, the browser's
+  `design` effect and the one a native port's core hands it all have it."
+  [object presents]
+  (str "?design=1&object=" (encode-component (str object))
+       (when (seq (str presents))
+         (str "&presents=" (encode-component (str presents)) "&first=prompt"))))
+
+(defn design-address
+  "Where a view is designed in an application served at the root: /ui/view:<tag>
+  and `design-query` (the browser's host says its own for the path)."
+  [view object presents]
+  (str "/ui/view:" (encode-component (str view)) (design-query object presents)))
+
 ;; ------------------------------------------------ what is being shown
 
 (defn current-rows

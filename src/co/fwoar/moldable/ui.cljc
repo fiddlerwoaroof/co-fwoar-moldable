@@ -77,6 +77,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.views :as views]))
 
@@ -341,7 +342,8 @@
     [:explain]        have a model say what the view's query finds
     [:design view object]
                       open the designer on a view, over what is shown, with the
-                      object it is showing in hand (molding in place)
+                      object it is showing in hand (molding in place);
+                      [:design view object type]: on a new view of that type
   and those that only move what is on the screen (no state):
     [:fold what]        fold away, or unfold, the list the gadget heads (it stays
                         so on the next page: `what` names the list)
@@ -375,7 +377,7 @@
    :tab              {:doc "show a view" :arity 1}
    :sort             {:doc "sort by a column" :arity 1}
    :explain          {:doc "explain the query" :arity 0}
-   :design           {:doc "open the designer on a view, with an object in hand" :arity 2}
+   :design           {:doc "open the designer on a view, with an object in hand (and, for a new view, the type it is to present)" :arity #{2 3}}
    :import-data      {:doc "import a file's rows as it is mapped" :arity 2}
    :schema-set       {:doc "add or change an attribute of the graph" :arity 1}
    :schema-remove    {:doc "take an attribute away" :arity 1}
@@ -475,6 +477,10 @@
     ;; it is in (only for a session that may design)
     :design-view  {:unlisted true :doc "Design this view" :args [[:view :any] [:object :any]]
                    :do [[:design :view :object]] :ops ["design"]}
+    ;; … and on a new view of the kind of thing it shows, this one its example
+    :new-view     {:unlisted true :doc "Design a new view of this kind of thing"
+                   :args [[:view :any] [:object :any] [:type :any]]
+                   :do [[:design :view :object :type]] :ops ["design"]}
     ;; importing data (the :import component's gadgets): the file as it was mapped
     ;; (it and the five after it write the graph: only for a session that may edit)
     :import-data  {:unlisted true :doc "Import the file as it is mapped" :args [[:file :any] [:mapping :any]]
@@ -6260,17 +6266,18 @@
     (or (first (keep-indexed (fn [i v] (when (= held (name (:tag v))) i)) views)) 0)))
 
 (defn- design-link
-  "The link that opens a view in the designer with an object in hand."
-  [tag ref label title extra]
-  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\"/ui/view:" (esc (name tag))
-       "?design=1&amp;object=" (esc (views/url-encode ref)) extra "\">" label "</a>"))
+  "The link that opens a view in the designer with an object in hand — with
+  `presents`, a new view of that type."
+  [tag ref label title presents]
+  (str "<a class=\"ui-design-link mono\" title=\"" (esc title) "\" href=\""
+       (esc (str "/ui/view:" (name tag) (routes/design-query ref presents))) "\">" label "</a>"))
 
 (defn- panel-html
   "What an inspector's panel holds for one view of an object: the way to mold it,
   where it may be molded, and the view drawn."
   [ref designable? {:keys [tag draw]}]
   (str (when designable?
-         (design-link tag ref "✎ design this view" "Open this view in the designer, on this object" ""))
+         (design-link tag ref "✎ design this view" "Open this view in the designer, on this object" nil))
        (draw)))
 
 (defn- inspect-object
@@ -6293,8 +6300,7 @@
                 ;; molding from within: a new view of this kind of thing, started on this one
                 (when new-view
                   (design-link new-view ref "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
-                               ;; prompt first: say what the view should show
-                               (str "&amp;presents=" (esc (name type)) "&amp;first=prompt"))))
+                               (name type))))
            (str "<span class=\"g-empty\">nothing called " (esc ref) "</span>"))
          "</div>"
          (cond
@@ -6343,10 +6349,11 @@
   \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. A
   view that can be molded where it is has \"design\", a gadget whose command opens
   the designer on it with this object in hand — what the web's \"✎ design this
-  view\" link does. (The link to a new view is the web's still.)"
+  view\" link does; and the object's kind has \"new-view\", one whose command
+  designs a new view of it on this object (the web's \"+ view\")."
   ([inspect ref as] (inspect-pane inspect ref as nil))
   ([inspect ref as tab]
-  (let [{:keys [type presentation views problem designable?]} (inspect ref as)
+  (let [{:keys [type presentation views problem designable? new-view]} (inspect ref as)
         shown (when tab (view-shown views tab))]
     (cond-> {"ref" ref
              ;; where a slot says which is shown, only that one's pane is made
@@ -6359,6 +6366,9 @@
                                doc (assoc "doc" doc)))
                            views))}
       type    (assoc "type" (name type) "object" presentation)
+      (and type new-view)
+      (assoc "new-view" (gadget "push-button" :label "design a new view"
+                                :activate ["new-view" (str value-mark (name new-view)) (str value-mark ref) (str value-mark (name type))]))
       problem (assoc "problem" problem)
       (and tab (seq views))
       (assoc "shown" shown
