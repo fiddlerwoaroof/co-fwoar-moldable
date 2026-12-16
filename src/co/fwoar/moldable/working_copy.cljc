@@ -513,12 +513,18 @@
                (pos? warnings) (conj (str warnings " warning(s)")))]
     (if (seq said) (str "saved, with " (str/join ", " said)) "saved")))
 
-(defn- saved "The store's answer to a save." [state [{:strs [answer failed]}]]
+(defn- saved
+  "The store's answer to a save of `source`, the text that was sent: what was changed
+  while the save was under way is not saved, and it says so."
+  [state [source {:strs [answer failed]}]]
   (if failed
     (say state failed true)
-    (let [n (or (get answer "problems") 0)]
-      (drawn (assoc state "saved" (get state "source"))
-             (saved-message n (or (get answer "warnings") 0)) (pos? n)))))
+    (let [n     (or (get answer "problems") 0)
+          state (assoc state "saved" source)]
+      (drawn state
+             (cond-> (saved-message n (or (get answer "warnings") 0))
+               (dirty? state) (str "; changed since, and not saved"))
+             (pos? n)))))
 
 (defn- close
   "Leave the designer for the address it closes onto. With changes unsaved it
@@ -549,7 +555,8 @@
   who asked (`post`), a pane that was drawn, the copy to be drawn again."
   {"designer-undo"  (fn [state _] (step-back state "undo" "redo"))
    "designer-redo"  (fn [state _] (step-back state "redo" "undo"))
-   "designer-save"  (fn [state _] (done state ["post" "ui-save" (select-keys state ["name" "source"]) ["saved"]]))
+   "designer-save"  (fn [state _] (done state ["post" "ui-save" (select-keys state ["name" "source"])
+                                        ["saved" (get state "source")]]))
    "designer-close" (fn [state _] (close state))
 
    "design-add"      (fn [state [tag]] (add state (str tag)))

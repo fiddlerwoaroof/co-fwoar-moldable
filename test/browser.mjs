@@ -136,6 +136,13 @@ try {
       return [rows, said, ths, !!document.querySelector('.ui-view[data-source="attributes"][data-waiting]'), attrOrderChanged, attrRowMovedSame, attrViewKeptAfterClear]`),
     [[1, 1], ["Attributes", "type", "person"], [["type", "?t"], ["objects", "(count ?e)"]], true, true, true, true]);
 
+  await goto("/ui/another?design=1&first=prompt");
+  check("the designer opened prompt first has the focus in its prompt",
+    await page(`const prompt = await until(() => document.querySelector("#ud-prompt"));
+      await until(() => document.activeElement === prompt);
+      return document.activeElement === prompt`),
+    true);
+
   await goto("/ui/inspect?path=person%3A1");
   check("the inspector is the one of many columns: an object's views in a pane, a fact asserted in it, and an object clicked there opened in the next pane",
     await page(`const pane = () => [...document.querySelectorAll(".ui-columns .ui-pane")];

@@ -325,6 +325,14 @@
         (is (false? (copy/dirty? s')))
         (is (nil? (get (copy/holds s') "designer-save")))
         (is (= [["navigate" "/ui/zz"]] (:done (play (state-of s') [["designer-close"]]))))))
+    (testing "changed while the save was under way: what was sent is saved, the change is not"
+      (let [[[_ _ body then]] (get (copy/run s ["designer-save"]) "effects")
+            changed (state-of (play s [["design-add" "text"]]))
+            s'      (play changed [(conj then {"answer" {}})])]
+        (is (= (get s "source") (get body "source") (get s' "saved")))
+        (is (= "saved; changed since, and not saved" (frame s' "status")))
+        (is (true? (copy/dirty? s')))
+        (is (true? (get (copy/holds s') "designer-save")))))
     (testing "problems and warnings are counted apart, and a warning is nothing amiss"
       (let [said (fn [answer] (let [s' (play s [["designer-save"]] {"ui-save" (fn [_] {"answer" answer})})] [(frame s' "status") (frame s' "bad")]))]
         (is (= ["saved, with 1 problem(s), 2 warning(s)" true] (said {"problems" 1 "warnings" 2})))

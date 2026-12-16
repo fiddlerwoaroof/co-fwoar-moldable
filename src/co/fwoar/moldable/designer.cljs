@@ -456,10 +456,11 @@
                     ;; model picker, and waits there — nothing goes to a model the person
                     ;; was not shown and could not change; Ask (or Enter) sends it
                     (let [asked (get params "ask")]
-                      (when-not (str/blank? asked)
-                        (set! (.-value ($ "#ud-prompt")) asked)
-                        (step! ["await-ask"])
-                        (some-> ($ "#ud-model") .focus))))))))
+                      (if (str/blank? asked)
+                        (when (= "prompt" (get params "first")) (some-> ($ "#ud-prompt") .focus))
+                        (do (set! (.-value ($ "#ud-prompt")) asked)
+                            (step! ["await-ask"])
+                            (some-> ($ "#ud-model") .focus)))))))))
       (.catch (fn [e]
                 (let [html (str "<h1>" (esc name) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>")]
                   (if box (dom/put! box html) (dom/set-content! html)))))))
