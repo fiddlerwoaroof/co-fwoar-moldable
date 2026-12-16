@@ -2920,6 +2920,8 @@
       (is (str/includes? (draw [:markdown {:source :names}]) "<p>Ada</p>\n<p>Grace</p>"))
       (is (str/includes? (draw [:markdown {:text "# Hi" :source :names}]) "Grace"))
       (is (some? (get (pane [:markdown {:source :names}]) "doc")) "a port is given the document")
+      (is (str/includes? (draw [:markdown {:source :none}]) "no results") "a source that holds nothing says so, as a list does")
+      (is (= "no results" (get (pane [:markdown {:source :none}]) "empty")))
       (is (str/includes? (draw [:markdown {:text "only *this*"}]) "<p>only <em>this</em></p>")))
     (testing "a text or menu component runs its source's query once per draw"
       (let [orig co.fwoar.moldable.graph/execute
