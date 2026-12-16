@@ -101,7 +101,8 @@
   `opts`: `:arrives?` true of a capability whose answers come to whoever draws
   over time (a browser fetches them, and draws again): what a component that
   needs it drew is kept only by a drawing that says which answers it holds
-  (`render`'s :cap-version), as for the gated needs of `cache-key`."
+  (`render`'s :cap-version), or how they are versioned (:versioned, `noting-reads`),
+  as for the gated needs of `cache-key`."
   ([need doc make] (capability! need doc make nil))
   ([need doc make opts]
   {:pre [(keyword? need) (string? doc) (ifn? make)]}
@@ -1539,7 +1540,9 @@
 (defn cache-key
   "Cache key for an expanded output-record node under `env`, or nil when the
   node cannot be cached (missing uid, missing snapshot, designer mode, or
-  capabilities whose backing data is not versioned in `env`)."
+  capabilities whose backing data is not versioned in `env`). Where what is asked
+  of them is noted (`noting-reads`) the key is only half of what a drawing is kept
+  under: the other is what it read, asked again (`reads-stand?`)."
   [env node]
   (let [m   (meta node)
         uid (:ui/uid m)]
@@ -1553,7 +1556,9 @@
             finds? (contains? (set needs) :inspect)]
         (when (and (not (some uncacheable-needs needs))
                    (or (not gated?)
-                       (some? (:cap-version env))))
+                       (some? (:cap-version env))
+                       (some? (:noted env))))
+          (cond->
           [(snapshot-token (:snapshot env))
            (:doc-key env)
            uid
@@ -1565,7 +1570,8 @@
            (some-> (:disabled env) deref (dissoc :off?))
            ;; and whether the session is known: what is there for a command's
            ;; sake alone is shown or hidden for it only then
-           (some? *operations*)])))))
+           (some? *operations*)]
+            (:noted env) (conj (:askable env))))))))
 
 (defn- named-editor
   "A view that :edits a kind of value, for an instance of it named `as` (its :as):
@@ -2697,6 +2703,108 @@
                             v)
                  v)]))))
 
+(def ^:private own-options
+  "The options of a drawing that are its own: what else it is given is for its
+  capabilities (:given)."
+  [:library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :every-view? :versioned])
+
+;; ------------------------------------------- what a drawing read, and its version
+;;
+;; A drawing is kept, or said by its token to be the one a caller holds, only while
+;; it would be drawn the same. The graph, the state and the authority are in its
+;; key (`cache-key`); what a capability answered — a page's text, a folder's
+;; listing — is known only by asking. So what each node asked is noted with a
+;; version of the answer (:versioned: a hash of it), and what was kept is reused only
+;; where **asking the same again, of whoever draws now, gives the same versions**: a
+;; reader who may not read a text is answered nil for it, and is not given what
+;; another read. What cannot be asked again for less than drawing it costs, or
+;; answers the same question differently (a search, the models, what is like what),
+;; is not versioned, and a drawing that asked it is neither kept nor given a token.
+
+(defn- join-reads
+  "Two notes of what was read, as one: {:reads {[capability args] version}
+  :unversioned? (something read has no version)}."
+  [a b]
+  (cond-> {:reads (into (or (:reads a) {}) (:reads b))}
+    (or (:unversioned? a) (:unversioned? b)) (assoc :unversioned? true)))
+
+(defn- noting-reads
+  "`env` with what its capabilities are given wrapped to note what is asked of them
+  (:noted), where whoever draws says how their answers are versioned: `versioned`,
+  {:of #{the given functions whose answers are} :version (fn [x] -> text, a strong
+  hash of an answer, or of data)}. Each question is asked once in a drawing
+  (:answered), so a text read twice is one text throughout. A drawing told a
+  :cap-version is versioned by that, and is left as it is."
+  [{:keys [given cap-version design?] :as env} {:keys [of version] :as versioned}]
+  (if (or (nil? versioned) (some? cap-version) design?)
+    env
+    (let [noted    (volatile! {})
+          held     (volatile! {})
+          answered (fn [[k args :as call]]
+                     (or (get @held call)
+                         (let [v   (apply (get given k) args)
+                               out [v (version v)]]
+                           (vswap! held assoc call out)
+                           out)))
+          unknown! (fn [] (vswap! noted assoc :unversioned? true))]
+      (assoc env
+             :noted     noted
+             :answered  answered
+             :versioned versioned
+             ;; which there are to ask: a drawing given no texts is not one given some
+             :askable   (into #{} (keep (fn [[k f]] (when (fn? f) k))) given)
+             :given     (into {}
+                              (for [[k f] given]
+                                [k (cond
+                                     (not (fn? f)) f
+                                     (contains? of k)
+                                     (fn [& args]
+                                       (let [call  [k (vec args)]
+                                             [v n] (try (answered call)
+                                                        (catch #?(:clj Throwable :cljs :default) e
+                                                          (unknown!)
+                                                          (throw e)))]
+                                         (vswap! noted assoc-in [:reads call] n)
+                                         v))
+                                     :else
+                                     (fn [& args] (unknown!) (apply f args)))]))))))
+
+(defn- noting
+  "Run `f` -> [what it gave, what it read]: that is also part of what whatever
+  `f` is run for has read."
+  [env f]
+  (if-let [noted (:noted env)]
+    (let [outer @noted]
+      (vreset! noted {})
+      (try (let [v (f)] [v @noted])
+           (finally (vreset! noted (join-reads outer @noted)))))
+    [(f) nil]))
+
+(defn- note-again!
+  "Something kept is used in place of asking: what it read is read by its user too."
+  [env reads]
+  (when-let [noted (:noted env)] (vswap! noted join-reads reads)))
+
+(defn- once-noted
+  "What `cache` (a volatile map of this drawing's) holds under `k`, worked out by
+  `f` the first time; what it read is noted for each that asks."
+  [env cache k f]
+  (if-let [[v reads] (get @cache k)]
+    (do (note-again! env reads) v)
+    (let [[v reads] (noting env f)]
+      (vswap! cache assoc k [v reads])
+      v)))
+
+(defn- reads-stand?
+  "Does asking again what was read give the same versions? (Where asking fails, no.)"
+  [env {:keys [reads unversioned?]}]
+  (and (not unversioned?)
+       (every? (fn [[[k :as call] n]]
+                 (and (contains? (:askable env) k)
+                      (= n (try (second ((:answered env) call))
+                                (catch #?(:clj Throwable :cljs :default) _ ::failed)))))
+               reads)))
+
 (defn- context
   "What a component is given besides its props: its tag, the way to draw a
   child, and each capability it declared it needs."
@@ -2704,11 +2812,7 @@
   (into {:tag  tag
          :draw #(draw env %)
          ;; what is worked out once in a drawing, however often it is asked for
-         :once (fn [k f]
-                 (let [cache (:once env)]
-                   (if (contains? @cache k)
-                     (get @cache k)
-                     (let [v (f)] (vswap! cache assoc k v) v))))}
+         :once (fn [k f] (once-noted env (:once env) k f))}
         (for [need (:needs (@registry tag))] [need (grant env need)])))
 
 (defn- provided
@@ -2716,18 +2820,15 @@
   :live?}: asked of its component once per drawing, with what the component
   would be given to draw. Nothing where there is no such node or relation."
   [env from relation]
-  (let [cache (:provided env)
-        k     [from relation]]
-    (if (contains? @cache k)
-      (get @cache k)
-      (let [node (named-node (:layout env) from)
-            [tag props children] (when node (node-parts node))
-            rel  (get-in (@registry tag) [:provides relation])
-            out  {:columns (vec (:columns rel))
-                  :live?   (boolean (:live rel))
-                  :rows    (if rel (vec ((:rows rel) (context env tag) (hand env tag props) children)) [])}]
-        (vswap! cache assoc k out)
-        out))))
+  (once-noted
+   env (:provided env) [from relation]
+   (fn []
+     (let [node (named-node (:layout env) from)
+           [tag props children] (when node (node-parts node))
+           rel  (get-in (@registry tag) [:provides relation])]
+       {:columns (vec (:columns rel))
+        :live?   (boolean (:live rel))
+        :rows    (if rel (vec ((:rows rel) (context env tag) (hand env tag props) children)) [])}))))
 
 (defn- open-tags
   "The opening tags in a piece of HTML, in order -> a lazy seq of {:name :at (the
@@ -2936,6 +3037,26 @@
            distinct
            vec))))
 
+(defn drawn-objects
+  "The objects a pane, or a piece of HTML, could have something asked of it about
+  -> their keys, distinct, in order: what is presented in it (a plain value with
+  its mark), and what its gadgets give their commands. What a port asks about once
+  a view is made apart from its UI (`applicable`'s refs) — more than is needed, as
+  what is no object of a command's is no answer."
+  [drawing]
+  (->> (tree-seq coll? seq drawing)
+       (mapcat (fn [x]
+                 (cond
+                   (string? x) (mapcat #(filter string? (rest %)) (gadget-commands x))
+                   (map? x)
+                   (concat (when (and (string? (get x "object")) (contains? x "type"))
+                             [(if (get x "value") (str value-mark (get x "object")) (get x "object"))])
+                           (mapcat #(let [c (get x %)] (when (and (vector? c) (string? (first c))) (filter string? (rest c))))
+                                   ["activate" "value-changed" "file"])))))
+       (remove str/blank?)
+       distinct
+       vec))
+
 (defn disabled-html
   "What a node drew, every gadget in it that names a command of `off` (the names
   of the commands that are not enabled: co.fwoar.moldable.interact/disabled)
@@ -3082,10 +3203,22 @@
                                   ;; an HTML island: its presentations are in its
                                   ;; markup, where no key can be put on them, so the
                                   ;; pane says the views for them all
-                                  (and (contains? x "tag") (string? (get x "html")))))
+                                  (and (contains? x "tag") (string? (get x "html")))
+                                  ;; a view left pending (`inspect-pane`): what is made
+                                  ;; of it later is drawn inside them too (`scoped-view`)
+                                  (contains? x "pending")))
                        (assoc x "views" (into (vec (get x "views")) (remove (set (get x "views"))) scope))
                        x))
                    pane)))
+
+(defn scoped-view
+  "A view an inspector's pane left pending, made since (`view-drawing`'s :pane),
+  put inside the views with a table of their own the inspector is drawn in:
+  `entry` is the view as the inspector's pane listed it, whose \"views\" say
+  which — so a gesture in it runs what it would have run, had the view been made
+  with the inspector."
+  [made entry]
+  (scoped-pane made (vec (get entry "views"))))
 
 (defn make-output-cache
   "Create a retained CLIM output-record cache for incremental redisplay across
@@ -3143,7 +3276,7 @@
 (defn- cached-eval
   "Evaluate `compute-fn` for expanded `node`, reusing its retained record in
   `env` when `cache-key` matches and replaying recorded side effects
-  (`:regions`).
+  (`:regions`), and what it read of the capabilities stands (`reads-stand?`).
 
   `as` says which drawing of the node this is, where a node has more than one in
   a redisplay: its pane (\"#pane\") beside its HTML. A component that makes its
@@ -3162,8 +3295,9 @@
          (do (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
              (compute-fn))
          (let [prev (get (:prev-records env) rid)]
-           (if (and prev (= k (:key prev)))
+           (if (and prev (= k (:key prev)) (reads-stand? env (:reads prev)))
              (do
+               (note-again! env (:reads prev))
                (when-let [s (:stats env)] (swap! s update :hits (fnil inc 0)))
                (when (seq (:regions prev))
                  (vswap! (:regions env) merge (:regions prev)))
@@ -3171,10 +3305,12 @@
                (carry-descendants! (:next-records env) (:prev-records env) uid)
                (:value prev))
              (let [r0  (when-let [r (:regions env)] @r)
-                   val (compute-fn)
+                   [val reads] (noting env compute-fn)
                    dr  (when-let [r (:regions env)] (diff-map r0 @r))]
-               (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
-               (vswap! (:next-records env) assoc rid {:uid uid :key k :value val :regions dr})
+               (if (:unversioned? reads)
+                 (when-let [s (:stats env)] (swap! s update :uncacheable (fnil inc 0)))
+                 (do (when-let [s (:stats env)] (swap! s update :misses (fnil inc 0)))
+                     (vswap! (:next-records env) assoc rid {:uid uid :key k :value val :regions dr :reads reads})))
                val))))))))
 
 (defn- draw
@@ -3255,10 +3391,14 @@
   composite components available besides the document's own), :state (slot ->
   value, over the document's initial ones), :design? (wrap each node of the
   document's layout in a box carrying its path, for the designer's canvas),
-  :cache (retained output-record cache from `make-output-cache`). A document
+  :cache (retained output-record cache from `make-output-cache`), and what says
+  whether a drawing that asked a capability may be kept: :cap-version (one version
+  of all they answer: whoever draws holds the answers) or :versioned (how each
+  answer is versioned, so that what was kept is reused only while asking again
+  answers the same: `noting-reads`). A document
   with problems draws as the list of them, not as a partial UI."
   ([snapshot doc] (render snapshot doc nil))
-  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats] given :state :as opts}]
+  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats versioned] given :state :as opts}]
    (let [state    (state doc given)
          problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
@@ -3272,7 +3412,7 @@
                                    auth (if (contains? opts :authority) authority g/*granted*)
                                    base {:snapshot snapshot
                                          ;; what whoever draws passed for the capabilities (:text, :search …)
-                                         :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats)
+                                         :given    (apply dissoc opts own-options)
                                          :layout   (:ui/layout expanded)
                                          :provided (volatile! {})
                                          :once     (volatile! {})
@@ -3288,6 +3428,7 @@
                                          :authority auth
                                          :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
                                          :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                                   base (noting-reads base versioned)
                                    env  (if (and cache (not design?))
                                           (merge base (begin-redisplay cache :html dkey stats))
                                           base)
@@ -3325,6 +3466,18 @@
           (let [tail (subs html from)]
             (persistent! (cond-> acc (pos? (count tail)) (conj! tail)))))))))
 
+(defn- record-token
+  "What names one drawing of a node, for whoever holds it to say so: made of the
+  node's cache key and of the versions of what it read (`reads`, what `noting` gave
+  of it), so it is the same exactly while the server would reuse it. nil where the
+  node cannot be kept, or read what has no version."
+  [env node reads]
+  (when-not (:unversioned? reads)
+    (when-let [k (cache-key env node)]
+      (cond-> (str (hash k) ":" (hash (vec (reverse k))))
+        (seq (:reads reads))
+        (str ":" ((:version (:versioned env)) (vec (sort-by pr-str (:reads reads)))))))))
+
 (defn- draw-record
   "Draw an expanded node into a structured CLIM output-record tree, splitting pure
   container wrappers into \"parts\" + \"children\". Where nothing is kept (no
@@ -3337,8 +3490,8 @@
   (let [[tag props children] (node-parts node)
         {:keys [render kind main]} (@registry tag)
         uid      (:ui/uid (meta node))
-        k        (cache-key env node)
-        tok      (when k (str (hash k) ":" (hash (vec (reverse k)))))
+        ;; (what it reads is known once it is drawn: where that is noted, so is its token)
+        tok      (when-not (:noted env) (record-token env node nil))
         region?  (:region? (:ui/deps (meta node)))
         ;; (a region's replay is what a cache keeps, so without one a region is drawn)
         known?   (and uid tok (not (:next-records env)) (not region?)
@@ -3354,31 +3507,30 @@
                        h)))]
     (if known?
       {"uid" uid "token" tok "reuse" true}
-      (cached-eval
-       env node
-       (fn []
-         (let [container? (and (= :container kind) (not (#{:region :standoff} tag)) (seq children))
-               parts      (when container?
-                            (let [idx  (volatile! -1)
-                                  sctx (assoc (context env tag)
-                                              :draw (fn [_] (str "\u0000MREC:" (vswap! idx inc) "\u0000")))]
-                              (try
-                                (let [skeleton (apply-id (render sctx (hand env tag props) children))]
-                                  (when (= (inc @idx) (count children))
-                                    (split-record-parts skeleton (count children))))
-                                (catch #?(:clj Exception :cljs :default) _ nil))))]
-           (if parts
-             (cond-> {"uid"      uid
-                      "tag"      (name tag)
-                      "kind"     (name kind)
-                      "parts"    parts
-                      "children" (mapv #(draw-record env %) children)}
-               tok (assoc "token" tok))
-             (cond-> {"uid"  uid
-                      "tag"  (name tag)
-                      "kind" (name kind)
-                      "html" (draw (dissoc env :next-records :prev-records) node)}
-               tok (assoc "token" tok)))))))))
+      (let [make (fn []
+                   (let [container? (and (= :container kind) (not (#{:region :standoff} tag)) (seq children))
+                         parts      (when container?
+                                      (let [idx  (volatile! -1)
+                                            sctx (assoc (context env tag)
+                                                        :draw (fn [_] (str "\u0000MREC:" (vswap! idx inc) "\u0000")))]
+                                        (try
+                                          (let [skeleton (apply-id (render sctx (hand env tag props) children))]
+                                            (when (= (inc @idx) (count children))
+                                              (split-record-parts skeleton (count children))))
+                                          (catch #?(:clj Exception :cljs :default) _ nil))))]
+                     (if parts
+                       {"uid"      uid
+                        "tag"      (name tag)
+                        "kind"     (name kind)
+                        "parts"    parts
+                        "children" (mapv #(draw-record env %) children)}
+                       {"uid"  uid
+                        "tag"  (name tag)
+                        "kind" (name kind)
+                        "html" (draw (dissoc env :next-records :prev-records) node)})))
+            [rec reads] (noting env #(cached-eval env node make))
+            tok (record-token env node reads)]
+        (cond-> rec tok (assoc "token" tok))))))
 
 (defn- strip-known
   "Convert any output records in `rec` whose (uid, token) already match
@@ -3401,7 +3553,7 @@
   Accepts all `render` options plus `:known-tokens` ({uid token}) for subtrees
   the caller already holds. Returns {:title :problems :state :regions :records}."
   ([snapshot doc] (render-records snapshot doc nil))
-  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
+  ([snapshot doc {:keys [library design? cache doc-key cap-version authority stats known-tokens versioned] given :state :as opts}]
    (let [state    (state doc given)
          problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
@@ -3413,7 +3565,7 @@
                                 dkey (or doc-key [(hash doc) (db-identity library)])
                                 auth (if (contains? opts :authority) authority g/*granted*)
                                 base {:snapshot     snapshot
-                                      :given        (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
+                                      :given        (apply dissoc opts own-options)
                                       :layout       (:ui/layout expanded)
                                       :provided     (volatile! {})
                                       :once         (volatile! {})
@@ -3430,6 +3582,7 @@
                                       :known-tokens (or known-tokens {})
                                       :library      (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
                                       :sources      (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                                base (noting-reads base versioned)
                                 env  (if (and cache (not design?))
                                        (merge base (begin-redisplay cache :records dkey stats))
                                        base)
@@ -3541,18 +3694,12 @@
              (assoc base "html" (draw (dissoc env :next-records :prev-records :known-tokens) node)))
            (scoped-pane (record-scope node)))))))
 
-(defn- record-token
-  "What names one drawing of a node, for whoever holds it to say so: made of the
-  node's cache key, so it is the same exactly while the server would reuse it."
-  [k]
-  (when k (str (hash k) ":" (hash (vec (reverse k))))))
-
 (defn- pane
   "A node's pane (`pane*`) — and, where the caller keeps panes (`:known-tokens` in
   `env`), an output record too: it says its \"uid\" and \"token\"."
   [env node]
-  (let [p (pane* env node)]
-    (if-let [tok (and (:known-tokens env) (map? p) (record-uid node) (record-token (cache-key env node)))]
+  (let [[p reads] (noting env #(pane* env node))]
+    (if-let [tok (and (:known-tokens env) (map? p) (record-uid node) (record-token env node reads))]
       (assoc p "uid" (record-uid node) "token" tok)
       p)))
 
@@ -3607,9 +3754,12 @@
   With `:known-tokens` ({uid token}, or {}: the caller keeps panes) each pane that
   can be kept says its \"uid\" and \"token\" — the same exactly while it would be
   drawn the same — and one the caller says it holds is left out, {\"uid\" \"token\"
-  \"reuse\" true} in its place: the caller puts back the pane it has."
+  \"reuse\" true} in its place: the caller puts back the pane it has.
+
+  An inspector's views but the one shown are left pending (`inspect-pane`); with
+  :every-view? each has its pane."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens every-view? versioned] given :state :as opts}]
    (let [state    (state doc given)
          problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
@@ -3621,7 +3771,7 @@
                           dkey (or doc-key [(hash doc) (db-identity library)])
                           auth (if (contains? opts :authority) authority g/*granted*)
                           base {:snapshot snapshot
-                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
+                                :given    (apply dissoc opts own-options)
                                 :layout   (:ui/layout expanded)
                                 :provided (volatile! {})
                                 :once     (volatile! {})
@@ -3630,6 +3780,7 @@
                                 :state    state
                                 :design?  false
                                 :known-tokens known-tokens
+                                :every-view? every-view?
                                 :doc      doc
                                 ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
                                 :disabled (delay (disabled-commands snapshot doc state library))
@@ -3638,6 +3789,7 @@
                                 :authority auth
                                 :library  (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
                                 :sources  (bind-sources (:db snapshot) (:ui/sources expanded) state)}
+                          base (noting-reads base versioned)
                           env  (if cache
                                  (merge base (begin-redisplay cache mode dkey stats))
                                  base)
@@ -3708,12 +3860,7 @@
   "What an application's capability made of a ref, once per drawing however many
   components ask: `make` is (fn [ref])."
   [env k ref make]
-  (let [cache (:pages env)]
-    (if (contains? @cache [k ref])
-      (get @cache [k ref])
-      (let [v (make ref)]
-        (vswap! cache assoc [k ref] v)
-        v))))
+  (once-noted env (:pages env) [k ref] #(make ref)))
 
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
@@ -3737,7 +3884,7 @@
 
 (capability! :inspect
   "(fn [ref]) or (fn [ref type]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...] :problem (nil, or what is wrong as data: {\"kind\" \"missing\" \"ref\" \"message\"})} — the views that present its type, each drawable, and no way to draw anything else. A plain value (a marked string, \"=egg\") is inspected as a presentation of `type` — the value root where none is given — through the views that present that type: :value? is true of it."
-  (fn [{:keys [snapshot doc library design?] :as env}]
+  (fn [{:keys [snapshot doc library design? every-view?] :as env}]
     (let [db       (:db snapshot)
           new-view (fn [type]
                      ;; a name no component has yet, for a new view of this type
@@ -3761,6 +3908,7 @@
                  text (subs ref (count value-mark))]
              {:type    type
               :value?  true
+              :every-view? every-view?
               :present (views/value-presentation type text (esc text))
               :presentation {"object" text "type" (name type) "value" true "text" v}
               :designable? (not design?)
@@ -3769,6 +3917,7 @@
            (let [eid  (g/entid db ref)
                  type (when eid (keyword (views/presentation-type db (g/describe db eid))))]
              (cond-> {:type    type
+                      :every-view? every-view?
                       :present (when eid (views/present snapshot eid))
                       :presentation (when eid (views/presentation snapshot eid))
                       :designable? (not design?)
@@ -5708,7 +5857,8 @@
                                    (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                    (or cmd-doc (str command))
                                    {:library library :native? true})))]
-      (assoc (panes snapshot doc (assoc opts :library library))
+      ;; (a sheet's document has no name to ask for a pending view by)
+      (assoc (panes snapshot doc (assoc opts :library library :every-view? true))
              "title" title
              "args" args))))
 
@@ -5723,7 +5873,7 @@
   (when-let [[tag d] (editing library kind)]
     (when (drawn-natively? library d)
       (let [{:keys [title doc] live :value} (edit-view tag d value)]
-        (assoc (panes snapshot doc (assoc opts :library library))
+        (assoc (panes snapshot doc (assoc opts :library library :every-view? true))
                "title" title
                "value" live)))))
 
@@ -6344,26 +6494,37 @@
   "One object's inspector as data: {\"ref\" \"type\" \"object\" (its presentation)
   \"views\" [{\"tag\" \"title\" \"doc\" \"pane\"}]}; no \"type\" when there is no such
   object, and then \"problem\" says so as data ({\"kind\" \"missing\" \"ref\" \"message\"}).
-  A plain value is inspected as a presentation of `as` (its slot's type). Where
-  a slot holds which view is shown (`tab`), only that view has a \"pane\", and
-  \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. A
-  view that can be molded where it is has \"design\", a gadget whose command opens
+  A plain value is inspected as a presentation of `as` (its slot's type).
+
+  **Only the view shown is worked out**, and only it has a \"pane\". Where a slot
+  holds which view is shown (`tab`), \"shown\" and \"tabs\" (a gadget each, whose
+  command shows its view) say so. Otherwise the first is shown, which of them the
+  reader looks at is the port's own, and each of the others is **pending**:
+  \"pending\" {\"object\" \"view\" [\"type\": a plain value's]} is what to ask for when
+  its tab is chosen — of the store (POST <api>/ui-view) or of the core, which
+  make it apart from the rest of the UI (`view-drawing`); a port hands the entry to
+  its core, which does the asking (co.fwoar.moldable-native.loop/view-wanted). A tree
+  nothing can ask about again (a sheet's: :every-view? of `panes`) has every pane.
+
+  A view that can be molded where it is has \"design\", a gadget whose command opens
   the designer on it with this object in hand — what the web's \"✎ design this
   view\" link does; and the object's kind has \"new-view\", one whose command
   designs a new view of it on this object (the web's \"+ view\")."
   ([inspect ref as] (inspect-pane inspect ref as nil))
   ([inspect ref as tab]
-  (let [{:keys [type presentation views problem designable? new-view]} (inspect ref as)
-        shown (when tab (view-shown views tab))]
+  (let [{:keys [type presentation views problem designable? new-view value? every-view?]} (inspect ref as)
+        shown (if tab (view-shown views tab) 0)]
     (cond-> {"ref" ref
-             ;; where a slot says which is shown, only that one's pane is made
              "views" (vec (map-indexed
                            (fn [i {:keys [tag title doc] make :pane}]
-                             (cond-> {"tag" (name tag) "title" (str title)}
-                               (or (nil? tab) (= i shown)) (assoc "pane" (make))
-                               designable? (assoc "design" (gadget "push-button" :label "design this view"
-                                                                   :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
-                               doc (assoc "doc" doc)))
+                             (let [made? (or (= i shown) (and every-view? (nil? tab)))]
+                               (cond-> {"tag" (name tag) "title" (str title)}
+                                 made? (assoc "pane" (make))
+                                 (not (or made? tab)) (assoc "pending" (cond-> {"object" ref "view" (name tag)}
+                                                                         value? (assoc "type" (name type))))
+                                 designable? (assoc "design" (gadget "push-button" :label "design this view"
+                                                                     :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
+                                 doc (assoc "doc" doc))))
                            views))}
       type    (assoc "type" (name type) "object" presentation)
       (and type new-view)
@@ -6383,7 +6544,7 @@
    :props {:slot  {:type :slot :required true :doc "the slot holding the object"}
            :empty {:type :string :doc "what to say while the slot is empty"}
            :title {:type :string :doc "a heading: with one the inspector is a panel like a view — heading, then a body that scrolls — and lines up with the views beside it"}
-           :tab   {:type :slot :doc "a slot that holds which view is shown, by its name. With one, only the view shown is worked out and drawn — the others not until they are chosen — and which is shown is in the address; without, every view is drawn and the browser shows one"}}
+           :tab   {:type :slot :doc "a slot that holds which view is shown, by its name. With one, only the view shown is worked out and drawn — the others not until they are chosen — and which is shown is in the address; without, the first is drawn and another when its tab is chosen, the address as it was"}}
    :render (fn [{:keys [inspect]} {:keys [slot empty title tab]} _]
              (let [body (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
                              (if-let [ref (:value slot)]
@@ -6526,7 +6687,7 @@
         {expanded :doc problems :problems} (expand doc library)]
     (when (and snapshot (empty? problems))
       (let [env {:snapshot    snapshot
-                 :given       (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :form)
+                 :given       (apply dissoc opts :form own-options)
                  :layout      (:ui/layout expanded)
                  :provided    (volatile! {})
                  :once        (volatile! {})
