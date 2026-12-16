@@ -317,6 +317,13 @@
          (sort-by (fn [{:keys [t depth scope]}] [(- (get t "priority" 0)) scope (if (get t "global") 1 0) depth]))
          (mapv #(dissoc % :depth :scope)))))
 
+(defn made-by
+  "Of what applies to a presentation whatever the gesture (`applicable` with none: best
+  first), what `gesture` runs: the first that is of it, as `applicable` would put first
+  asked for that gesture alone."
+  [hits gesture]
+  (first (filter (fn [{:keys [t]}] (= gesture (get t "gesture"))) hits)))
+
 (defn drops
   "What dropping presentation `dragged` on presentation `target` would run: the
   translators of the :drop gesture that apply to what is dragged (as `applicable`
@@ -354,37 +361,41 @@
   "The menu for a presentation: one entry per command some translator offers
   (whatever its gesture) -> [{:t :result :label :gesture-label} ...]. A gesture
   is shown only beside the translator that gesture actually runs: one shadowed
-  by a more specific or earlier translator is reachable from the menu alone."
-  [env p]
-  (let [winner (memoize (fn [gesture] (:t (first (applicable env p gesture)))))]
-    (->> (applicable env p nil)
-         (reduce (fn [[seen out] {:keys [t] :as hit}]
-                   (let [k (or (first (get t "command")) (get t "id"))]
-                     (if (seen k) [seen out] [(conj seen k) (conj out hit)])))
-                 [#{} []])
-         second
-         (mapv (fn [{:keys [t] :as hit}]
-                 (assoc hit
-                        :label (label t)
-                        :gesture-label (when (and (not= "menu" (get t "gesture")) (= t (winner (get t "gesture"))))
-                                         ((labels-of env) (get t "gesture")))))))))
+  by a more specific or earlier translator is reachable from the menu alone.
+  `hits`: what applies to it, where whoever asks has it (`applicable`, no gesture)."
+  ([env p] (menu-items env p (applicable env p nil)))
+  ([env _p hits]
+   (let [winner (memoize (fn [gesture] (:t (made-by hits gesture))))]
+     (->> hits
+          (reduce (fn [[seen out] {:keys [t] :as hit}]
+                    (let [k (or (first (get t "command")) (get t "id"))]
+                      (if (seen k) [seen out] [(conj seen k) (conj out hit)])))
+                  [#{} []])
+          second
+          (mapv (fn [{:keys [t] :as hit}]
+                  (assoc hit
+                         :label (label t)
+                         :gesture-label (when (and (not= "menu" (get t "gesture")) (= t (winner (get t "gesture"))))
+                                          ((labels-of env) (get t "gesture"))))))))))
 
 (defn pointer-doc
   "The line under a UI while the pointer is on a sensitive presentation: its
   type and what each gesture would do; nil when nothing applies (the
-  presentation is not sensitive)."
-  [env p accepting?]
-  (when (seq (applicable env p nil))
-    (let [labels (labels-of env)]
-      (str/join "  ·  "
-                (concat [(:type p)]
-                        (for [g ["select" "describe"]
-                              :let [{:keys [t result]} (first (applicable env p g))]
-                              :when (and t (labels g))]
-                          (str (labels g) ": " (label t)
-                               (when (and result (not= (:object result) (:object p)))
-                                 (str " (" (:object result) ")"))))
-                        (when-not accepting? [(str (labels "menu") ": menu")]))))))
+  presentation is not sensitive). `hits`: what applies to it, where whoever asks
+  has it (`applicable`, no gesture)."
+  ([env p accepting?] (pointer-doc env p accepting? (applicable env p nil)))
+  ([env p accepting? hits]
+   (when (seq hits)
+     (let [labels (labels-of env)]
+       (str/join "  ·  "
+                 (concat [(:type p)]
+                         (for [g ["select" "describe"]
+                               :let [{:keys [t result]} (made-by hits g)]
+                               :when (and t (labels g))]
+                           (str (labels g) ": " (label t)
+                                (when (and result (not= (:object result) (:object p)))
+                                  (str " (" (:object result) ")"))))
+                         (when-not accepting? [(str (labels "menu") ": menu")])))))))
 
 (defn accept-prompt
   "What to say while an argument is wanted."
