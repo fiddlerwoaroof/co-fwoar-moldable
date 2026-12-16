@@ -2000,6 +2000,13 @@
         (when (or (nil? inner) (= inner g) (not (.contains g inner)))
           g)))))
 
+(defn- held-around
+  "The presentations around what a finger is held on. On words, not the regions: a
+  finger held there selects them (the region's menu is raised from beside them)."
+  [target root]
+  (let [words? (some #(and (= 3 (.-nodeType %)) (not= "" (.trim (.-data %)))) (array-seq (.-childNodes target)))]
+    (cond->> (presentations-around target root) words? (into [] (remove :region?)))))
+
 (defn- long-press!
   "Watch a UI's root for a finger (or pen) held on a presentation. Not on prose: a
   finger held on text selects it (its menu is a tap away)."
@@ -2014,7 +2021,7 @@
                (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)
                              :selected? (boolean (some-> (presentations-around (target-el (.-target ev)) root) first :el dom/selection-in?))})
                (when (not= "mouse" (.-pointerType ev))
-                 (when-let [[p :as around] (not-empty (let [ps (presentations-around (target-el (.-target ev)) root)]
+                 (when-let [[p :as around] (not-empty (let [ps (held-around (target-el (.-target ev)) root)]
                                                         (when-not (:prose? (first ps)) ps)))]
                    (let [target (target-el (.-target ev)) x (.-pageX ev) y (.-pageY ev)]
                      (reset! press {:x x :y y
@@ -2548,7 +2555,7 @@
       (dom/on! root "contextmenu"
                (fn [ev]
                  (when (owned? (.-target ev) root)
-                   (when-let [[p :as around] (not-empty (presentations-around (target-el (.-target ev)) root))]
+                   (when-let [[p :as around] (not-empty ((if (finger? @down) held-around presentations-around) (target-el (.-target ev)) root))]
                      ;; text the reader selected in it: the browser's own menu (copy what is
                      ;; selected) — as it stood before the press, the word a right click
                      ;; selects not counted; a finger held on prose selects (Android raises

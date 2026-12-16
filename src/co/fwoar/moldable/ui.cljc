@@ -1841,6 +1841,10 @@
                       uid   (if (empty? epath) "root" (str/join "." epath))]
                   (-> (into (if (seq props) [tag props] [tag]) kids')
                       (vary-meta assoc :ui/uid uid)
+                      ;; a component that says what is in it is a drawing of an object
+                      (cond-> (and (:presents (@registry tag)) (some? (:object props)))
+                        (vary-meta update :ui/presents (fnil conj [])
+                                   {:object (:object props) :type (:presents (@registry tag))}))
                       mark))))))
         layout (when (contains? doc :ui/layout)
                  (some-> (walk (:ui/layout doc) [:ui/layout] 0 [] [])
@@ -4074,7 +4078,9 @@
 (register! :measure
   {:kind :container
    :doc "its children no wider than a width the document gives (a page's measure: the lines of its text); narrower where its box is. What is in it fills it"
-   :props {:width {:type :length :required true :doc "the widest it is: a length, \"56rem\" (rem em ch px %)"}}
+   :props {:width {:type :length :required true :doc "the widest it is: a length, \"56rem\" (rem em ch px %)"}
+           :object {:type :object :doc "the object what is in it is a drawing of (a page, of its article): its whole area is then a presentation of it"}}
+   :presents :entity
    ;; the width is a class, its rule in the stylesheet made from the documents (`stylesheet`)
    :render (fn [{:keys [draw]} {:keys [width]} children]
              (str "<div class=\"ui-measure" (when-let [c (measure-class width)] (str " " c)) "\">"

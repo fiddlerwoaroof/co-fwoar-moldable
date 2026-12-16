@@ -4243,5 +4243,9 @@
         (is (= (html "ada") (kept "ada")))
         (is (= (html "grace") (kept "grace")))
         (is (str/includes? (kept "grace") "&quot;grace&quot;"))))
+    (testing "a component that says what is in it is a drawing of an object, as a page's article is"
+      (let [measured (fn [props] (:html (ui/render snap {:ui/title "t" :ui/state {:who "ada"} :ui/layout [:measure props [:text "words"]]} {:library library})))]
+        (is (str/includes? (measured {:width "40rem" :object [:state :who]}) "<div data-presents=\"[[&quot;ada&quot;,&quot;person&quot;,[],false]]\" class=\"ui-measure"))
+        (is (not (str/includes? (measured {:width "40rem"}) "data-presents")))))
     (testing "no object, no presentation"
       (is (not (str/includes? (html "nobody") "data-presents"))))))
