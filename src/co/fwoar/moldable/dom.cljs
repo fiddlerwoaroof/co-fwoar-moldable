@@ -168,6 +168,26 @@
             (when-let [t (.get token-marks s)] (.set token-marks d t))))))
     copy))
 
+(def ^:private ^:dynamic *left-out*
+  "While a drawing is being patched: (fn [uid]) -> what the last drawing has under that
+  uid, for a placeholder of it whose own element could not be kept."
+  (constantly nil))
+
+(defn- filled!
+  "`node` (of the new drawing) with no placeholder left in it: where what surrounds one
+  is put in new, the element it stands for is put in new with it, as the last drawing has
+  it. A placeholder is never put on the page. -> `node`, or what took its place."
+  [node]
+  (if-not (= 1 (.-nodeType node))
+    node
+    (let [fill! (fn [stub]
+                  (if-let [was (and (reuse-token stub) (*left-out* (.get uid-marks stub)))]
+                    (let [copy (clone-marked was)] (.replaceWith stub copy) copy)
+                    stub))]
+      (doseq [stub (filterv reuse-token (array-seq (.querySelectorAll node "span")))]
+        (fill! stub))
+      (fill! node))))
+
 (defn- parsed [html]
   (let [t (.createElement js/document "template")]
     (set! (.-innerHTML t) (str html))
@@ -201,7 +221,8 @@
   in its place."
   [l n replaced]
   (evict-tree! l)
-  (let [fresh (clone-marked n)
+  (let [n     (filled! n)
+        fresh (clone-marked n)
         [path [from to] tag] (focus-in l)]
     (.replaceWith l fresh)
     (when path
@@ -418,7 +439,7 @@
                     ;; O(1) output-record reuse: preserve live subtree & splice prior vdom node into next drawings
                     (.replaceWith n-node (:p m))
                     (patch-node! (:p m) n-node target opts)))
-                (let [fresh (clone-marked n-node)]
+                (let [fresh (clone-marked (filled! n-node))]
                   (.insertBefore l fresh @cursor)
                   (when (and replaced (= 1 (.-nodeType fresh))) (replaced fresh))))))
           (doseq [pair pairs :when (not @(:used pair))]
@@ -431,16 +452,22 @@
   ([el fresh] (draw-fragment! el fresh nil))
   ([el fresh {:keys [replaced] :as opts}]
    (when (and el fresh)
-     (let [before (.get drawings el)]
-       (if (and before (= (count (drawn-nodes el)) (count (nodes before))))
-         (patch-children! before fresh el opts)
-         (do (doseq [child (drawn-nodes el)]
+     (let [before (.get drawings el)
+           ;; (asked for rarely: worked out when the first is)
+           by-uid (delay (into {} (for [node  (when before (array-seq (.querySelectorAll before "*")))
+                                        :let  [uid (.get uid-marks node)]
+                                        :when uid]
+                                    [uid node])))]
+      (binding [*left-out* (fn [uid] (get @by-uid uid))]
+        (if (and before (= (count (drawn-nodes el)) (count (nodes before))))
+          (patch-children! before fresh el opts)
+          (do (doseq [child (drawn-nodes el)]
                (evict-tree! child)
                (.remove child))
-             (doseq [child (array-seq (.-childNodes fresh))]
-               (.insertBefore el (clone-marked child) (first (filter ephemeral? (nodes el)))))
-             (when replaced (replaced el))))
-       (.set drawings el fresh)))))
+             (doseq [child (nodes fresh)]
+               (.insertBefore el (clone-marked (filled! child)) (first (filter ephemeral? (nodes el)))))
+             (when replaced (replaced el)))))
+      (.set drawings el fresh)))))
 
 (defn draw!
   "Draw `html` in `el`: the first time put in whole, after that by changing what
