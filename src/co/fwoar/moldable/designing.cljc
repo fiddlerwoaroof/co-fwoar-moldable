@@ -133,6 +133,15 @@
                (str (get v "title"))))
       ref))
 
+(defn slot-rows
+  "The working copy's :slots rows (`relations`), from its draft and the state it is
+  drawn in that its document does not hold."
+  [draft given]
+  (vec (for [[slot value] (get draft "slots")]
+         [(str slot) (str value) (str (or (get (get draft "slot-types") slot) ""))
+          (and (= "object" (str slot)) (some? (get draft "presents")))
+          (some-> (get given slot) str)])))
+
 (declare field-html)
 
 (def key-names
@@ -211,10 +220,7 @@
                       [(str/join " " path) (str message)]))
    :sources    (vec (for [{:strs [name query inputs]} (get draft "sources")]
                       [(str name) (str query) (str inputs)]))
-   :slots      (vec (for [[slot value] (get draft "slots")]
-                      [(str slot) (str value) (str (or (get (get draft "slot-types") slot) ""))
-                       (and (= "object" (str slot)) (some? (get draft "presents")))
-                       (some-> (get given slot) str)]))
+   :slots      (slot-rows draft given)
    :keys       (vec (for [k key-names] [k (str (or (get (get draft "keys") k) ""))]))
    :types      (vec (for [t (sort (distinct (concat (keys types) (mapcat val types))))] [(str t)]))})))
 
