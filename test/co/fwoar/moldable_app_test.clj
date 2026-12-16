@@ -771,12 +771,16 @@
         (is (not (cap/permits? t {:op "design" :ref "task:a"})))
         (is (not (change/permitted? keeper (cap/attenuate keeper full ["ref task:b"]) "edit" "task:a" nil)))))))
 
-;; ticket:aec13c06
-(deftest a-port-asks-for-one-view
+;; ticket:aec13c06, ticket:dd9bfa4b
+(deftest a-port-asks-for-one-view-and-keeps-the-panes-that-read-a-text
   (let [root (temp-dir)
         h    (app/handler root {:auth? false})
         post (fn [uri body] (let [r (h {:request-method :post :uri uri :body (json/write-str body)})] [(:status r) (json/read-str (:body r))]))
-        get* (fn [uri qs] (json/read-str (:body (h {:request-method :get :uri uri :query-string qs}))))]
+        get* (fn [uri qs] (json/read-str (:body (h {:request-method :get :uri uri :query-string qs}))))
+        collect (fn collect [x]
+                  (cond (map? x)    (into (if (get x "token") {(get x "uid") (get x "token")} {}) (map collect (vals (dissoc x "props" "doc"))))
+                        (vector? x) (into {} (map collect x))
+                        :else {}))]
     (.mkdirs (io/file root "graph" "authored"))
     (spit (io/file root "graph" "authored" "0001.json")
           (json/write-str [{":type/name" "person"}
@@ -801,4 +805,8 @@
       (is (= view (get-in drawn ["view" "tag"])) "or, where it is to be drawn here, its pane")
       (is (map? (get-in drawn ["view" "pane"])))
       (is (= ["html"] (keys (second (post "/api/ui-view" (dissoc (assoc asked "draw" true) "form"))))) "a page is given HTML, as it was")
-      (is (= 404 (first (post "/api/ui-view" (assoc asked "view" "no-such"))))))))
+      (is (= 404 (first (post "/api/ui-view" (assoc asked "view" "no-such")))))
+      (testing "the pane that read a text says its token too, and is left out for one who holds it"
+        (let [known (collect (get tree "root"))]
+          (is (string? (get-in tree ["root" "children" 1 "token"])))
+          (is (true? (get-in (second (post "/api/ui-panes" {"name" "main" "state" {} "known" known})) ["root" "reuse"])) "and all it is in"))))))

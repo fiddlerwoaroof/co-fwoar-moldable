@@ -9,7 +9,9 @@
   Names and tags are plain ([A-Za-z0-9_-]+), so a name from a request can only
   ever address a file in those two directories. The application says where the
   directory is (`configure!`), and hands a drawing what its capabilities read
-  by binding `*given*`."
+  by binding `*given*`. A drawing is kept for the next one, and said to a client by
+  its tokens, while what it read is unchanged — the graph, and the texts and
+  listings it asked `*given*` for (`versioned`)."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -24,7 +26,8 @@
             [co.fwoar.moldable.designing]
             [co.fwoar.moldable.files]
             [co.fwoar.moldable.ui :as ui])
-  (:import (java.io File)))
+  (:import (java.io File)
+           (java.security MessageDigest)))
 
 (defonce ^{:doc "Where the documents are, and how its messages name the application's own files (see `configure!`)."}
   config
@@ -191,6 +194,27 @@
 
 (def ^:private output-cache (ui/make-output-cache))
 
+(defn version
+  "What an answer a drawing was given is known by: the SHA-256 of a text, or of data
+  as it is written (nil: nothing was answered)."
+  [x]
+  (when (some? x)
+    (let [text (if (string? x)
+                 (str "text " x)
+                 (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
+                   (str "data " (pr-str x))))
+          d    (.digest (MessageDigest/getInstance "SHA-256") (.getBytes ^String text "UTF-8"))]
+      (apply str (for [b d] (format "%02x" (bit-and b 0xff)))))))
+
+(def versioned
+  "How what a drawing reads of `*given*` is versioned (co.fwoar.moldable.ui's
+  :versioned): a text, a folder's listing and the application's example queries, by
+  a hash of the answer, asked for again — of the request that draws now, so under its
+  authority — before a drawing made with one is reused. Nothing else is: a search,
+  the models, what is like what, the past cost as much to ask again as to draw, so a
+  pane that asked one is drawn each time, and says no token."
+  {:of #{:text :listing :query-presets} :version version})
+
 (defn- in-time
   "A document that says which slot holds a moment (:ui/as-of) is drawn, while the slot
   holds one, over the graph as it was then: what the application gives as :as-of ((fn
@@ -239,6 +263,7 @@
             (binding [mg/*granted* (merge mg/*granted* grant)]
               (ui/render snapshot doc (merge *given* {:library components
                                                       :cache output-cache
+                                                      :versioned versioned
                                                       :doc-key (hash [name (hash text) stamp])
                                                       :authority (or (:authority (meta grant)) mg/*granted*)
                                                       :state (into {} (for [[k v] given] [(keyword k) v]))}))))
@@ -281,6 +306,7 @@
                (ui/render-records snapshot doc
                                   (merge *given* {:library      components
                                                   :cache        output-cache
+                                                  :versioned versioned
                                                   :doc-key      (hash [name (hash text) stamp])
                                                   :authority    (or (:authority (meta grant)) mg/*granted*)
                                                   :known-tokens (or known-tokens {})
@@ -320,6 +346,7 @@
                  (binding [mg/*granted* (merge mg/*granted* grant)]
                    (ui/panes snapshot doc (merge *given* {:library components
                                                          :cache output-cache
+                                                         :versioned versioned
                                                          :doc-key (hash [name (hash text) stamp])
                                                          :authority (or (:authority (meta grant)) mg/*granted*)
                                                          :state (into {} (for [[k v] given] [(keyword k) v]))}
