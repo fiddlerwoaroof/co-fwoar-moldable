@@ -402,6 +402,7 @@
    :show-ui          {:doc "show a UI" :arity 1}
    :show-graph       {:doc "show the graph explorer" :arity 0}
    :design-ui        {:doc "open a UI in the designer: one there is, or a new one of that name" :arity 1}
+   :design-shown     {:doc "open the UI being shown in the designer" :arity 0}
    :ask-for-ui       {:doc "open the designer on a new UI, for a model to draft from what was asked for" :arity 1}
    :design-set-prop  {:doc "in the designer: give a property of the component selected a value" :arity 2}
    :navigate         {:doc "open the page" :arity 1}
@@ -565,6 +566,10 @@
     ;; there). Their docs are short: a sheet that asks is headed by one
     :design-ui       {:doc "Design a UI" :args [[:name :any]] :do [[:design-ui :name]]
                       :ops ["design"]}
+    ;; … and on the one being shown: in a port's menu bar, where it is listed whatever the
+    ;; session may do (disabled, and saying why), so that there being a designer is seen
+    :design-shown    {:doc "Design this view" :args [] :do [[:design-shown]] :ops ["design"]
+                      :menu "Go" :label "Design This View" :order 80}
     :ask-for-ui      {:doc "Ask for a UI" :args [[:request :any]]
                       :do [[:ask-for-ui :request]] :ops ["design" "ask"]}
     ;; what can be done to any object, from the menu bar too (a port that has one: it
