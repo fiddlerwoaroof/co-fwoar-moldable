@@ -425,6 +425,26 @@
        :eid    (some-> (dom/data el "eid") js/Number)
        :view   (some-> (dom/closest el ".ui-view") (dom/data "view"))})))
 
+(defn presentations-around
+  "Every presentation an event target is in -> [presentation ...], the innermost
+  first (`presentation-at`'s, and), among them the **regions** (:region? true):
+  what a view drew of an object is, all of it, a presentation of the object
+  (`data-presents`). One answers where nothing inside it does: a command that
+  wants such an object, the menu, describing it, something dropped on it. A plain
+  click on one does nothing and it is not dragged: it is read, and its text
+  selected."
+  [target root]
+  (loop [el (dom/closest target "[data-pt],[data-presents]") out []]
+    (if-not (and el (.contains root el))
+      out
+      (recur (some-> (.-parentElement el) (dom/closest "[data-pt],[data-presents]"))
+             (cond-> out
+               (dom/data el "pt") (conj (presentation-at el root))
+               (dom/data el "presents")
+               (into (for [[object type also value?] (js->clj (js/JSON.parse (dom/data el "presents")))]
+                       {:el el :views (not-empty (views-of el)) :type type :object object
+                        :also (not-empty also) :value? value? :region? true})))))))
+
 (declare fire!)
 
 (declare pointer-doc!)
@@ -723,7 +743,9 @@
   (dom/abandon! applicable-asking)
   (swap! rt assoc :tested {})
   (enablement!) ; what was just drawn, as its commands stand
-  (let [shown   (vec (distinct (map #(interact/object-key (presentation-at % root)) ($$ root "[data-pobj]"))))
+  (let [marked  (into [] (mapcat (fn [el] (filter #(= el (:el %)) (presentations-around el root))))
+                      ($$ root "[data-pobj],[data-presents]"))
+        shown   (vec (distinct (keep #(when (:object %) (interact/object-key %)) marked)))
         ;; a command whose :when asks about an object it is given is answered for
         ;; each object: for what the gadgets here give such commands (a view's
         ;; button, the object the view presents), and for the objects on the page
@@ -741,10 +763,9 @@
                          :when k]
                      k)))
         fits?   (and (seq asked)
-                     (some (fn [el]
-                             (let [{:keys [type value? also]} (presentation-at el root)]
-                               (some asked (interact/ancestors-of table type value? also))))
-                           ($$ root "[data-pobj]")))
+                     (some (fn [{:keys [type value? also]}]
+                             (some asked (interact/ancestors-of table type value? also)))
+                           marked))
         objects (vec (distinct (concat shown given)))]
     (if (or (empty? objects)
             (and (not-any? #(get % "tested") (get table "translators"))
@@ -1296,9 +1317,10 @@
            (when-let [place (or (open-sheet) root)]
              (.insertBefore place bar (.-firstChild place)))
            (dom/class! root "ui-accepting" true)
-           (doseq [el ($$ root "[data-pt]")]
+           (doseq [el ($$ root "[data-pt],[data-presents]")]
              (dom/class! el "ui-acceptable"
-                         (seq (interact/applicable (env) (presentation-at el root) "select"))))
+                         (some #(and (= el (:el %)) (seq (interact/applicable (env) % "select")))
+                               (presentations-around el root))))
            (pointer-doc! (interact/accept-prompt prompt type))))
         ;; what answered it was pointed at (or named, or the one offered): it is the newest
         (.then remember!)
@@ -1931,6 +1953,26 @@
              (or (> (js/Math.abs (- (.-clientX ev) x)) long-press-slop)
                  (> (js/Math.abs (- (.-clientY ev) y)) long-press-slop))))))
 
+(defn- answering
+  "Of the presentations around a target (`presentations-around`), the innermost a
+  gesture does something to -> [hit presentation], or nil. A plain click at the top
+  level is only the innermost one's, and never a region's."
+  [around g]
+  (some (fn [p] (when-let [hit (first (interact/applicable (env) p g))] [hit p]))
+        (if (or (:accepting @rt) (not= "select" g)) around (remove :region? (take 1 around)))))
+
+(defn- own-menu?
+  "Is the target something with a menu of the browser's own that a region's must not
+  take: a field (paste), a link elsewhere (open, copy)?"
+  [target]
+  (some? (dom/closest target "input, textarea, select, [contenteditable], a[href]")))
+
+(defn- menu-around!
+  "The menu gesture on a target: the innermost presentation with anything to show ->
+  whether there was one. Over a field or a link the regions around it are not asked."
+  [target around x y]
+  (boolean (some #(menu! % x y) (if (own-menu? target) (remove :region? around) around))))
+
 (defn- target-el
   "Resolve an event target (which may be a Text node) to its Element, or nil."
   [target]
@@ -1961,7 +2003,7 @@
 (defn- long-press!
   "Watch a UI's root for a finger (or pen) held on a presentation. Not on prose: a
   finger held on text selects it (its menu is a tap away)."
-  [root presentation-at]
+  [root]
   (dom/on! root "pointerdown"
            (fn [ev]
              (when (owned? (.-target ev) root)
@@ -1970,16 +2012,17 @@
                ;; click on macOS selects the word under it before the menu is asked for, and
                ;; that is not a selection the reader made
                (reset! down {:x (.-clientX ev) :y (.-clientY ev) :type (.-pointerType ev)
-                             :selected? (boolean (some-> (presentation-at (target-el (.-target ev)) root) :el dom/selection-in?))})
+                             :selected? (boolean (some-> (presentations-around (target-el (.-target ev)) root) first :el dom/selection-in?))})
                (when (not= "mouse" (.-pointerType ev))
-                 (when-let [p (some-> (presentation-at (target-el (.-target ev)) root) (as-> p (when-not (:prose? p) p)))]
-                   (let [x (.-pageX ev) y (.-pageY ev)]
+                 (when-let [[p :as around] (not-empty (let [ps (presentations-around (target-el (.-target ev)) root)]
+                                                        (when-not (:prose? (first ps)) ps)))]
+                   (let [target (target-el (.-target ev)) x (.-pageX ev) y (.-pageY ev)]
                      (reset! press {:x x :y y
                                     :timer (js/setTimeout
                                             (fn []
                                               (reset! press nil)
                                               ;; the finger began a selection instead
-                                              (when (and (not (dom/selection-in? (:el p))) (menu! p x y))
+                                              (when (and (not (dom/selection-in? (:el p))) (menu-around! target around x y))
                                                 (reset! pressed-at (js/Date.now))))
                                             long-press-ms)})))))))
   (dom/on! root "pointermove"
@@ -2013,6 +2056,14 @@
   []
   (boolean (some #(= "drop" (get % "gesture")) (get-in @rt [:table "translators"]))))
 
+(defn- dropped-on
+  "Where something dragged and let go lands, of the presentations around it: the
+  innermost that takes it, not itself -> [hit presentation], or nil."
+  [dragged around]
+  (some (fn [p] (when-not (= (:object p) (:object dragged))
+                  (when-let [hit (first (interact/drops (env) dragged p))] [hit p])))
+        around))
+
 (defn- drag-and-drop!
   "Watch a UI's root for a presentation dragged and let go on another: the :drop
   translator for the two (interact/drops) runs its command, with what was dragged
@@ -2038,10 +2089,8 @@
     (dom/on! root "dragover"
              (fn [ev]
                (when (owned? (.-target ev) root)
-                 (let [p   (presentation-at (target-el (.-target ev)) root)
-                       hit (when (and p @dragging (not (:accepting @rt))
-                                      (not= (:object p) (:object @dragging)))
-                             (first (interact/drops (env) @dragging p)))]
+                 (let [[hit p] (when (and @dragging (not (:accepting @rt)))
+                                 (dropped-on @dragging (presentations-around (target-el (.-target ev)) root)))]
                    (when-not (= (:el p) @over) (drop-lit! @over false) (reset! over nil))
                    (when hit
                      (.preventDefault ev)
@@ -2054,11 +2103,11 @@
     (dom/on! root "drop"
              (fn [ev]
                (when (owned? (.-target ev) root)
-                 (let [p       (presentation-at (target-el (.-target ev)) root)
-                       dragged (or @dragging
+                 (let [dragged (or @dragging
                                    (some-> (.. ev -dataTransfer (getData presentation-mime)) not-empty
                                            js/JSON.parse (js->clj :keywordize-keys true)))
-                       hit     (when (and p dragged (not (:accepting @rt))) (first (interact/drops (env) dragged p)))]
+                       [hit p] (when (and dragged (not (:accepting @rt)))
+                                 (dropped-on dragged (presentations-around (target-el (.-target ev)) root)))]
                    (drop-lit! @over false)
                    (reset! over nil)
                    (when-let [command (get-in hit [:t "command"])]
@@ -2304,7 +2353,11 @@
       (dom/on! root "mouseover"
                (fn [ev]
                  (when (owned? (.-target ev) root)
-                   (let [p (presentation-at (target-el (.-target ev)) root)]
+                   (let [target (target-el (.-target ev))
+                         ;; (a region is lit only as an answer to what is asked for)
+                         p      (if (:accepting @rt)
+                                  (second (answering (presentations-around target root) "select"))
+                                  (presentation-at target root))]
                      (when-not (= (:el p) @lit)
                        (unlight)
                        ;; nothing applies here: it is not sensitive
@@ -2379,12 +2432,15 @@
 
                        :else
                        (let [g   (gesture ev)
-                             p   (when g (presentation-at target root))
+                             [hit p] (when g
+                                       (let [around (presentations-around target root)]
+                                         (or (answering around g) [nil (first around)])))
+                             hold? (:region? p)
                              ;; a click that selected text is the browser's
                              pressed (first (reset-vals! down nil)) ; this click's press, once
                              ;; (and is not a link's to follow: what follows links leaves it)
-                             p   (if (and p (selecting? ev (:el p) pressed)) (do (.preventDefault ev) nil) p)
-                             hit (when p (first (interact/applicable (env) p g)))]
+                             p   (if (and p (or hit (not hold?)) (selecting? ev (:el p) pressed)) (do (.preventDefault ev) nil) p)
+                             hit (when p hit)]
                          (cond
                            hit (do (.preventDefault ev) (.stopPropagation ev) (fire! hit p))
                            ;; a finger's tap on prose that a click does nothing to: its menu
@@ -2492,7 +2548,7 @@
       (dom/on! root "contextmenu"
                (fn [ev]
                  (when (owned? (.-target ev) root)
-                   (when-let [p (presentation-at (target-el (.-target ev)) root)]
+                   (when-let [[p :as around] (not-empty (presentations-around (target-el (.-target ev)) root))]
                      ;; text the reader selected in it: the browser's own menu (copy what is
                      ;; selected) — as it stood before the press, the word a right click
                      ;; selects not counted; a finger held on prose selects (Android raises
@@ -2500,7 +2556,7 @@
                      (when-not (or (if-let [pressed @down] (:selected? pressed) (dom/selection-in? (:el p)))
                                    (and (:prose? p) (finger? @down)))
                        ;; a long press may raise this too (Android): the menu is up already
-                       (when (or (after-long-press?) (menu! p (.-pageX ev) (.-pageY ev)))
+                       (when (or (after-long-press?) (menu-around! (target-el (.-target ev)) around (.-pageX ev) (.-pageY ev)))
                          (.preventDefault ev)
                          ;; the word the right click selected is not the reader's: let it go
                          (when (and @down (not (:selected? @down)) (not (finger? @down)))
@@ -2543,7 +2599,7 @@
                                                          {"value" (.-value gadget)})
                                              more (conj {"value" more}))
                                            {} gadget)))))))))
-      (long-press! root presentation-at)
+      (long-press! root)
       (drag-and-drop! root presentation-at)
       (files-dropped! root)
       (doseq [[_ f] @attached] (f root)))))

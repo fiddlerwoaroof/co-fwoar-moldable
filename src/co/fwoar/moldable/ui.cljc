@@ -1359,6 +1359,15 @@
   [node]
   (:ui/scope (meta node)))
 
+(defn record-presents
+  "What an expanded layout node is the whole drawing of, as views present it ->
+  [{:object (a ref, a marked plain value, or [:state slot]) :type (what the view
+  presents)} ...], the innermost view first, or nil: **drawing an object through a
+  view presents it**, so what is drawn for the node is, all of it, a presentation
+  of the object (`data-presents` on its elements, \"presents\" on its pane)."
+  [node]
+  (:ui/presents (meta node)))
+
 (defn- carries-name?
   "Is `d` (a composite's definition, or nil) one an unnamed instance of which, inside
   an instance named after something, is named with it — so the nodes it is made of
@@ -1510,8 +1519,10 @@
                                                (when-let [from (:from (sources s))]
                                                  (:live? (raw-providers from))))
                                              direct-srcs))
-                  deps        {:slots     (into (into (direct-node-slots tag props sources) src-slots)
-                                                (mapcat :slots child-deps))
+                  deps        {:slots     (-> (into (direct-node-slots tag props sources) src-slots)
+                                              ;; (the object a view here is of, where a slot holds it)
+                                              (into (nested-state-slots (record-presents node)))
+                                              (into (mapcat :slots child-deps)))
                                :sources   (into direct-srcs (mapcat :sources child-deps))
                                :needs     (into (into (set needs) src-needs) (mapcat :needs child-deps))
                                :provides? (boolean (or (and (:as props) (seq provides))
@@ -1787,10 +1798,13 @@
                                     (with-common (select-keys props (keys common-props)))
                                     (walk path (inc depth) nil epath)
                                     mark)]
-                    ;; what it draws is inside the view: its own translators apply there
-                    (if (and scoped? (vector? out))
-                      (vary-meta out update :ui/scope (fnil conj []) (name tag))
-                      out)))
+                    (cond-> out
+                      ;; what it draws is inside the view: its own translators apply there
+                      (and scoped? (vector? out))
+                      (vary-meta update :ui/scope (fnil conj []) (name tag))
+                      ;; and is a presentation of the object the view is of
+                      (and (:presents d) (vector? out) (some? (values :object)))
+                      (vary-meta update :ui/presents (fnil conj []) {:object (values :object) :type (:presents d)}))))
 
                 ;; a value edited in place by a view written in it: its one child, named
                 ;; (:as), is the view, and the value is what that child holds
@@ -2958,6 +2972,37 @@
             html
             (reverse (top-tags html)))))
 
+(defn- presented-objects
+  "The objects the views `node` is the drawing of present (`record-presents`), as
+  data -> [presentation ...], the innermost view's first, each object once; nil
+  for none. An object there is no such entity of is no presentation."
+  [env node]
+  (when-let [ps (seq (record-presents node))]
+    (not-empty
+     (into [] (comp (keep (fn [{:keys [object type]}]
+                            (let [v (if (state-ref? object) (get (:state env) (second object)) object)]
+                              (cond
+                                (not (string? v)) nil
+                                (value? v) {"object" (subs v (count value-mark)) "type" (name type) "value" true}
+                                :else (views/presentation (:snapshot env) v)))))
+                    (distinct))
+           ps))))
+
+(defn- presented-html
+  "What a node drew, saying what it is a presentation of as a whole
+  (`presented-objects`): `data-presents` on every element at the top of it, a JSON
+  list of [object type also value?], the innermost view's first. Its name is not a
+  presentation's own (`data-pt`): a region is asked only where nothing inside it
+  answers (co.fwoar.moldable.client/presentations-around)."
+  [html env node]
+  (if-let [ps (when (string? html) (presented-objects env node))]
+    (let [said (attr-json (mapv (fn [p] [(get p "object") (get p "type") (vec (get p "also")) (boolean (get p "value"))]) ps))]
+      (reduce (fn [html {:keys [at]}]
+                (str (subs html 0 at) " data-presents=\"" said "\"" (subs html at)))
+              html
+              (reverse (top-tags html))))
+    html))
+
 (def ^:private gadget-attributes
   "The attributes by which an element names the command it runs (as the browser's
   command loop reads them: co.fwoar.moldable.client/enablement!)."
@@ -3329,6 +3374,7 @@
            env    (cond-> env (seq (record-scope node)) (update :views #(into (vec (record-scope node)) %)))
            html   (-> (identified (render (context env tag) (hand env tag props) children) main props)
                       (scoped-html (record-scope node))
+                      (presented-html env node)
                       (disabled-html (some-> (:disabled env) deref :looks) (some-> (:disabled env) deref :off?))
                       ;; and what is there for a command's sake alone is shown or
                       ;; hidden as the command stands — where the session is known:
@@ -3497,7 +3543,7 @@
         known?   (and uid tok (not (:next-records env)) (not region?)
                       (= tok (get (:known-tokens env) uid)))
         apply-id (fn [html]
-                   (let [h (scoped-html (identified html main props) (record-scope node))
+                   (let [h (-> (identified html main props) (scoped-html (record-scope node)) (presented-html env node))
                          h (if (and (:design? env) (= :behaviour kind))
                              (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" h)
                              h)
@@ -3670,7 +3716,9 @@
 (defn- pane*
   "A node's pane: {\"tag\" \"kind\" \"path\" (its place in the document's own layout,
   when it has one) \"of\" (the composite it was expanded from) \"props\"}, then what
-  its component's `:pane` adds — a container's \"children\" and a text
+  \"presents\" where the node is all of what a view drew of an object (the view's
+  region is a presentation of it: `presented-objects`), and what its component's
+  `:pane` adds — a container's \"children\" and a text
   component's \"text\" are added for it — or, for a component with no `:pane`,
   \"html\": what `draw` draws for this node."
   [env node]
@@ -3692,6 +3740,7 @@
                       {})
                     (realize-pane (make (assoc (context env tag) :pane #(pane env %)) (hand env tag props) children)))
              (assoc base "html" (draw (dissoc env :next-records :prev-records :known-tokens) node)))
+           (as-> p (if-let [ps (presented-objects env node)] (assoc p "presents" ps) p))
            (scoped-pane (record-scope node)))))))
 
 (defn- pane

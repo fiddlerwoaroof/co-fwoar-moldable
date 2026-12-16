@@ -32,6 +32,12 @@
               {:db/id -1 :person/id "ada" :person/name "Ada" :person/knows [-2]}
               {:db/id -2 :person/id "grace" :person/name "Grace"}]))
 
+(defn- bare
+  "A drawing without what its regions say they present (`data-presents`): for what is
+  asked here of its markup otherwise. What they say is a test of its own."
+  [html]
+  (str/replace html #" data-presents=\"[^\"]*\"" ""))
+
 (defn- adapt! []
   (g/adapt! {:entid        (fn [db ref] (d/entid db [:person/id ref]))
              :object?      (fn [db eid] (some? (:person/id (d/entity db eid))))
@@ -292,7 +298,7 @@
         draw    (fn [layout] (ui/render {:db db :schema {}} {:ui/title "t" :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
                                                              :ui/layout layout}
                                         {:library library}))
-        html    (comp :html draw)]
+        html    (comp bare :html draw)]
     (testing "they go on the element that is the component"
       (is (str/includes? (html [:stack {:id "top" :class "wide tall"} [:text "x"]]) "<div id=\"top\" class=\"ui-stack wide tall\">")
           "the id first, the classes after the component's own")
@@ -346,7 +352,7 @@
                              [:object-view {:object [:state :who]}]
                              [:object-view {:object [:state :who] :view "person-line"}]
                              [:object-view {:object [:state :who] :view "no-such-view" :empty "no such view"}]]}
-        draw    (fn [state] (:html (ui/render {:db db :schema {}} doc {:library library :state state})))
+        draw    (fn [state] (bare (:html (ui/render {:db db :schema {}} doc {:library library :state state}))))
         kids    (get-in (ui/panes {:db db :schema {}} doc {:library library :state {:tab "=Two"}}) ["root" "children"])]
     (is (empty? (ui/check doc library)))
     (testing "tabs show one child: the first, then the one whose title the slot holds"
@@ -387,7 +393,7 @@
                              [:list {:source :names :view "person-brief"}]
                              [:tiles {:source :people}]
                              [:tiles {:source :people :view "person-brief" :size "small"} [:text "and one more"]]]}
-        html    (:html (ui/render {:db db :schema {}} doc {:library library}))
+        html    (bare (:html (ui/render {:db db :schema {}} doc {:library library})))
         kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
         lists   (vec (re-seq #"<ul class=\"ui-list[^\"]*\">.*?</ul>" html))]
     (is (empty? (ui/check doc library)))
@@ -439,7 +445,7 @@
       (is (not (str/includes? ((tables {}) 0) "data-command")))
       (is (nil? (get-in (first (kids {})) ["rows" 0 0 "pane"]))))
     (testing "a column given a view shows each object by it; the others are as they were"
-      (let [t ((tables {}) 1)]
+      (let [t (bare ((tables {}) 1))]
         (is (= 2 (count (re-seq #"<td><figure class=\"dl-block ui-view ui-stat\"" t))))
         (is (= 2 (count (re-seq #"<td>(Ada|Grace)</td>" t))) "the second column is plain still")
         (is (= ["Ada" "Grace"] (names t)) "sorted by its last column, as any table")))
@@ -745,7 +751,7 @@
                      :when (get t "view")]
                  (get t "command"))))))
     (testing "what the view draws says it is inside the view; a command its layout names is its own"
-      (let [html (:html (ui/render snap doc {:library library}))]
+      (let [html (bare (:html (ui/render snap doc {:library library})))]
         (is (= 2 (count (re-seq #"<div data-scope=\"person-friends\" class=\"ui-stack\">" html)))
             "placed in the layout, and found by an :object-view")
         (is (= 1 (count (re-seq #"<div data-scope=\"person-friends person-wrapped\" class=\"ui-stack\">" html)))
@@ -755,7 +761,7 @@
         (is (not (str/includes? (:html (ui/render snap (assoc doc :ui/layout [:person-card {:object "ada"}]) {:library library}))
                                 "data-scope"))
             "a view with no table of its own is drawn as it was")
-        (is (= html (str "<div class=\"ui-root\">" (ui/record->html (:records (ui/render-records snap doc {:library library}))) "</div>"))
+        (is (= html (str "<div class=\"ui-root\">" (bare (ui/record->html (:records (ui/render-records snap doc {:library library})))) "</div>"))
             "and the output records draw the same")))
     (testing "a pane has no elements to read: its presentations say the views they are in"
       (let [tree (ui/panes snap doc {:library library})
@@ -928,7 +934,7 @@
           (is (= ["line"] @drawn) "and nothing else is worked out for it")
           (is (= (str "<a class=\"ui-design-link mono\" title=\"Open this view in the designer, on this object\""
                       " href=\"/ui/view:person-line?design=1&amp;object=ada\">✎ design this view</a><p>line</p>")
-                 html)))
+                 (bare html))))
         (is (= {"tag" "person-line" "title" "Line"
                 "design" {"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-line" "=ada"]}}
                (dissoc (:pane (ui/view-drawing snap (doc {}) {:library library :state {} :form :pane} "ada" "person-line" nil)) "pane"))
@@ -3656,7 +3662,7 @@
           library {:person-pair pair :person-around around}
           doc     {:ui/title "People" :ui/layout [:person-around {:object "ada"}]}
           snap    {:db db :schema {}}
-          drawn   (ui/render snap doc {:library library})
+          drawn   (-> (ui/render snap doc {:library library}) (update :html bare) (update :regions update-vals bare))
           tree    (ui/panes snap doc {:library library})
           kids    (get-in tree ["root" "children"])]
       (is (empty? (ui/check doc library)))
@@ -3816,7 +3822,7 @@
                              [:tree {:source :known}]
                              [:tree {:source :known :view "person-brief"}]
                              [:tree {:source :known :view "no-such-view"}]]}
-        html    (:html (ui/render {:db db :schema {}} doc {:library library}))
+        html    (bare (:html (ui/render {:db db :schema {}} doc {:library library})))
         kids    (get-in (ui/panes {:db db :schema {}} doc {:library library}) ["root" "children"])
         trees   (vec (re-seq #"<ul class=\"g-tree[^\"]*\">.*?</ul></li></ul>" html))]
     (is (empty? (ui/check doc library)))
@@ -4201,3 +4207,41 @@
             (is (every? #(str/includes? (get % "html") "two") (get now "children")))))))
     (finally (swap! ui/registry dissoc :zz-found :zz-twice)
              (swap! ui/capabilities dissoc :zz-search :zz-text))))
+
+(deftest a-view-presents-its-object
+  ;; ticket:69c71ea7 (facts#a6d3904d): drawing an object through a view presents it, so
+  ;; the whole of what is drawn is a presentation of the object
+  (adapt!)
+  (let [library {:person-line {:presents :person :title "Line" :props {:object {:type :object}} :layout [:text "one line"]}
+                 :person-card {:presents :person :title "Card" :props {:object {:type :object}}
+                               :layout [:stack [:person-line {:object [:prop :object]}]]}
+                 :note        {:props {:object {:type :object}} :layout [:text "of no kind"]}}
+        doc     {:ui/title "t" :ui/state {:who "ada"}
+                 :ui/layout [:stack
+                             [:object-view {:object [:state :who]}]
+                             [:person-card {:object [:state :who]}]
+                             [:note {:object "ada"}]]}
+        snap    {:db db :schema {}}
+        at      (fn [who] {:library library :state {:who who}})
+        html    (fn [who] (:html (ui/render snap doc (at who))))
+        ;; each child's regions, its own and those inside it
+        regions (fn [who i] (->> (get-in (ui/panes snap doc (at who)) ["root" "children" i])
+                                 (tree-seq coll? seq) (filter map?) (mapcat #(get % "presents")) (mapv #(get % "object"))))]
+    (is (empty? (ui/check doc library)))
+    (testing "in the markup, on the element that is the view"
+      (is (str/includes? (html "ada") "<div data-presents=\"[[&quot;ada&quot;,&quot;person&quot;,[],false]]\" class=\"ui-stack\"><p data-presents=")
+          "a view in a view: each the region it drew")
+      (is (str/includes? (html "ada") "<p>of no kind</p>") "a component that presents no type presents nothing"))
+    (testing "in a port's panes, as data"
+      (is (= ["ada" "ada"] (regions "ada" 0) (regions "ada" 1)))
+      (is (= [] (regions "ada" 2)))
+      (is (= {"object" "ada" "type" "person" "title" "Ada"}
+             (select-keys (get-in (ui/panes snap doc (at "ada")) ["root" "children" 1 "presents" 0]) ["object" "type" "title"]))))
+    (testing "another object in the slot is another presentation, where drawings are kept too"
+      (let [cache  (ui/make-output-cache)
+            kept   (fn [who] (:html (ui/render snap doc (assoc (at who) :cache cache :doc-key "d" :cap-version 1))))]
+        (is (= (html "ada") (kept "ada")))
+        (is (= (html "grace") (kept "grace")))
+        (is (str/includes? (kept "grace") "&quot;grace&quot;"))))
+    (testing "no object, no presentation"
+      (is (not (str/includes? (html "nobody") "data-presents"))))))

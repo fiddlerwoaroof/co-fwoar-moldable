@@ -222,6 +222,10 @@ ul.g-tree.ui-tree-views li {
   outline-offset: 2px;
   cursor: crosshair;
 }
+/* (a region asked for is outlined, not lit: what is in it stays readable) */
+.ui-root [data-presents].ui-sensitive:not([data-pt]) {
+  background: color-mix(in srgb, var(--brass) 10%, transparent);
+}
 .ui-accepting svg .ui-acceptable rect,
 .ui-accepting svg .ui-acceptable circle {
   stroke: var(--oxblood);
@@ -352,9 +356,14 @@ body.is-ui #margin-notes {
   align-items: flex-start;
   padding-bottom: 0.6rem;
 }
+/* (a width and not a flex basis: the corner is dragged to make a column wider or
+   narrower, and what the browser then writes is a width) */
 .ui-pane {
-  flex: 0 0 min(38rem, 88%);
-  min-width: 0;
+  flex: none;
+  width: min(38rem, 88%);
+  min-width: min(16rem, 88%);
+  overflow: auto;
+  resize: horizontal;
   padding: 0.8rem 1rem 1rem;
   background: var(--paper-card);
   border: 1px solid var(--rule-soft);
