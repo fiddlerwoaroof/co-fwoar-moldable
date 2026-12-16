@@ -30,10 +30,7 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.walk :as walk]
-            [co.fwoar.moldable.db :as d]
-            #?(:clj [datascript.built-ins])
-            #?(:clj [datascript.core :as datascript])
-            #?(:clj [datascript.query])))
+            [co.fwoar.moldable.db :as d]))
 
 ;; ---------------------------------------------------------------- the host
 
@@ -80,13 +77,9 @@
 ;; runs a program.
 ;;
 ;; It is enforced inside the engine, not by inspecting queries, so nothing about
-;; a query's shape can matter. Datascript decides what a clause may call in three
-;; vars, and each is advised (alter-var-root) from here:
-;;
-;;   datascript.built-ins/query-fns    its table of functions  -> cut to query-fns
-;;   datascript.built-ins/aggregates   its table of aggregates -> cut to query-aggregates
-;;   datascript.query/resolve-sym      the lookup of any other var -> only what the
-;;                                     caller granted for this call (*granted*)
+;; a query's shape can matter: this namespace has the engine held to the lists as it
+;; loads (co.fwoar.moldable.db/hold-queries!; on the JVM
+;; co.fwoar.moldable.db.datascript-limits, where how it is done is said).
 ;;
 ;; Left out on purpose: `range` (unbounded), `rand`/`rand-int`/`sample` (results
 ;; that do not repeat), the printing functions, `meta`, `type`, `complement`.
@@ -107,7 +100,7 @@
 ;;
 ;; It fails closed. If a datascript upgrade renames one of the vars, drops a
 ;; listed function, or a build links the calls directly so the advice has no
-;; effect, the probes below throw and this namespace — and with it every command
+;; effect, the probes made there throw and this namespace — and with it every command
 ;; that can run a query — refuses to load.
 
 (def query-fns
@@ -133,21 +126,7 @@
   its own (see above); empty otherwise. JVM only."
   {})
 
-#?(:clj
-   (let [restrict (fn [v allowed]
-                    (when-let [gone (seq (remove (set (keys @v)) allowed))]
-                      (throw (ex-info (str "datascript no longer provides " (vec gone) " (see co.fwoar.moldable.graph)") {})))
-                    (alter-var-root v select-keys allowed))
-         calls?   (fn [q] (try (some? (datascript/q q (datascript/empty-db))) (catch Exception _ false)))]
-     (restrict #'datascript.built-ins/query-fns query-fns)
-     (restrict #'datascript.built-ins/aggregates query-aggregates)
-     (alter-var-root #'datascript.query/resolve-sym (constantly (fn [sym] (get *granted* sym))))
-     (when (or (calls? '[:find ?x . :in $ :where [(clojure.core/identity 1) ?x]]) ; any var
-               (calls? '[:find ?x . :in $ :where [(rand-int 5) ?x]])              ; a built-in left out
-               (not (calls? '[:find ?x . :in $ :where [(inc 1) ?x]])))            ; a listed one still works
-       (throw (ex-info (str "the limits on what a query may call did not take effect; "
-                            "refusing to load (see co.fwoar.moldable.graph)")
-                       {})))))
+(d/hold-queries! query-fns query-aggregates (fn [sym] (get *granted* sym)))
 
 ;; ----------------------------------------------------------------------- types
 ;;
@@ -310,7 +289,7 @@
            (let [x (normalize-input x)]
              (if (and (string? x) (symbol? v) (contains? entity v))
                (cond
-                 (re-matches #"\d+" x) #?(:clj (Long/parseLong x) :cljs (js/parseInt x 10))
+                 (re-matches #"\d+" x) (or (parse-long x) x)
                  :else (or (entid db x) x))
                x)))
          (concat vars (repeat nil))
@@ -878,17 +857,3 @@
      :tx (vec (for [[eid] (when ident (d/q '[:find ?e :in $ ?a :where [?e ?a]] db ident))
                     :let [types (distinct (mapcat closure (cons (primary-type db eid) (get computed eid))))]]
                 {:db/id eid :entity/isa (vec types)}))})))
-
-(defn load-snapshot
-  "Read a serialized graph snapshot ({db, built, stats, schema}, or JSON text / a
-  JS object in ClojureScript) -> {:db :built :stats :schema}."
-  [snap]
-  #?(:cljs (let [^js s (if (string? snap) (js/JSON.parse snap) snap)]
-             {:db     (d/from-serializable (.-db s))
-              :built  (.-built s)
-              :stats  (or (js->clj (.-stats s)) {})
-              :schema (js->clj (or (.-schema s) #js {}))})
-     :clj  {:db     (d/from-serializable (or (:db snap) (get snap "db")))
-            :built  (or (:built snap) (get snap "built"))
-            :stats  (or (:stats snap) (get snap "stats") {})
-            :schema (or (:schema snap) (get snap "schema") {})}))

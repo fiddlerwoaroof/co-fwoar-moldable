@@ -17,6 +17,7 @@
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.prompt :as prompt]
+            [co.fwoar.moldable.recording :as recording]
             [co.fwoar.moldable.designing :as designing]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.toolbar :as toolbar]
@@ -1042,9 +1043,9 @@
       (is (str/includes? direct "<p class=\"said\">something of ada</p>"))
       (is (str/includes? direct "query error"))
       (reset! asked [])
-      (let [rec  (cut/recording snap given)
+      (let [rec  (recording/recording snap given)
             html (:html (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) "ada" "person-knows" nil))
-            data (cut/data rec)
+            data (recording/data rec)
             ;; as it travels: JSON, and read again
             sent (clojure.data.json/read-str (clojure.data.json/write-str data))
             part (d/from-serializable (get-in sent ["snapshot" "db"]))
@@ -1068,9 +1069,9 @@
           (is (= "Ada" (:person/name (d/entity rdb (d/entid rdb [:person/id "ada"])))))
           (is (<= (count (d/datoms rdb :eavt)) (count (d/datoms db :eavt))))))
       (testing "what is not data is not carried: the recording says so, and the store answers with its drawing"
-        (let [rec (cut/recording snap {:facts (fn [_] {"said" (fn [] 1)})})]
+        (let [rec (recording/recording snap {:facts (fn [_] {"said" (fn [] 1)})})]
           (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) "ada" "person-knows" nil)
-          (is (string? (get (cut/data rec) "problem")))))
+          (is (string? (get (recording/data rec) "problem")))))
       (finally (swap! ui/registry dissoc :test-said)))))
 
 (deftest a-value-that-says-its-kind-is-asked-for-through-the-view-that-edits-it
