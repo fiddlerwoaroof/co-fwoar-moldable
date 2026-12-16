@@ -904,6 +904,53 @@ try {
       const gone = __e2eNet().aborted.slice(n0).filter((u) => u.includes("/api/ui-view"));
       return [gone.length, held, !panel().hidden, !panel().dataset.pending, !panel().querySelector(".ui-waiting")]`),
     [1, 2, true, true, true]);
+  // what a view drew of an object is, all of it, a presentation of the object
+  // (ticket:69c71ea7): the view here has nothing in it but words
+  const line = `{:ui/title "Line" :ui/view {:presents :person} :ui/state {:object "person:1"}
+ :ui/layout [:stack [:text "a line about them"]]}`;
+  const regions = `{:ui/title "Regions"
+ :ui/state {:shown "person:1" :picked nil :met nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}
+               :meet {:doc "Introduce them" :args [[:who :person] [:whom :person]] :do [[:set :met :whom]]}}
+ :ui/translators [{:from :person :gesture :menu :command [:pick :object]}
+                  {:from :person :gesture :drop :onto :person :command [:meet :object :target]}]
+ :ui/layout [:stack [:table {:source :people}] [:object-view {:object [:state :shown] :view "person-line"}]
+             [:button {:command [:pick] :label "Pick one"}]]}`;
+  check("a view is a presentation of its object: its menu, a drop on it and the answer to a command are the object's, and a plain click does nothing",
+    await page(`const save = async (name, source) => (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, source }) })).json()).problems;
+      return [await save("view:person-line", ${JSON.stringify(line)}), await save("regions", ${JSON.stringify(regions)})]`), [0, 0]);
+  await goto("/ui/regions");
+  check("… by its region, where nothing inside it answers",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const region = () => document.querySelector(".ui-root [data-presents]");
+      const words = () => [...region().querySelectorAll("p")].find((p) => p.textContent === "a line about them");
+      await until(() => region() && words());
+      click(words());
+      await new Promise((done) => setTimeout(done, 150));
+      const plain = [slot("picked"), slot("met"), region().classList.contains("ui-sensitive")];
+      words().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 40 }));
+      const menu = await until(() => document.querySelector(".ui-menu"));
+      const pick = menu && [...menu.querySelectorAll("button")].find((b) => b.textContent.startsWith("Pick them"));
+      if (pick) click(pick);
+      await until(() => slot("picked"));
+      const chosen = slot("picked");
+      const other = await until(() => document.querySelector('.ui-root a[data-pobj="person:2"]'));
+      const data = new DataTransfer();
+      const drag = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+      drag(other, "dragstart"); drag(words(), "dragover"); drag(words(), "drop"); drag(other, "dragend");
+      await until(() => slot("met"));
+      return [plain, chosen, slot("met")]`),
+    [[null, null, false], "person:1", "person:1"]);
+  await goto("/ui/regions");
+  check("… and while a command asks for such an object, the region is marked and a click on it answers",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const button = await until(() => [...document.querySelectorAll(".ui-root button.ui-button")].find((b) => b.textContent === "Pick one"));
+      click(button);
+      const region = await until(() => document.querySelector(".ui-root [data-presents].ui-acceptable"));
+      click(region.querySelector("p"));
+      await until(() => slot("picked"));
+      return slot("picked")`), "person:1");
 } catch (e) {
   failed++;
   stopped = e.unanswered ? 3 : 1;

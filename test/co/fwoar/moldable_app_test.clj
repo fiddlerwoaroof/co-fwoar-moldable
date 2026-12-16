@@ -197,7 +197,7 @@
       (testing "the list of UIs is a document over those objects: what the address of no UI in particular shows"
         (let [q    (fn [query] (get (body (get* "/api/graph" (str "fn=q&args=" (java.net.URLEncoder/encode (json/write-str [query]) "UTF-8")))) "result"))
               page (body (get* "/api/ui/uis"))
-              html (get page "html")]
+              html (str/replace (get page "html") #" data-presents=\"[^\"]*\"" "")] ; (what its regions present: moldable-test)
           (testing "what it reads is in the graph: what a document is an example of, where it is shown, the props a component must be given"
             (is (some #{["document:moldable" "component:graph"]}
                       (q "[:find ?d ?c :where [?x :moldable/exemplifies ?y] [?x :moldable/ident ?d] [?y :moldable/ident ?c]]")))
