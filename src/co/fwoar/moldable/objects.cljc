@@ -6,18 +6,16 @@
   native port's core, running in a JavaScript engine (libs/moldable-native) — and
   both draw the same thing."
   (:require [clojure.string :as str]
-            [co.fwoar.moldable.db :as d])
-  #?(:clj (:import (java.net URLEncoder))))
+            [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.platform :as platform]))
 
 (defn form-encode
   "A string as one form-encoded URL component, as java.net.URLEncoder writes it in
-  UTF-8 (a space as +; only letters, digits and . - * _ left as they are), on
-  either side."
+  UTF-8 (a space as +; only letters, digits and . - * _ left as they are)."
   [s]
-  #?(:clj  (URLEncoder/encode (str s) "UTF-8")
-     :cljs (-> (js/encodeURIComponent (str s))
-               (str/replace "%20" "+") (str/replace "!" "%21") (str/replace "'" "%27")
-               (str/replace "(" "%28") (str/replace ")" "%29") (str/replace "~" "%7E"))))
+  (-> (platform/encode-component s)
+      (str/replace "%20" "+") (str/replace "!" "%21") (str/replace "'" "%27")
+      (str/replace "(" "%28") (str/replace ")" "%29") (str/replace "~" "%7E")))
 
 (defn describe
   "An entity as the framework describes one: {:eid :ref :title :ns :exists}."

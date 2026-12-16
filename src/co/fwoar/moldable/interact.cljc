@@ -14,7 +14,8 @@
   One of a plain value (`:value?`: an ingredient's name, a year) belongs to the
   lattice under the table's \"value-root\", not under \"root\" (entity), so what
   applies to any entity does not apply to it."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [co.fwoar.moldable.platform :as platform]))
 
 (defn chain-from
   "Several types (the first the most specific) and their supertypes, nearest
@@ -819,8 +820,8 @@
                   (cond (nil? v)     ""
                         (boolean? v) (if v "true" "false")
                         (number? v)  (let [d (double v)
-                                           fl (#?(:clj Math/floor :cljs js/Math.floor) d)
-                                           ab (#?(:clj Math/abs :cljs js/Math.abs) d)]
+                                           fl (Math/floor d)
+                                           ab (Math/abs d)]
                                        (if (and (== d fl) (< ab 1e15))
                                          (str (long d))
                                          (str v)))
@@ -843,10 +844,11 @@
        "live"  (into {} (for [{:strs [arg value]} fields :when (string? arg)] [arg (or value "")]))
        "remember" {}}))))
 
-(defn decode-component [s]
+(defn decode-component
+  "The text one URL component writes; one that cannot be read is returned as it is."
+  [s]
   (try
-    #?(:cljs (js/decodeURIComponent s)
-       :clj  (java.net.URLDecoder/decode (str/replace (str s) "+" "%2B") "UTF-8"))
+    (platform/decode-component s)
     (catch #?(:clj Exception :cljs :default) _ s)))
 
 (defn- encode-query-component
@@ -854,11 +856,7 @@
   as it is (a query may hold one as it stands), so a namespaced ref reads
   `ticket:4c33258d` in the address bar."
   [s]
-  (str/replace #?(:cljs (js/encodeURIComponent (str s))
-                  :clj  (-> (java.net.URLEncoder/encode (str s) "UTF-8")
-                            (str/replace "+" "%20") (str/replace "%21" "!") (str/replace "%27" "'")
-                            (str/replace "%28" "(") (str/replace "%29" ")") (str/replace "%7E" "~")))
-               "%3A" ":"))
+  (str/replace (platform/encode-component s) "%3A" ":"))
 
 (defn parse-query
   "Decode a URL query string (`a=1&b=two+words`, without leading `?`) into

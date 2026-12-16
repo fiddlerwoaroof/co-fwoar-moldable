@@ -64,10 +64,9 @@
 
   Drawing is a pure function of (document, library, state, graph snapshot), so
   anything holding those — the server, and eventually the share edge mirror with
-  a share's cut-down snapshot — draws the same UI. Portable for that reason:
-  keep JVM-only calls inside reader conditionals."
-  (:require #?(:clj [clojure.edn :as edn] :cljs [cljs.reader :as edn])
-            #?(:clj [clojure.data.json :as data-json])
+  a share's cut-down snapshot — draws the same UI. Portable for that reason: what
+  only one platform can do is asked of co.fwoar.moldable.platform."
+  (:require [clojure.edn :as edn]
             [co.fwoar.moldable.json :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -77,6 +76,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.platform :as platform]
             [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.views :as views]))
@@ -228,9 +228,8 @@
   Throws ex-info on text that is not one EDN map. No tagged literals are read
   beyond EDN's own (#inst, #uuid)."
   [text]
-  (let [doc (try #?(:clj (edn/read-string {:readers {} :default (fn [tag _] (throw (ex-info (str "tagged literal #" tag " is not allowed") {})))}
-                                          text)
-                    :cljs (edn/read-string {:readers {}} text))
+  (let [doc (try (edn/read-string {:readers {} :default (fn [tag _] (throw (ex-info (str "tagged literal #" tag " is not allowed") {})))}
+                                  text)
                  (catch #?(:clj Exception :cljs :default) e
                    (throw (ex-info (str "not readable as EDN: " (or (ex-message e) (str e))) {:wiki/error true}))))]
     (when-not (map? doc)
@@ -300,8 +299,7 @@
   (if (and (string? v) (str/starts-with? v value-mark))
     (let [text (subs v 1)]
       (if (re-matches #"-?\d+(\.\d+)?" text)
-        #?(:clj (if (str/includes? text ".") (Double/parseDouble text) (Long/parseLong text))
-           :cljs (js/parseFloat text))
+        (or (if (str/includes? text ".") (parse-double text) (parse-long text)) text)
         text))
     v))
 
@@ -781,7 +779,7 @@
         (value? v)  (slot-value v)
         (string? v) (or (g/entid db v)
                         (when (re-matches #"\d+" v)
-                          #?(:clj (Long/parseLong v) :cljs (js/parseInt v 10)))
+                          (parse-long v))
                         v)
         :else       v))
 
@@ -1414,29 +1412,13 @@
 
 (def ^:private max-depth "Composites inside composites, before it is called a cycle." 16)
 
-#?(:cljs (defonce ^:private db-ids (js/WeakMap.)))
-#?(:cljs (defonce ^:private db-seq (atom 0)))
-
-(defn- db-identity
-  "O(1) identity token for a database value without calling structural DB hash/equals."
-  [db]
-  #?(:clj  [(System/identityHashCode db)
-            (when (or (map? db) (record? db)) (:max-tx db))
-            (when (or (map? db) (record? db)) (:max-eid db))]
-     :cljs (try
-             (or (.get db-ids db)
-                 (let [n (swap! db-seq inc)]
-                   (.set db-ids db n)
-                   n))
-             (catch :default _ (str db)))))
-
 (defn snapshot-token
   "O(1) identity token for a graph snapshot, combining its build/generation marker
   with its database object's identity."
   [snapshot]
   (when snapshot
     [(or (:built snapshot) (:generation snapshot))
-     (when-let [db (:db snapshot)] (db-identity db))]))
+     (when-let [db (:db snapshot)] (platform/identity-token db))]))
 
 (defn- nested-state-slots
   "Any slot keyword referenced via `[:state slot]` anywhere in nested data `x`."
@@ -2384,20 +2366,15 @@
             {:path [:ui/sources k :query] :message (str "no slot " (second (:query src)) " in :ui/state")}))))))))
 
 (defn load-library
-  "Read composite component sources ({tag-name EDN-text}, or JSON text / a JS
-  object in ClojureScript) -> {tag definition}, leaving out any that fail to
-  parse or check (as the server's store does)."
+  "Read composite component sources ({tag-name EDN-text}) -> {tag definition}, leaving
+  out any that fail to parse or check (as the server's store does)."
   [sources]
-  (let [entries #?(:cljs (if (map? sources)
-                           sources
-                           (js->clj (if (string? sources) (js/JSON.parse sources) (or sources #js {}))))
-                   :clj  sources)]
-    (into {}
-          (for [[n text] entries
-                :let [tag (keyword n)
-                      d   (try (parse text) (catch #?(:clj Exception :cljs :default) _ nil))]
-                :when (and d (empty? (check-composite [:ui/components tag] tag d)))]
-            [tag d]))))
+  (into {}
+        (for [[n text] sources
+              :let [tag (keyword n)
+                    d   (try (parse text) (catch #?(:clj Exception :cljs :default) _ nil))]
+              :when (and d (empty? (check-composite [:ui/components tag] tag d)))]
+          [tag d])))
 
 ;; -------------------------------------------------------------------- drawing
 
@@ -2855,15 +2832,14 @@
   same on the JVM and in a browser."
   [html]
   (let [n       (count html)
-        code    (fn [c] #?(:clj (int c) :cljs (.charCodeAt c 0)))
-        letter? (fn [c] (let [c (code c)] (or (<= 97 c 122) (<= 65 c 90))))
-        name?   (fn [c] (let [c (code c)] (or (<= 97 c 122) (<= 65 c 90) (<= 48 c 57) (= c 45))))]
+        letter? (fn [i] (let [c (platform/code-at html i)] (or (<= 97 c 122) (<= 65 c 90))))
+        name?   (fn [i] (let [c (platform/code-at html i)] (or (<= 97 c 122) (<= 65 c 90) (<= 48 c 57) (= c 45))))]
     ((fn step [from]
        (lazy-seq
         (when-let [lt (str/index-of html "<" from)]
-          (if-not (and (< (inc lt) n) (letter? (.charAt html (inc lt))))
+          (if-not (and (< (inc lt) n) (letter? (inc lt)))
             (step (inc lt))
-            (let [at  (loop [i (inc lt)] (if (and (< i n) (name? (.charAt html i))) (recur (inc i)) i))
+            (let [at  (loop [i (inc lt)] (if (and (< i n) (name? i)) (recur (inc i)) i))
                   end (loop [i at quoted nil]
                         (if (>= i n)
                           n
@@ -3016,17 +2992,17 @@
   "The names of a tag's attributes (`html` from `at` to `end`) -> a set. What is
   between quotes is a value, whatever it says. Plain string code."
   [html at end]
-  (loop [i at quoted nil from nil acc #{}]
+  (loop [i at quoted nil from -1 acc #{}] ; from: where the name being read began, or -1
     (let [c    (when (< i end) (.charAt html i))
-          done (fn [] (if (and from (< #?(:cljs ^number from :clj from) i)) (conj acc (subs html from i)) acc))]
+          done (fn [] (if (< -1 from i) (conj acc (subs html from i)) acc))]
       (cond
         (nil? c)                         (done)
-        quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil acc)
-        (or (= c \") (= c \'))           (recur (inc i) c nil acc)
+        quoted                           (recur (inc i) (when-not (= c quoted) quoted) -1 acc)
+        (or (= c \") (= c \'))           (recur (inc i) c -1 acc)
         (or (= c \space) (= c \newline) (= c \tab) (= c \/))
-        (recur (inc i) nil nil (done))
-        (= c \=)                         (recur (inc i) nil nil (done))
-        :else                            (recur (inc i) nil (or from i) acc)))))
+        (recur (inc i) nil -1 (done))
+        (= c \=)                         (recur (inc i) nil -1 (done))
+        :else                            (recur (inc i) nil (if (neg? from) i from) acc)))))
 
 (defn- named-command
   "The command a gadget's attribute names — the first of the JSON array it holds,
@@ -3046,8 +3022,7 @@
   "The command a gadget's attribute holds, as written ([name arg ...], as
   `attr-json` wrote it), or nil."
   [value]
-  (let [c (try #?(:clj (data-json/read-str (unescaped value))
-                  :cljs (js->clj (js/JSON.parse (unescaped value))))
+  (let [c (try (platform/read-json (unescaped value))
                (catch #?(:clj Exception :cljs :default) _ nil))]
     (when (and (vector? c) (string? (first c))) c)))
 
@@ -3159,17 +3134,17 @@
   (`hidden`) -> [from to], or nil. What is between quotes is a value, whatever it
   says; an attribute given a value is not it. Plain string code."
   [html at end attr]
-  (loop [i at quoted nil from nil]
+  (loop [i at quoted nil from -1] ; from: where the name being read began, or -1
     (let [c    (when (< i end) (.charAt html i))
-          hit? (fn [] (and from (< #?(:cljs ^number from :clj from) i) (= attr (subs html from i))))]
+          hit? (fn [] (and (< -1 from i) (= attr (subs html from i))))]
       (cond
         (nil? c)                         (when (hit?) [from i])
-        quoted                           (recur (inc i) (when-not (= c quoted) quoted) nil)
-        (or (= c \") (= c \'))           (recur (inc i) c nil)
+        quoted                           (recur (inc i) (when-not (= c quoted) quoted) -1)
+        (or (= c \") (= c \'))           (recur (inc i) c -1)
         (or (= c \space) (= c \newline) (= c \tab) (= c \/))
-        (if (hit?) [from i] (recur (inc i) nil nil))
-        (= c \=)                         (recur (inc i) nil nil)
-        :else                            (recur (inc i) nil (or from i))))))
+        (if (hit?) [from i] (recur (inc i) nil -1))
+        (= c \=)                         (recur (inc i) nil -1)
+        :else                            (recur (inc i) nil (if (neg? from) i from))))))
 
 (defn shown-html
   "What was drawn, every element in it that is there for a command's sake alone
@@ -3458,7 +3433,7 @@
                        (seq problems)  (problems-html problems)
                        (nil? snapshot) "<p class=\"g-empty\">the graph is not available here</p>"
                        :else (let [{expanded :doc} (expand doc library)
-                                   dkey (or doc-key [(hash doc) (db-identity library)])
+                                   dkey (or doc-key [(hash doc) (platform/identity-token library)])
                                    auth (if (contains? opts :authority) authority g/*granted*)
                                    base {:snapshot snapshot
                                          ;; what whoever draws passed for the capabilities (:text, :search …)
@@ -3505,9 +3480,7 @@
       (if-let [at (str/index-of html prefix from)]
         (when-let [end (str/index-of html "\u0000" (+ at plen))]
           (let [idx-s (subs html (+ at plen) end)
-                idx   (try #?(:clj (Integer/parseInt idx-s)
-                              :cljs (let [x (js/parseInt idx-s 10)] (when-not (js/isNaN x) x)))
-                           (catch #?(:clj Exception :cljs :default) _ nil))]
+                idx   (parse-long idx-s)]
             (when (and (integer? idx) (<= 0 idx) (< idx n) (not (contains? seen idx)))
               (let [before (subs html from at)
                     acc    (cond-> acc (pos? (count before)) (conj! before))]
@@ -3612,7 +3585,7 @@
                     (seq problems)  {"uid" "root" "html" (problems-html problems)}
                     (nil? snapshot) {"uid" "root" "html" "<p class=\"g-empty\">the graph is not available here</p>"}
                     :else (let [{expanded :doc} (expand doc library)
-                                dkey (or doc-key [(hash doc) (db-identity library)])
+                                dkey (or doc-key [(hash doc) (platform/identity-token library)])
                                 auth (if (contains? opts :authority) authority g/*granted*)
                                 base {:snapshot     snapshot
                                       :given        (apply dissoc opts own-options)
@@ -3822,7 +3795,7 @@
          mode     (if known-tokens :pane-records :pane)
          root     (when (and (empty? problems) snapshot)
                     (let [{expanded :doc} (expand doc library)
-                          dkey (or doc-key [(hash doc) (db-identity library)])
+                          dkey (or doc-key [(hash doc) (platform/identity-token library)])
                           auth (if (contains? opts :authority) authority g/*granted*)
                           base {:snapshot snapshot
                                 :given    (apply dissoc opts own-options)
@@ -5989,7 +5962,7 @@
         text (when (string? held) (if (value? held) (subs held (count value-mark)) held))
         [col dir rows] (when text (remove str/blank? (str/split text #" ")))
         number (fn [x] (when (and x (re-matches #"\d+" x))
-                         #?(:clj (Long/parseLong x) :cljs (js/parseInt x 10))))]
+                         (parse-long x)))]
     (cond-> {}
       (number col)          (assoc :sort (number col))
       (#{"asc" "desc"} dir) (assoc :desc (= "desc" dir))
@@ -6770,7 +6743,7 @@
                  :state       state
                  :design?     false
                  :doc         doc
-                 :doc-key     [(hash doc) (db-identity library)]
+                 :doc-key     [(hash doc) (platform/identity-token library)]
                  :cap-version cap-version
                  :authority   (if (contains? opts :authority) authority g/*granted*)
                  :library     (merge {} library (when (map? (:ui/components doc)) (:ui/components doc)))
@@ -6821,7 +6794,7 @@
       (fail "no component " tag)))
 
 (defn- read-edn [text]
-  (try (#?(:clj edn/read-string :cljs edn/read-string) {:readers {}} (str text))
+  (try (edn/read-string {:readers {}} (str text))
        (catch #?(:clj Exception :cljs :default) e
          (fail "not readable as EDN: " (or (ex-message e) (str e))))))
 
