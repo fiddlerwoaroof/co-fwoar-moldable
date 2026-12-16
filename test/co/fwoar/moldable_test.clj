@@ -953,8 +953,33 @@
           (is (= [false true] (map #(contains? % "pane") (get p "views"))))
           (is (= ["set-slot" "tab" "=person-card"] (get-in p ["tabs" 0 "activate"]))))
         (let [p (pane {} {})]
-          (is (= [true true] (map #(contains? % "pane") (get p "views"))))
-          (is (nil? (get p "tabs")))))
+          (is (= ["card"] @drawn) "with no slot for the tab, only the first is worked out (ticket:aec13c06)")
+          (is (= [true false] (map #(contains? % "pane") (get p "views"))))
+          (is (= [nil {"object" "ada" "view" "person-line"}] (map #(get % "pending") (get p "views")))
+              "another says what to ask for when its tab is chosen")
+          (is (nil? (get p "tabs"))))
+        (is (= [true true]
+               (map #(contains? % "pane") (get-in (ui/panes snap (doc {}) {:library library :state {} :every-view? true})
+                                                  ["root" "inspecting" "views"])))
+            "a tree nothing can be asked of again has every view's"))
+      (testing "a plain value's view says the type it is inspected as, and one left pending in a view with a table of its own says that view"
+        (let [library (assoc library
+                             :year-a {:presents :year :title "A" :props {:object {:type :object}} :layout [:text "a"]}
+                             :year-b {:presents :year :title "B" :props {:object {:type :object}} :layout [:test-mark {:name "b"}]}
+                             :holder {:title "Holder" :props {} :commands {:own {:doc "its own" :args [] :do [[:clear :who]]}}
+                                      :layout [:inspector {:slot :who}]})
+              doc     {:ui/title "I" :ui/types {:year {:isa :value}} :ui/slots {:y {:type :year}} :ui/state {:y "=1815" :who "ada"}
+                       :ui/layout [:stack [:inspector {:slot :y}] [:holder]]}
+              [year held] (get-in (ui/panes snap doc {:library library :state {}}) ["root" "children"])
+              year-b  (get-in year ["inspecting" "views" 1])
+              line    (second (get-in held ["inspecting" "views"]))]
+          (is (= {"object" "=1815" "view" "year-b" "type" "year"} (get year-b "pending")))
+          (is (= "test-mark" (get-in (ui/view-drawing snap doc {:library library :state {} :form :pane} "=1815" "year-b" :year) [:pane "pane" "tag"])))
+          (is (= ["holder"] (get line "views")))
+          (is (= [["holder"] nil]
+                 (map #(get-in (ui/scoped-view {"pane" {"children" [{"object" "ada" "type" "person"}]}} %) ["pane" "children" 0 "views"])
+                      [line {"pending" {}}]))
+              "made since, its presentations are inside that view")))
       (testing "a view can be molded where it is: its gadget's command opens the designer on it, with the object in hand (ticket:2240f78f)"
         (let [p (pane {} {})]
           (is (= [{"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-card" "=ada"]}

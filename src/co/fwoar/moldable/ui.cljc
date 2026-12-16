@@ -2930,6 +2930,26 @@
            distinct
            vec))))
 
+(defn drawn-objects
+  "The objects a pane, or a piece of HTML, could have something asked of it about
+  -> their keys, distinct, in order: what is presented in it (a plain value with
+  its mark), and what its gadgets give their commands. What a port asks about once
+  a view is made apart from its UI (`applicable`'s refs) — more than is needed, as
+  what is no object of a command's is no answer."
+  [drawing]
+  (->> (tree-seq coll? seq drawing)
+       (mapcat (fn [x]
+                 (cond
+                   (string? x) (mapcat #(filter string? (rest %)) (gadget-commands x))
+                   (map? x)
+                   (concat (when (and (string? (get x "object")) (contains? x "type"))
+                             [(if (get x "value") (str value-mark (get x "object")) (get x "object"))])
+                           (mapcat #(let [c (get x %)] (when (and (vector? c) (string? (first c))) (filter string? (rest c))))
+                                   ["activate" "value-changed" "file"])))))
+       (remove str/blank?)
+       distinct
+       vec))
+
 (defn disabled-html
   "What a node drew, every gadget in it that names a command of `off` (the names
   of the commands that are not enabled: co.fwoar.moldable.interact/disabled)
@@ -3076,10 +3096,22 @@
                                   ;; an HTML island: its presentations are in its
                                   ;; markup, where no key can be put on them, so the
                                   ;; pane says the views for them all
-                                  (and (contains? x "tag") (string? (get x "html")))))
+                                  (and (contains? x "tag") (string? (get x "html")))
+                                  ;; a view left pending (`inspect-pane`): what is made
+                                  ;; of it later is drawn inside them too (`scoped-view`)
+                                  (contains? x "pending")))
                        (assoc x "views" (into (vec (get x "views")) (remove (set (get x "views"))) scope))
                        x))
                    pane)))
+
+(defn scoped-view
+  "A view an inspector's pane left pending, made since (`view-drawing`'s :pane),
+  put inside the views with a table of their own the inspector is drawn in:
+  `entry` is the view as the inspector's pane listed it, whose \"views\" say
+  which — so a gesture in it runs what it would have run, had the view been made
+  with the inspector."
+  [made entry]
+  (scoped-pane made (vec (get entry "views"))))
 
 (defn make-output-cache
   "Create a retained CLIM output-record cache for incremental redisplay across
@@ -3601,9 +3633,12 @@
   With `:known-tokens` ({uid token}, or {}: the caller keeps panes) each pane that
   can be kept says its \"uid\" and \"token\" — the same exactly while it would be
   drawn the same — and one the caller says it holds is left out, {\"uid\" \"token\"
-  \"reuse\" true} in its place: the caller puts back the pane it has."
+  \"reuse\" true} in its place: the caller puts back the pane it has.
+
+  An inspector's views but the one shown are left pending (`inspect-pane`); with
+  :every-view? each has its pane."
   ([snapshot doc] (panes snapshot doc nil))
-  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens] given :state :as opts}]
+  ([snapshot doc {:keys [library cache doc-key cap-version authority stats known-tokens every-view?] given :state :as opts}]
    (let [state    (state doc given)
          problems (into (check doc library) (as-of-problems doc state snapshot))
          title    (if (string? (:ui/title doc)) (:ui/title doc) "Untitled UI")
@@ -3615,7 +3650,7 @@
                           dkey (or doc-key [(hash doc) (db-identity library)])
                           auth (if (contains? opts :authority) authority g/*granted*)
                           base {:snapshot snapshot
-                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens)
+                                :given    (dissoc opts :library :state :design? :cache :doc-key :cap-version :authority :stats :known-tokens :every-view?)
                                 :layout   (:ui/layout expanded)
                                 :provided (volatile! {})
                                 :once     (volatile! {})
@@ -3624,6 +3659,7 @@
                                 :state    state
                                 :design?  false
                                 :known-tokens known-tokens
+                                :every-view? every-view?
                                 :doc      doc
                                 ;; the commands a gadget is drawn disabled for (asked once, when first drawn)
                                 :disabled (delay (disabled-commands snapshot doc state library))
@@ -3731,7 +3767,7 @@
 
 (capability! :inspect
   "(fn [ref]) or (fn [ref type]) -> what there is to show of an object: {:type (its presentation type, nil when there is no such object) :present (it, drawn as a presentation) :presentation (it as data, for a port) :views [{:tag :title :doc :draw (fn [] -> HTML) :pane (fn [] -> its pane)} ...] :problem (nil, or what is wrong as data: {\"kind\" \"missing\" \"ref\" \"message\"})} — the views that present its type, each drawable, and no way to draw anything else. A plain value (a marked string, \"=egg\") is inspected as a presentation of `type` — the value root where none is given — through the views that present that type: :value? is true of it."
-  (fn [{:keys [snapshot doc library design?] :as env}]
+  (fn [{:keys [snapshot doc library design? every-view?] :as env}]
     (let [db       (:db snapshot)
           new-view (fn [type]
                      ;; a name no component has yet, for a new view of this type
@@ -3755,6 +3791,7 @@
                  text (subs ref (count value-mark))]
              {:type    type
               :value?  true
+              :every-view? every-view?
               :present (views/value-presentation type text (esc text))
               :presentation {"object" text "type" (name type) "value" true "text" v}
               :designable? (not design?)
@@ -3763,6 +3800,7 @@
            (let [eid  (g/entid db ref)
                  type (when eid (keyword (views/presentation-type db (g/describe db eid))))]
              (cond-> {:type    type
+                      :every-view? every-view?
                       :present (when eid (views/present snapshot eid))
                       :presentation (when eid (views/presentation snapshot eid))
                       :designable? (not design?)
@@ -5702,7 +5740,8 @@
                                    (into {} (for [[k v] supplied] [(str k) (interact/plain-value v)]))
                                    (or cmd-doc (str command))
                                    {:library library :native? true})))]
-      (assoc (panes snapshot doc (assoc opts :library library))
+      ;; (a sheet's document has no name to ask for a pending view by)
+      (assoc (panes snapshot doc (assoc opts :library library :every-view? true))
              "title" title
              "args" args))))
 
@@ -5717,7 +5756,7 @@
   (when-let [[tag d] (editing library kind)]
     (when (drawn-natively? library d)
       (let [{:keys [title doc] live :value} (edit-view tag d value)]
-        (assoc (panes snapshot doc (assoc opts :library library))
+        (assoc (panes snapshot doc (assoc opts :library library :every-view? true))
                "title" title
                "value" live)))))
 
@@ -6338,25 +6377,36 @@
   "One object's inspector as data: {\"ref\" \"type\" \"object\" (its presentation)
   \"views\" [{\"tag\" \"title\" \"doc\" \"pane\"}]}; no \"type\" when there is no such
   object, and then \"problem\" says so as data ({\"kind\" \"missing\" \"ref\" \"message\"}).
-  A plain value is inspected as a presentation of `as` (its slot's type). Where
-  a slot holds which view is shown (`tab`), only that view has a \"pane\", and
-  \"shown\" and \"tabs\" (a gadget each, whose command shows its view) say so. A
-  view that can be molded where it is has \"design\", a gadget whose command opens
+  A plain value is inspected as a presentation of `as` (its slot's type).
+
+  **Only the view shown is worked out**, and only it has a \"pane\". Where a slot
+  holds which view is shown (`tab`), \"shown\" and \"tabs\" (a gadget each, whose
+  command shows its view) say so. Otherwise the first is shown, which of them the
+  reader looks at is the port's own, and each of the others is **pending**:
+  \"pending\" {\"object\" \"view\" [\"type\": a plain value's]} is what to ask for when
+  its tab is chosen — of the store (POST <api>/ui-view) or of the core, which
+  make it apart from the rest of the UI (`view-drawing`); a port hands the entry to
+  its core, which does the asking (co.fwoar.moldable-native.loop/view-wanted). A tree
+  nothing can ask about again (a sheet's: :every-view? of `panes`) has every pane.
+
+  A view that can be molded where it is has \"design\", a gadget whose command opens
   the designer on it with this object in hand — what the web's \"✎ design this
   view\" link does. (The link to a new view is the web's still.)"
   ([inspect ref as] (inspect-pane inspect ref as nil))
   ([inspect ref as tab]
-  (let [{:keys [type presentation views problem designable?]} (inspect ref as)
-        shown (when tab (view-shown views tab))]
+  (let [{:keys [type presentation views problem designable? value? every-view?]} (inspect ref as)
+        shown (if tab (view-shown views tab) 0)]
     (cond-> {"ref" ref
-             ;; where a slot says which is shown, only that one's pane is made
              "views" (vec (map-indexed
                            (fn [i {:keys [tag title doc] make :pane}]
-                             (cond-> {"tag" (name tag) "title" (str title)}
-                               (or (nil? tab) (= i shown)) (assoc "pane" (make))
-                               designable? (assoc "design" (gadget "push-button" :label "design this view"
-                                                                   :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
-                               doc (assoc "doc" doc)))
+                             (let [made? (or (= i shown) (and every-view? (nil? tab)))]
+                               (cond-> {"tag" (name tag) "title" (str title)}
+                                 made? (assoc "pane" (make))
+                                 (not (or made? tab)) (assoc "pending" (cond-> {"object" ref "view" (name tag)}
+                                                                         value? (assoc "type" (name type))))
+                                 designable? (assoc "design" (gadget "push-button" :label "design this view"
+                                                                     :activate ["design-view" (str value-mark (name tag)) (str value-mark ref)]))
+                                 doc (assoc "doc" doc))))
                            views))}
       type    (assoc "type" (name type) "object" presentation)
       problem (assoc "problem" problem)
@@ -6373,7 +6423,7 @@
    :props {:slot  {:type :slot :required true :doc "the slot holding the object"}
            :empty {:type :string :doc "what to say while the slot is empty"}
            :title {:type :string :doc "a heading: with one the inspector is a panel like a view — heading, then a body that scrolls — and lines up with the views beside it"}
-           :tab   {:type :slot :doc "a slot that holds which view is shown, by its name. With one, only the view shown is worked out and drawn — the others not until they are chosen — and which is shown is in the address; without, every view is drawn and the browser shows one"}}
+           :tab   {:type :slot :doc "a slot that holds which view is shown, by its name. With one, only the view shown is worked out and drawn — the others not until they are chosen — and which is shown is in the address; without, the first is drawn and another when its tab is chosen, the address as it was"}}
    :render (fn [{:keys [inspect]} {:keys [slot empty title tab]} _]
              (let [body (str "<div class=\"ui-value ui-inspecting\" data-slot=\"" (esc (name (:name slot))) "\">"
                              (if-let [ref (:value slot)]

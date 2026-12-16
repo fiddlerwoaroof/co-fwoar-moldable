@@ -824,7 +824,8 @@
             (if-let [out (store/view @snap (str (get @req "name" "")) (str (get @req "source" ""))
                                      (let [st (get @req "state")] (if (map? st) st {})) nil
                                      {:object (str (get @req "object" "")) :view (str (get @req "view" ""))
-                                      :type (str (get @req "type" "")) :draw? (true? (get @req "draw"))
+                                      :type (str (get @req "type" "")) :form (str (get @req "form" ""))
+                                      :draw? (true? (get @req "draw"))
                                       :have (let [h (get @req "have")] (when (string? h) h))})]
               (respond-json 200 out)
               (respond-json 404 {"error" "no such view"}))

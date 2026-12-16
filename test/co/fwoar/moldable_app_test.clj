@@ -770,3 +770,35 @@
         (is (not (cap/permits? t {:op "edit" :ref "task:b"})))
         (is (not (cap/permits? t {:op "design" :ref "task:a"})))
         (is (not (change/permitted? keeper (cap/attenuate keeper full ["ref task:b"]) "edit" "task:a" nil)))))))
+
+;; ticket:aec13c06
+(deftest a-port-asks-for-one-view
+  (let [root (temp-dir)
+        h    (app/handler root {:auth? false})
+        post (fn [uri body] (let [r (h {:request-method :post :uri uri :body (json/write-str body)})] [(:status r) (json/read-str (:body r))]))
+        get* (fn [uri qs] (json/read-str (:body (h {:request-method :get :uri uri :query-string qs}))))]
+    (.mkdirs (io/file root "graph" "authored"))
+    (spit (io/file root "graph" "authored" "0001.json")
+          (json/write-str [{":type/name" "person"}
+                           {":object/id" "ada" ":object/title" "Ada" ":object/type" "person" ":object/text" "# Ada"}]))
+    (.mkdirs (io/file root "ui" "components"))
+    (spit (io/file root "ui" "components" "person-hello.edn")
+          (pr-str '{:presents :person :title "Hello" :order 1 :props {:object {:type :object :required true}}
+                    :layout [:value {:object [:prop :object]}]}))
+    (post "/api/ui-save" {"name" "main" "source" "{:ui/title \"M\" :ui/state {:o \"ada\"} :ui/layout [:stack [:inspector {:slot :o}] [:markdown {:object [:state :o]}]]}"})
+    (let [tree  (get* "/api/ui/main" "format=panes&tokens=1")
+          plain (get* "/api/ui/main" "format=panes")
+          views (get-in tree ["root" "children" 0 "inspecting" "views"])
+          {:strs [object view]} (get (second views) "pending")
+          asked {"name" "main" "state" {} "object" object "view" view "form" "pane"}
+          [status data] (post "/api/ui-view" asked)
+          [_ drawn] (post "/api/ui-view" (assoc asked "draw" true))]
+      (is (string? (get tree "basis")) "a port that keeps panes is told what they were drawn over")
+      (is (not (contains? plain "basis")))
+      (is (= [true false] (map #(contains? % "pane") (take 2 views))))
+      (is (= 200 status))
+      (is (contains? data "snapshot") "its data")
+      (is (= view (get-in drawn ["view" "tag"])) "or, where it is to be drawn here, its pane")
+      (is (map? (get-in drawn ["view" "pane"])))
+      (is (= ["html"] (keys (second (post "/api/ui-view" (dissoc (assoc asked "draw" true) "form"))))) "a page is given HTML, as it was")
+      (is (= 404 (first (post "/api/ui-view" (assoc asked "view" "no-such"))))))))
