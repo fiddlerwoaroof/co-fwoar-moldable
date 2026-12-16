@@ -11,6 +11,7 @@
             [co.fwoar.moldable.graph :as graph]
             [datahike.api :as dh]
             [datascript.core :as ds]
+            [datascript.db]
             [taoensso.telemere :as tel]))
 
 (defn- store
@@ -168,6 +169,22 @@
     (is (nil? (:thing/on (db/entity @conn [:thing/name "a"]))) "a false value is retracted")
     (db/transact! conn [[:db.fn/retractEntity [:thing/name "a"]]])
     (is (empty? (db/datoms @conn :eavt)) "and so is an entity that has one")))
+
+(deftest an-aggregate-over-a-join-may-leave-a-value-out
+  (let [schema {:thing/name {:db/unique :db.unique/identity}
+                :thing/kind {:db/cardinality :db.cardinality/many}
+                :attr/ident {:db/unique :db.unique/identity}}
+        data   [{:attr/ident :thing/name} {:attr/ident :thing/kind} {:attr/ident :thing/n :attr/hidden true}
+                {:thing/name "a" :thing/kind ["x"] :thing/n 1} {:thing/name "b" :thing/kind ["x" "y"]}]
+        on     (fn [conn] (db/transact! conn data) @conn)
+        dbs    [(on (ds/create-conn schema)) (on (datahike/connect-memory schema))]]
+    (doseq [[q answer] '{[:find ?a (count ?e) :in $ ?k
+                          :where [?e :thing/kind ?k] [?e ?a] [?s :attr/ident ?a] (not [?s :attr/hidden true])]
+                         #{[:thing/name 2] [:thing/kind 2]}
+                         [:find ?a (count ?e) :in $ ?k :where [?e :thing/kind ?k] [?e ?a] [?s :attr/ident ?a]]
+                         #{[:thing/name 2] [:thing/kind 2] [:thing/n 1]}}
+            value dbs]
+      (is (= answer (set (db/q q value "x"))) (str "on " (if (instance? datascript.db.DB value) "datascript" "Datahike"))))))
 
 (deftest a-transaction-may-say-when-it-happened
   (tel/with-min-level :fatal

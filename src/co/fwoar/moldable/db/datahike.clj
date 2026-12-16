@@ -17,7 +17,17 @@
             [co.fwoar.moldable.db.datahike-limits :as limits]
             [co.fwoar.moldable.db.schema :as schema]
             [datahike.api :as dh]
-            [datahike.db.utils :as dbu]))
+            [datahike.db.utils :as dbu]
+            [datahike.query.index-ordered-aggregate :as ordered]))
+
+;; Datahike (0.8.2027) answers an aggregate over a join of two entities by walking its
+;; indexes where it can. While it looks whether it can, it takes the third element of every
+;; clause: a pattern that names no value (`[?e ?a]`, `[?e :thing/name]`) throws
+;; IndexOutOfBoundsException, though the query is good and the ordinary way answers it.
+;; `*enabled*` is Datahike's own switch for this; it is off for the whole process, so that a
+;; query run around this adapter is answered too (the test
+;; `an-aggregate-over-a-join-may-leave-a-value-out`).
+(alter-var-root #'ordered/*enabled* (constantly false))
 
 ;; (A value stays as it is while others are made from it — the test `a-value-stays-as-it-is`:
 ;; since 0.8 Datahike's sorted set no longer writes into nodes an older value still has.)

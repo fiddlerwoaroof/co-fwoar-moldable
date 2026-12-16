@@ -953,8 +953,33 @@
           (is (= [false true] (map #(contains? % "pane") (get p "views"))))
           (is (= ["set-slot" "tab" "=person-card"] (get-in p ["tabs" 0 "activate"]))))
         (let [p (pane {} {})]
-          (is (= [true true] (map #(contains? % "pane") (get p "views"))))
-          (is (nil? (get p "tabs")))))
+          (is (= ["card"] @drawn) "with no slot for the tab, only the first is worked out (ticket:aec13c06)")
+          (is (= [true false] (map #(contains? % "pane") (get p "views"))))
+          (is (= [nil {"object" "ada" "view" "person-line"}] (map #(get % "pending") (get p "views")))
+              "another says what to ask for when its tab is chosen")
+          (is (nil? (get p "tabs"))))
+        (is (= [true true]
+               (map #(contains? % "pane") (get-in (ui/panes snap (doc {}) {:library library :state {} :every-view? true})
+                                                  ["root" "inspecting" "views"])))
+            "a tree nothing can be asked of again has every view's"))
+      (testing "a plain value's view says the type it is inspected as, and one left pending in a view with a table of its own says that view"
+        (let [library (assoc library
+                             :year-a {:presents :year :title "A" :props {:object {:type :object}} :layout [:text "a"]}
+                             :year-b {:presents :year :title "B" :props {:object {:type :object}} :layout [:test-mark {:name "b"}]}
+                             :holder {:title "Holder" :props {} :commands {:own {:doc "its own" :args [] :do [[:clear :who]]}}
+                                      :layout [:inspector {:slot :who}]})
+              doc     {:ui/title "I" :ui/types {:year {:isa :value}} :ui/slots {:y {:type :year}} :ui/state {:y "=1815" :who "ada"}
+                       :ui/layout [:stack [:inspector {:slot :y}] [:holder]]}
+              [year held] (get-in (ui/panes snap doc {:library library :state {}}) ["root" "children"])
+              year-b  (get-in year ["inspecting" "views" 1])
+              line    (second (get-in held ["inspecting" "views"]))]
+          (is (= {"object" "=1815" "view" "year-b" "type" "year"} (get year-b "pending")))
+          (is (= "test-mark" (get-in (ui/view-drawing snap doc {:library library :state {} :form :pane} "=1815" "year-b" :year) [:pane "pane" "tag"])))
+          (is (= ["holder"] (get line "views")))
+          (is (= [["holder"] nil]
+                 (map #(get-in (ui/scoped-view {"pane" {"children" [{"object" "ada" "type" "person"}]}} %) ["pane" "children" 0 "views"])
+                      [line {"pending" {}}]))
+              "made since, its presentations are inside that view")))
       (testing "a view can be molded where it is: its gadget's command opens the designer on it, with the object in hand (ticket:2240f78f)"
         (let [p (pane {} {})]
           (is (= [{"class" "push-button" "label" "design this view" "activate" ["design-view" "=person-card" "=ada"]}
@@ -964,6 +989,20 @@
                   "do" [["design" "view" "object"]] "ops" ["design"]}
                  (get-in (ui/table {}) ["commands" "design-view"]))
               "only for a session that may design")))
+      (testing "and a new view made of its kind of thing: the pane's gadget and the drawing's link name the same view, object and type (ticket:27b7c3fc)"
+        (is (= {"class" "push-button" "label" "design a new view" "activate" ["new-view" "=person-view" "=ada" "=person"]}
+               (get (pane {} {}) "new-view")
+               (get (pane {:tab :tab} {}) "new-view")))
+        (is (str/includes? (draw {} {}) "href=\"/ui/view:person-view?design=1&amp;object=ada&amp;presents=person&amp;first=prompt\">+ view</a>"))
+        (is (= {"unlisted" true "doc" "Design a new view of this kind of thing"
+                "args" [["view" "any"] ["object" "any"] ["type" "any"]]
+                "do" [["design" "view" "object" "type"]] "ops" ["design"]}
+               (get-in (ui/table {}) ["commands" "new-view"])))
+        (is (nil? (get (pane {} {:who "nobody"}) "new-view")) "nothing to make a view of")
+        (is (= "=person-view-2"
+               (get-in (ui/panes snap (doc {}) {:library (assoc library :person-view {:layout [:text "x"]}) :state {}})
+                       ["root" "inspecting" "new-view" "activate" 1]))
+            "a name no component has"))
       (finally (swap! ui/registry dissoc :test-mark)))))
 
 (deftest a-view-is-drawn-again-from-what-its-drawing-read
@@ -1894,11 +1933,11 @@
             none  (designing/sources-html (:sources rel) nil)]
         (is (str/starts-with? shown (str "<div class=\"ud-list\"><button data-source=\"people\" data-command=\"[&quot;design-source&quot;,&quot;people&quot;]\" class=\"active\">people</button>"
                                          "<button data-source=\"\" data-command=\"[&quot;design-source&quot;,&quot;&quot;]\">＋ new</button></div>")))
-        (is (str/includes? shown "<input id=\"ud-src-name\" value=\"people\" readonly placeholder=\"works\" />"))
+        (is (str/includes? shown "<input id=\"ud-src-name\" data-live=\"name\" value=\"people\" readonly placeholder=\"works\" />"))
         (is (str/includes? shown ">[:find ?p]</textarea>"))
         (is (str/includes? shown " class=\"ud-primary\">Apply</button>"))
         (is (str/includes? shown "class=\"ud-danger\">remove</button>"))
-        (is (str/includes? none "<input id=\"ud-src-name\" value=\"\" placeholder=\"works\" />") "no source shown: a new one")
+        (is (str/includes? none "<input id=\"ud-src-name\" data-live=\"name\" value=\"\" placeholder=\"works\" />") "no source shown: a new one")
         (is (str/includes? none " class=\"ud-primary\">Add</button>"))
         (is (not (str/includes? none "remove</button>"))))
       (let [html (designing/state-html (:slots (designing/relations draft vocab nil {"who" "p:1"})) (:keys rel) ["entity" "person"])]
@@ -1964,14 +2003,14 @@
           (is (str/includes? html "<button data-move=\"-1\" data-command=\"[&quot;design-move&quot;,-1]\" title=\"Move earlier\">")))
         (let [html (designing/dig-html (:dug rel) (:attributes rel) [["object" "\"p:1\"" "person" true nil]])]
           (is (str/includes? html "value=\"p:1\" /><datalist id=\"ud-dig-refs\"><option value=\"p:1\">object</option></datalist>"))
-          (is (str/includes? html "<button class=\"ud-dig-go\" data-dig-go=\"p:2\" data-command=\"[&quot;design-dig-into&quot;,&quot;p:2&quot;]\" data-dig-attr=\":person/name\" data-dig-dir=\"out\" title=\"dig into p:2\">Byron</button>"))
+          (is (str/includes? html "<button class=\"ud-dig-go\" data-dig-go=\"p:2\" data-command=\"[&quot;design-dig-into&quot;,&quot;p:2&quot;,&quot;:person/name&quot;,&quot;out&quot;]\" data-dig-attr=\":person/name\" data-dig-dir=\"out\" title=\"dig into p:2\">Byron</button>"))
           (is (str/includes? html " <span class=\"ud-doc\">3</span>") "more values than shown")
           (is (str/includes? html "＋ this</button>") "the slot that holds where it began")
           (is (str/includes? html " → <code>:person/born</code> <button data-dig-back=\"1\""))
           (is (not (str/includes? html "Points at it"))))
         (is (str/includes? (designing/dig-html [[nil nil nil [] [] nil false]] [] []) "<datalist id=\"ud-dig-refs\"></datalist>") "nothing dug: the box to begin")
-        (is (= (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">{:ui/title &quot;t&quot;}</textarea>"
-                    "<div class=\"ud-actions\"><button data-edn-apply data-command=\"[&quot;design-edn-apply&quot;]\" class=\"ud-primary\">Apply</button></div>")
+        (is (= (str "<textarea id=\"ud-edn\" data-live=\"document\" rows=\"28\" spellcheck=\"false\">{:ui/title &quot;t&quot;}</textarea>"
+                    "<div class=\"ud-actions\"><button data-edn-apply data-accept-command=\"[&quot;design-edn-apply&quot;]\" class=\"ud-primary\">Apply</button></div>")
                (designing/edn-html (:text rel))))))
     (testing "the designer's frame is the framework's document `designer` (ticket:100782d4): drawn from the state the designer holds, each pane following its relation on the pane itself"
       (let [doc  (ui/parse (get (builtin/documents) "designer"))
@@ -1984,7 +2023,7 @@
         (is (not-any? #(ui/browser-only? (ui/parse %) {}) (vals (dissoc (builtin/documents) "designer")))
             "the framework's other documents are drawn natively")
         (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div class=\"ud-head\"><strong class=\"ud-name\">zz</strong><span id=\"ud-status\" class=\"mono\">saved</span>"))
-        (is (str/includes? html "<select id=\"ud-model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
+        (is (str/includes? html "<select id=\"ud-model\" data-live=\"model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
         (is (str/includes? html "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div><div class=\"ud-body\"><aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div><h3>Components</h3>"))
         (is (str/includes? html "<section class=\"ud-canvas\"><div id=\"ud-canvas\" class=\"ud-designing\"></div></section>"))
         (is (str/includes? html "<button data-pane=\"node\" data-command=\"[&quot;design-pane&quot;,&quot;node&quot;]\" class=\"active\">Component</button>"))
@@ -4049,3 +4088,116 @@
       (is (= {"align" "stretch" "distribute" "end" "ratio" [2 3]
               "gap" {"length" "8px" "amount" "8" "unit" "px"} "min" {"length" "13rem" "amount" "13" "unit" "rem"}}
              (pane {:ratio [2 3] :align "stretch" :distribute "end" :gap "8px" :min "13rem"}))))))
+
+;; ticket:dd9bfa4b — a drawing that read a text is kept while the text, read again for
+;; whoever draws now, is the same one
+(deftest what-a-drawing-read-says-whether-it-is-kept
+  (adapt!)
+  (let [texts  (atom {"ada" "# Ada\n\ntext" "grace" "# Grace"})
+        asked  (atom [])
+        text   (fn [ref] (swap! asked conj ref) (get @texts ref))
+        doc    {:ui/title "T" :ui/state {:who "ada"}
+                :ui/layout [:stack [:row [:markdown {:object [:state :who]}] [:text "beside"]]
+                            [:markdown {:object "grace"}]]}
+        snap   {:db db :schema {}}
+        cache  (ui/make-output-cache)
+        versioned {:of #{:text} :version (fn [x] (when x (str "v" (hash x))))}
+        opts   (fn [more] (merge {:text text :cache cache :versioned versioned} more))
+        panes  (fn [more] (get (ui/panes snap doc (opts more)) "root"))
+        whole  (fn [] (get (ui/panes snap doc {:text #(get @texts %)}) "root"))
+        tokens (fn tokens [x] (cond (map? x) (into (if (get x "token") {(get x "uid") (get x "token")} {}) (map tokens (vals (dissoc x "props" "doc"))))
+                                    (vector? x) (into {} (map tokens x))
+                                    :else {}))
+        html   (fn [more] (:html (ui/render snap doc (opts more))))
+        first* (panes {:known-tokens {}})
+        known  (tokens first*)]
+    (testing "every pane says a token, the root's included"
+      (is (= #{"root" "0" "0.0" "0.1" "1"} (set (keys known))))
+      (is (= ["ada" "grace"] (sort @asked)) "each text read once in a drawing"))
+    (testing "drawn again with the same texts, the whole tree is the one held"
+      (reset! asked [])
+      (is (= {"uid" "root" "token" (known "root") "reuse" true} (panes {:known-tokens known})))
+      (is (= ["ada" "grace"] (sort @asked)) "having asked for each, once")
+      (is (= (whole) (panes {}))))
+    (testing "one text changed: what read it is drawn again, and all it is in; the rest is held"
+      (swap! texts assoc "grace" "# Grace Hopper")
+      (let [again (panes {:known-tokens known})]
+        (is (= [true nil] (map #(get % "reuse") (get again "children"))))
+        (is (nil? (get again "reuse")))
+        (is (not= (known "1") (get-in again ["children" 1 "token"])))
+        (is (= (whole) (panes {})))))
+    (testing "as HTML and as records alike"
+      (html {})
+      (let [stats (atom {})]
+        (is (= (html {}) (html {:stats stats}) (:html (ui/render snap doc {:text #(get @texts %)}))))
+        (is (= 0 (:misses @stats 0)) "kept"))
+      (let [records (fn [known] (:records (ui/render-records snap doc (opts {:known-tokens known}))))
+            held    (tokens (update (records {}) "children" vec))]
+        (is (contains? held "root"))
+        (is (true? (get (records held) "reuse")))
+        (swap! texts assoc "ada" "# Ada Lovelace")
+        (let [now (records held)]
+          (is (nil? (get now "reuse")))
+          (is (= [nil true] (map #(get % "reuse") (get now "children")))))
+        (is (str/includes? (html {}) "Ada Lovelace"))))
+    (testing "a text that comes to be there, or goes, is a change"
+      (let [held (tokens (panes {:known-tokens {}}))]
+        (swap! texts dissoc "grace")
+        (is (nil? (get (panes {:known-tokens held}) "reuse")))
+        (is (= (whole) (panes {})))))))
+
+(deftest no-ones-drawing-is-given-to-one-who-may-not-read-what-it-read
+  (adapt!)
+  (let [doc    {:ui/title "T" :ui/layout [:stack [:markdown {:object "ada"}]]}
+        snap   {:db db :schema {}}
+        cache  (ui/make-output-cache)
+        versioned {:of #{:text} :version (fn [x] (when x (str "v" (hash x))))}
+        draw   (fn [may? more]
+                 (ui/panes snap doc (merge {:text #(when (may? %) "# Secret") :cache cache :versioned versioned
+                                            ;; (the authority said is the same: what each may read decides)
+                                            :authority :same :known-tokens {}} more)))
+        said   (fn [tree] (str/includes? (pr-str (get tree "root")) "Secret"))
+        mine   (draw #{"ada"} {})
+        token  (get-in mine ["root" "token"])]
+    (is (said mine))
+    (is (not (said (draw #{} {}))) "what one read is not what another is answered with")
+    (is (nil? (get-in (draw #{} {:known-tokens {"root" token}}) ["root" "reuse"])) "nor is another told it still stands")
+    (is (said (draw #{"ada"} {})))
+    (is (not (said (ui/panes snap doc {:cache cache :versioned versioned :authority :same :known-tokens {}})))
+        "nor one whose drawing is given no texts at all")))
+
+(deftest what-read-something-with-no-version-is-not-kept
+  (adapt!)
+  (try
+    (ui/capability! :zz-search "(fn []) -> what is found, which nothing versions"
+                    (fn [env] (fn [] ((:zz-search (:given env))))) {:arrives? true})
+    (ui/capability! :zz-text "(fn [ref]) -> a text" (fn [env] (fn [ref] ((:text (:given env)) ref))) {:arrives? true})
+    (ui/register! :zz-found {:kind :island :doc "what was found" :props {} :needs #{:zz-search}
+                             :render (fn [{:keys [zz-search]} _ _] (str "<p>" (zz-search) "</p>"))})
+    (ui/register! :zz-twice {:kind :island :doc "reads a page a node before it read" :props {} :needs #{:zz-text}
+                             :render (fn [{:keys [zz-text once]} _ _] (str "<p>" (once :zz #(zz-text "ada")) "</p>"))})
+    (let [n      (atom 0)
+          texts  (atom "one")
+          given  {:text (fn [_] @texts) :zz-search (fn [] (swap! n inc))
+                  :versioned {:of #{:text} :version str}}
+          snap   {:db db :schema {}}
+          cache  (ui/make-output-cache)
+          draw   (fn [layout known] (get (ui/panes snap {:ui/title "T" :ui/layout layout}
+                                                   (merge given {:cache cache :known-tokens known})) "root"))
+          found  [:stack [:zz-found] [:zz-twice]]
+          one    (draw found {})]
+      (testing "a search is not versioned: neither the pane that asked it nor any above it says a token, or is kept"
+        (is (= [nil nil true] [(get one "token") (get-in one ["children" 0 "token"]) (string? (get-in one ["children" 1 "token"]))]))
+        (is (not= one (draw found {})))
+        (is (= 2 @n)))
+      (testing "what a drawing worked out once for two nodes is read by both"
+        (let [both  [:stack [:zz-twice] [:zz-twice]]
+              held  (draw both {})
+              known (into {} (for [c (get held "children")] [(get c "uid") (get c "token")]))]
+          (is (= 2 (count (filter val known))))
+          (reset! texts "two")
+          (let [now (draw both known)]
+            (is (= [nil nil] (map #(get % "reuse") (get now "children"))))
+            (is (every? #(str/includes? (get % "html") "two") (get now "children")))))))
+    (finally (swap! ui/registry dissoc :zz-found :zz-twice)
+             (swap! ui/capabilities dissoc :zz-search :zz-text))))

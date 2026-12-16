@@ -9,7 +9,9 @@
   Names and tags are plain ([A-Za-z0-9_-]+), so a name from a request can only
   ever address a file in those two directories. The application says where the
   directory is (`configure!`), and hands a drawing what its capabilities read
-  by binding `*given*`."
+  by binding `*given*`. A drawing is kept for the next one, and said to a client by
+  its tokens, while what it read is unchanged — the graph, and the texts and
+  listings it asked `*given*` for (`versioned`)."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -24,7 +26,8 @@
             [co.fwoar.moldable.designing]
             [co.fwoar.moldable.files]
             [co.fwoar.moldable.ui :as ui])
-  (:import (java.io File)))
+  (:import (java.io File)
+           (java.security MessageDigest)))
 
 (defonce ^{:doc "Where the documents are, and how its messages name the application's own files (see `configure!`)."}
   config
@@ -191,6 +194,27 @@
 
 (def ^:private output-cache (ui/make-output-cache))
 
+(defn version
+  "What an answer a drawing was given is known by: the SHA-256 of a text, or of data
+  as it is written (nil: nothing was answered)."
+  [x]
+  (when (some? x)
+    (let [text (if (string? x)
+                 (str "text " x)
+                 (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
+                   (str "data " (pr-str x))))
+          d    (.digest (MessageDigest/getInstance "SHA-256") (.getBytes ^String text "UTF-8"))]
+      (apply str (for [b d] (format "%02x" (bit-and b 0xff)))))))
+
+(def versioned
+  "How what a drawing reads of `*given*` is versioned (co.fwoar.moldable.ui's
+  :versioned): a text, a folder's listing and the application's example queries, by
+  a hash of the answer, asked for again — of the request that draws now, so under its
+  authority — before a drawing made with one is reused. Nothing else is: a search,
+  the models, what is like what, the past cost as much to ask again as to draw, so a
+  pane that asked one is drawn each time, and says no token."
+  {:of #{:text :listing :query-presets} :version version})
+
 (defn- in-time
   "A document that says which slot holds a moment (:ui/as-of) is drawn, while the slot
   holds one, over the graph as it was then: what the application gives as :as-of ((fn
@@ -239,6 +263,7 @@
             (binding [mg/*granted* (merge mg/*granted* grant)]
               (ui/render snapshot doc (merge *given* {:library components
                                                       :cache output-cache
+                                                      :versioned versioned
                                                       :doc-key (hash [name (hash text) stamp])
                                                       :authority (or (:authority (meta grant)) mg/*granted*)
                                                       :state (into {} (for [[k v] given] [(keyword k) v]))}))))
@@ -281,6 +306,7 @@
                (ui/render-records snapshot doc
                                   (merge *given* {:library      components
                                                   :cache        output-cache
+                                                  :versioned versioned
                                                   :doc-key      (hash [name (hash text) stamp])
                                                   :authority    (or (:authority (meta grant)) mg/*granted*)
                                                   :known-tokens (or known-tokens {})
@@ -306,11 +332,13 @@
   `page` takes, and is drawn with the same capabilities (*given*); a pane with no
   native form carries the HTML `page` would draw for it. With `known-tokens` ({uid
   token}; {} from a port that keeps panes and holds none yet) its panes say their
-  tokens and those the port holds are left out (co.fwoar.moldable.ui/panes)."
+  tokens and those the port holds are left out (co.fwoar.moldable.ui/panes), and the
+  tree says its \"basis\" (as `page` does): what a view it left pending is kept under."
   ([snapshot name given grant] (panes snapshot name given grant nil))
   ([snapshot name given grant known-tokens]
   (when-let [text (source name)]
     (let [{:keys [components problems]} (library)
+          stamp (library-stamp)
           [snapshot doc] (in-time snapshot (read-doc name) given)
           out  (if (instance? Exception doc)
                  {"title" name "state" {} "table" (ui/table {} (:db snapshot)) "regions" {}
@@ -318,11 +346,13 @@
                  (binding [mg/*granted* (merge mg/*granted* grant)]
                    (ui/panes snapshot doc (merge *given* {:library components
                                                          :cache output-cache
-                                                         :doc-key (hash [name (hash text) (library-stamp)])
+                                                         :versioned versioned
+                                                         :doc-key (hash [name (hash text) stamp])
                                                          :authority (or (:authority (meta grant)) mg/*granted*)
                                                          :state (into {} (for [[k v] given] [(keyword k) v]))}
                                                  (when known-tokens {:known-tokens known-tokens})))))]
       (cond-> (assoc out "name" name "source" text)
+        known-tokens (assoc "basis" (basis snapshot text stamp grant))
         (seq (get out "problems"))
         (update "problems" into (for [{:keys [path message]} problems]
                                   {"path" (mapv pr-str path) "message" message})))))))
@@ -338,8 +368,8 @@
   when given, a designer's working copy in its place) — what an :inspector did not
   work out, asked for when it is chosen (co.fwoar.moldable.ui/view-drawing). Takes
   what `page` takes, and `asked`: {:object (the ref; a plain value marked) :view (the
-  view's tag) :type (a plain value's presentation type) :draw? :have}. nil where
-  there is no such UI, object or view.
+  view's tag) :type (a plain value's presentation type) :form :draw? :have}. nil
+  where there is no such UI, object or view.
 
   **It answers with the view's data, not its drawing**: what drawing it here read
   (co.fwoar.moldable.cut: \"snapshot\" \"answers\" \"calls\" \"given\"), with the
@@ -347,9 +377,14 @@
   ({\"library\" {tag text} \"schema\"}) — left out for a caller that says it has
   that one (:have). Whoever asked draws it, with the same code. With :draw?, or
   where what was read is not data, it answers {\"html\"} instead: neither side is
-  made to draw."
-  [snapshot name copy given grant {:keys [object view type draw? have]}]
-  (let [text (if (str/blank? copy) (source name) copy)
+  made to draw. For a port (:form \"pane\") it is the view's pane whose making is
+  recorded, and {\"view\"} — the view as the inspector's pane lists it — that is
+  answered in its place; what was drawn here is the data's metadata (:drawn), for an
+  application that says something more of it."
+  [snapshot name copy given grant {:keys [object view type form draw? have]}]
+  (let [pane? (= "pane" form)
+        answer (fn [made] (if pane? {"view" (:pane made)} {"html" (:html made)}))
+        text (if (str/blank? copy) (source name) copy)
         doc  (when text (try (ui/parse text) (catch Exception _ nil)))]
     (when (map? doc)
       (let [{:keys [components]} (library)
@@ -357,21 +392,21 @@
             as    (when (ui/value? object) (some-> (not-empty (str type)) keyword))
             opts  (fn [given*]
                     (merge given* {:library   components
+                                   :form      (if pane? :pane :html)
                                    :authority (or (:authority (meta grant)) mg/*granted*)
                                    :state     (into {} (for [[k v] given] [(keyword k) v]))}))]
         (when (map? doc)
           (binding [mg/*granted* (merge mg/*granted* grant)]
             (if draw?
-              (when-let [{:keys [html]} (ui/view-drawing snapshot doc (opts *given*) (str object) (str view) as)]
-                {"html" html})
+              (some-> (ui/view-drawing snapshot doc (opts *given*) (str object) (str view) as) answer)
               (let [rec (cut/recording snapshot *given*)]
-                (when-let [{:keys [html]} (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) (str object) (str view) as)]
+                (when-let [made (ui/view-drawing (:snapshot rec) doc (opts (:given rec)) (str object) (str view) as)]
                   (let [data (cut/data rec)]
                     (if (get data "problem")
-                      {"html" html}
+                      (answer made)
                       (let [texts (component-texts)
                             stamp (frame-stamp texts (:schema snapshot))]
-                        (cond-> (assoc data "source" text "stamp" stamp)
+                        (cond-> (assoc (with-meta data {:drawn (:pane made)}) "source" text "stamp" stamp)
                           (not= stamp have) (assoc "frame" {"library" texts
                                                              "schema"  (:schema snapshot)}))))))))))))))
 

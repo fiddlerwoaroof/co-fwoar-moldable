@@ -25,9 +25,11 @@
 
 (defn- stamp-single!
   "When `frag` has exactly one top-level child and it is an element, stamp `uid`
-  and `token` onto it via WeakMap marks."
+  and `token` onto it via WeakMap marks. A record may have no token (what it read has
+  no version, so it cannot be said to be the same again): it is still the record of
+  that uid, matched with the one drawn before it."
   [frag uid token]
-  (when (and frag uid token
+  (when (and frag uid
              (= 1 (.-length (.-childNodes frag)))
              (= 1 (.-childElementCount frag)))
     (let [el (.-firstElementChild frag)]

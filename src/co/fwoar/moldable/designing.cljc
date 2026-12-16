@@ -35,6 +35,20 @@
   [command]
   (str " data-value-command=\"" (esc (json/write command)) "\""))
 
+(defn taking-gadget
+  "The attribute by which an element is a gadget that gives `command` what was typed
+  beside it: each argument it lacks is read where the pane holds it, the field that
+  carries the argument's name (data-live: `held-as`), as a view that accepts a command
+  in the page is read (co.fwoar.moldable.client, data-accept-command)."
+  [command]
+  (str " data-accept-command=\"" (esc (json/write command)) "\""))
+
+(defn held-as
+  "The attribute by which a field says which argument of a command it holds: what a
+  `taking-gadget` beside it gives its command."
+  [argument]
+  (str " data-live=\"" (esc argument) "\""))
+
 (defn path-key "A node's path as an element says it: its indexes, apart by commas." [path]
   (str/join "," path))
 
@@ -90,6 +104,43 @@
   "The component called `tag` (bare) as the store's list says it, or nil."
   [vocab tag]
   (first (filter #(= (str ":" tag) (get % "tag")) vocab)))
+
+(defn number-of
+  "The number a text writes (\"3\", \"-0.5\"), a whole one as a whole number; nil
+  where it writes none."
+  [text]
+  (when-let [t (re-matches #"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*" (str text))]
+    (let [n #?(:clj (Double/parseDouble (second t)) :cljs (js/Number (second t)))]
+      #?(:clj (if (and (== n (Math/rint n)) (< (Math/abs n) 1e15)) (long n) n) :cljs n))))
+
+(defn prop-value
+  "What was typed (`text`) for a property of the component called `tag`, as the edit
+  command `set-prop` is given it: nothing typed is no value (nil: it clears it), and
+  a property the component says is a number is one."
+  [vocab tag prop text]
+  (let [type (some #(when (= prop (bare (get % "name"))) (bare (get % "type"))) (get (spec-of vocab tag) "props"))]
+    (cond (= "" text)       nil
+          (= "number" type) (or (number-of text) text)
+          :else             text)))
+
+(defn title-of
+  "What the store's answer about an object (`data`: /api/ui-attributes') calls the
+  object `ref` that its attribute `attr` leads to (`dir`: \"out\" of it, \"in\" to it);
+  the ref itself where it does not say."
+  [data attr dir ref]
+  (or (first (for [a (get data dir) :when (= attr (str (get a "attr")))
+                   v (get a "values") :when (and (map? v) (= ref (str (get v "ref"))))]
+               (str (get v "title"))))
+      ref))
+
+(defn slot-rows
+  "The working copy's :slots rows (`relations`), from its draft and the state it is
+  drawn in that its document does not hold."
+  [draft given]
+  (vec (for [[slot value] (get draft "slots")]
+         [(str slot) (str value) (str (or (get (get draft "slot-types") slot) ""))
+          (and (= "object" (str slot)) (some? (get draft "presents")))
+          (some-> (get given slot) str)])))
 
 (declare field-html)
 
@@ -169,10 +220,7 @@
                       [(str/join " " path) (str message)]))
    :sources    (vec (for [{:strs [name query inputs]} (get draft "sources")]
                       [(str name) (str query) (str inputs)]))
-   :slots      (vec (for [[slot value] (get draft "slots")]
-                      [(str slot) (str value) (str (or (get (get draft "slot-types") slot) ""))
-                       (and (= "object" (str slot)) (some? (get draft "presents")))
-                       (some-> (get given slot) str)]))
+   :slots      (slot-rows draft given)
    :keys       (vec (for [k key-names] [k (str (or (get (get draft "keys") k) ""))]))
    :types      (vec (for [t (sort (distinct (concat (keys types) (mapcat val types))))] [(str t)]))})))
 
@@ -306,15 +354,15 @@
                            (esc n) "</button>")))
          "<button data-source=\"\"" (gadget ["design-source" ""]) ">＋ new</button></div>"
          "<label for=\"ud-src-name\">name</label>"
-         "<input id=\"ud-src-name\" value=\"" (esc (or cname "")) "\"" (when cur " readonly") " placeholder=\"works\" />"
+         "<input id=\"ud-src-name\"" (held-as "name") " value=\"" (esc (or cname "")) "\"" (when cur " readonly") " placeholder=\"works\" />"
          "<label for=\"ud-src-query\">query <span class=\"ud-doc\">Datalog</span></label>"
-         "<textarea id=\"ud-src-query\" rows=\"7\" spellcheck=\"false\" "
+         "<textarea id=\"ud-src-query\"" (held-as "query") " rows=\"7\" spellcheck=\"false\" "
          "placeholder=\"[:find ?w ?year :where [?w :work/year ?year]]\">" (esc (or query "")) "</textarea>"
          "<label for=\"ud-src-inputs\">inputs <span class=\"ud-doc\">for its :in — e.g. [[:state :author]]; the source waits until each slot holds something, unless the input is [:optional [:state :venue]], which gives the query nil while the slot is empty</span></label>"
-         "<input id=\"ud-src-inputs\" value=\"" (esc (or inputs "")) "\" spellcheck=\"false\" />"
+         "<input id=\"ud-src-inputs\"" (held-as "inputs") " value=\"" (esc (or inputs "")) "\" spellcheck=\"false\" />"
          "<div class=\"ud-actions\">"
-         "<button data-src-apply" (gadget ["design-source-apply"]) " class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"
-         "<button data-src-run" (gadget ["design-source-run"]) ">Run</button>"
+         "<button data-src-apply" (taking-gadget ["design-source-apply"]) " class=\"ud-primary\">" (if cur "Apply" "Add") "</button>"
+         "<button data-src-run" (taking-gadget ["design-source-run"]) ">Run</button>"
          (when cur (str "<button data-src-remove" (gadget ["design-source-remove"]) " class=\"ud-danger\">remove</button>"))
          "</div><div id=\"ud-src-out\" class=\"ud-out\"></div>")))
 
@@ -364,7 +412,7 @@
                               "</code>, the object it was opened on</span>"
                               "<button data-slot-example=\"" (esc s) "\"" (gadget ["design-slot-example" s]) " title=\"Keep this object as what the slot starts with: a view's example\">"
                               "keep it</button></div>")))))
-       "<div class=\"ud-slot\"><input id=\"ud-slot-new\" placeholder=\"a new slot's name\" /><button data-slot-add" (gadget ["design-slot-add"]) ">add</button></div>"
+       "<div class=\"ud-slot\"><input id=\"ud-slot-new\"" (held-as "slot") " placeholder=\"a new slot's name\" /><button data-slot-add" (taking-gadget ["design-slot-add"]) ">add</button></div>"
        "<p class=\"ud-doc\">A source reads a slot with <code>[:state :slot]</code> among its inputs (and waits "
        "until the slot holds something); a command sets one with <code>[:set :slot :arg]</code>.</p>"))
 
@@ -459,7 +507,7 @@
         value  (fn [attr dir v]
                  (if (vector? v)
                    (let [[ref t] v]
-                     (str "<button class=\"ud-dig-go\" data-dig-go=\"" (esc ref) "\"" (gadget ["design-dig-into" ref]) " data-dig-attr=\"" (esc attr)
+                     (str "<button class=\"ud-dig-go\" data-dig-go=\"" (esc ref) "\"" (gadget ["design-dig-into" ref attr dir]) " data-dig-attr=\"" (esc attr)
                           "\" data-dig-dir=\"" dir "\" title=\"dig into " (esc ref) "\">" (esc t) "</button>"))
                    (str "<span class=\"ud-dig-value\">" (esc (str v)) "</span>")))
         row    (fn [[dir attr doc many values]]
@@ -478,10 +526,10 @@
         of     (fn [dir] (filter #(= dir (first %)) attributes))]
     (str "<p class=\"ud-doc\">Dig from an object to what is worth showing: follow a reference to see what it leads to; "
          "<strong>＋</strong> makes the path to an attribute a source.</p>"
-         "<div class=\"ud-slot\"><input id=\"ud-dig-ref\" list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"the id of an object, as its address has it\" value=\""
+         "<div class=\"ud-slot\"><input id=\"ud-dig-ref\"" (held-as "object") " list=\"ud-dig-refs\" spellcheck=\"false\" placeholder=\"the id of an object, as its address has it\" value=\""
          (esc (or root "")) "\" /><datalist id=\"ud-dig-refs\">"
          (apply str (for [[slot v] refs] (str "<option value=\"" (esc v) "\">" (esc slot) "</option>")))
-         "</datalist><button data-dig-root" (gadget ["design-dig"]) ">look</button></div>"
+         "</datalist><button data-dig-root" (taking-gadget ["design-dig"]) ">look</button></div>"
          (when error (str "<p class=\"g-err mono\">" (esc error) "</p>"))
          (when dug?
            (str "<div class=\"ud-dig-path mono\">"
@@ -502,8 +550,8 @@
   "The EDN pane: the working text (the working copy's :text row) to edit whole,
   and the gadget that takes it as the document."
   [rows]
-  (str "<textarea id=\"ud-edn\" rows=\"28\" spellcheck=\"false\">" (esc (ffirst rows)) "</textarea>"
-       "<div class=\"ud-actions\"><button data-edn-apply" (gadget ["design-edn-apply"]) " class=\"ud-primary\">Apply</button></div>"))
+  (str "<textarea id=\"ud-edn\"" (held-as "document") " rows=\"28\" spellcheck=\"false\">" (esc (ffirst rows)) "</textarea>"
+       "<div class=\"ud-actions\"><button data-edn-apply" (taking-gadget ["design-edn-apply"]) " class=\"ud-primary\">Apply</button></div>"))
 
 ;; ------------------------------------------------------------- the components
 ;;
@@ -587,7 +635,7 @@
                     "<form id=\"ud-ask\" class=\"ud-ask\" data-submit-command=\"" (esc (json/write ["design-ask"])) "\">"
                     "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
                     " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
-                    "<select id=\"ud-model\" aria-label=\"Model\">"
+                    "<select id=\"ud-model\"" (held-as "model") " aria-label=\"Model\">"
                     (apply str (for [{:strs [id label available]} listed :when (not (false? available))]
                                  (str "<option value=\"" (esc id) "\"" (when (= id default) " selected") ">"
                                       (esc (or label id)) "</option>")))

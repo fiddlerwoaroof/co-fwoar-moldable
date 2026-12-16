@@ -32,6 +32,7 @@
             [co.fwoar.moldable.live :as live]
             [co.fwoar.moldable.replay :as replay]
             [co.fwoar.moldable.route :as route]
+            [co.fwoar.moldable.routes :as routes]
             [co.fwoar.moldable.sheet :as sheet]
             [co.fwoar.moldable.toolbar :as toolbar]))
 
@@ -965,7 +966,9 @@
       ;; molding in place: the designer on a view, with the object in hand — the
       ;; address the inspector's "✎ design this view" link has, so it opens over the
       ;; UI that is showing (`set-aside!`)
-      "design"   (do (dom/navigate! (str (dom/ui-href (str "view:" (plain a))) "?design=1&object=" (enc (str (plain b)))))
+      ;; (with a type, the third: a new view of that kind, begun from a prompt — the
+      ;; "+ view" link's address)
+      "design"   (do (dom/navigate! (str (dom/ui-href (str "view:" (plain a))) (routes/design-query (plain b) (plain c))))
                      (done false))
       ;; a link that presents the object goes where it links (a section of the page)
       "navigate" (do (when-let [o (object a)]
@@ -2261,14 +2264,20 @@
 (defn- submit!
   "Issue the command a submit gadget names, with the text it sends last (a plain
   value): a form's own field (its first textarea or text field), else the
-  textarea of the reply or form box the gadget is in."
+  textarea of the reply or form box the gadget is in. An argument the command
+  still lacks that a form holds under its name (`data-live`: a picker beside the
+  field) is given what that holds."
   [send]
-  (let [area (if (form-gadget? send)
-               ($ send "textarea, input:not([type]), input[type=text], input[type=search]")
-               (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea")))]
-    (run-command! (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
-                        {"value" (str (when area (.-value area)))})
-                  {} send)))
+  (let [form? (form-gadget? send)
+        area  (if form?
+                ($ send "textarea, input:not([type]), input[type=text], input[type=search]")
+                (some-> (dom/closest send ".ui-reply, .ui-form") ($ "textarea")))
+        [name & supplied] (conj (js->clj (js/JSON.parse (dom/data send "submit-command")))
+                                {"value" (str (when area (.-value area)))})
+        more  (when form?
+                (for [[arg _] (drop (count supplied) (get (command-named name) "args"))]
+                  (when-let [el ($ send (str "[data-live=\"" arg "\"]"))] {"value" (str (.-value el))})))]
+    (run-command! (into [name] (concat supplied more)) {} send)))
 
 (defn listen!
   "The one listener, on an element: everything a UI's events do is decided here
