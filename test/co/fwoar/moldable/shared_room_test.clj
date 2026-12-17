@@ -93,3 +93,19 @@
         copies     (update copies "z" sl/change "z" "a" {"title" "Blue kettle"})
         [r _]      (sync! [r copies] "z")]
     (is (= ["Blue kettle" "Lamp"] (map #(get % "title") (sl/items (get r "list")))))))
+
+(deftest what-was-done-is-told-with-what-was-there
+  (let [step (fn [r role request] (let [[after _] (room/ask r role request)] [after (room/changes r after)]))
+        [r one]   (step room/empty-room "edit" {"op" "sync" "list" (sl/add sl/empty-list "p" "x" {"title" "Kettle"})})
+        [r two]   (step r "edit" {"op" "sync" "list" (sl/change (get r "list") "p" "x" {"title" "Red kettle"})})
+        [r three] (step r "claim" {"op" "claim" "item" "x" "by" "Ann" "holder" "ann-secret"})
+        [r none]  (step r "claim" {"op" "claim" "item" "x" "by" "Bob" "holder" "bob-secret"})
+        [r four]  (step r "claim" {"op" "release" "item" "x" "holder" "ann-secret"})
+        [_ five]  (step r "edit" {"op" "sync" "list" (sl/remove-item (get r "list") "p" "x")})]
+    (is (= ["set" "x" "Kettle"] [(get-in one [0 "did"]) (get-in one [0 "item"]) (get-in one [0 "to" "title"])]))
+    (is (= [{"did" "set" "item" "x" "was" {"title" "Kettle"} "to" {"title" "Red kettle"}}] two))
+    (is (= [{"did" "claim" "item" "x" "to" "Ann"}] three) "and not the secret it is held by")
+    (is (= [] none) "what was refused changed nothing")
+    (is (= [{"did" "release" "item" "x" "was" "Ann"}] four))
+    (is (= ["remove" "Red kettle"] [(get-in five [0 "did"]) (get-in five [0 "was" "title"])]))
+    (is (= [false true] (map (comp boolean room/of-a-claim? first) [two three])))))

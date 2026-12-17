@@ -119,3 +119,36 @@
       (if (= holder (get-in room ["claims" item "holder"]))
         (let [room (update room "claims" dissoc item)] [room (told room role copy holder)])
         [room (assoc (told room role copy holder) "status" 409 "error" "that claim is not yours")]))))
+
+;; ------------------------------------------------------------------ the record
+
+(defn- values-of [item] (update-vals (get item "fields") first))
+
+(defn changes
+  "What was done to a room, from what it held `before` and `after`: a vector of
+  {\"did\" \"set\"|\"remove\"|\"claim\"|\"release\", \"item\" id, \"was\" …, \"to\" …}, in the items'
+  order. What was there is said with what is, so that the record tells what was lost.
+  It holds no claimer's secret. Empty only where nothing the room holds of an item or a
+  claim differs."
+  [before after]
+  (let [differ (fn [path]
+                 (let [was (get-in before path) now (get-in after path)]
+                   (for [id (sort (distinct (concat (keys was) (keys now))))
+                         :when (not= (get was id) (get now id))]
+                     [id (get was id) (get now id)])))]
+    (into (vec (for [[id was now] (differ ["list" "items"])]
+                 (if (get now "removed")
+                   {"did" "remove" "item" id "was" (values-of was)}
+                   (let [set (into {} (remove (fn [[k v]] (= v (get-in was ["fields" k])))) (get now "fields"))]
+                     {"did" "set" "item" id
+                      "was" (select-keys (values-of was) (keys set))
+                      "to"  (update-vals set first)}))))
+          (for [[id was now] (differ ["claims"])]
+            (if now
+              (cond-> {"did" "claim" "item" id "to" (get now "by")} was (assoc "was" (get was "by")))
+              {"did" "release" "item" id "was" (get was "by")})))))
+
+(defn of-a-claim?
+  "Is this change one the list's owner is not to be told of unasked?"
+  [change]
+  (contains? #{"claim" "release"} (get change "did")))
