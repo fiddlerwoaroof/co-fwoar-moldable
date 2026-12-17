@@ -1,0 +1,113 @@
+(ns co.fwoar.moldable.shared-room
+  "The one place that is always there for a list kept in several
+  (co.fwoar.moldable.shared-list): it holds a copy, brings the others level, and grants
+  what must be exclusive — who has claimed an item.
+
+  A pure function of what it holds and what is asked, so whatever runs it (a Durable
+  Object, a server) need only ask one thing at a time, and keep what it answers with.
+
+  What it holds, as JSON holds it:
+
+    {\"list\" <a shared list>
+     \"claims\" {\"<item>\" {\"by\" name \"holder\" who holds it}}}
+
+  What is asked is {\"op\" …}, by a `role` the asker's link has:
+
+    role     sync                        claim, release
+    edit     merges its copy, and is     refused
+             given what it lacks
+    claim    is given the list           grants, gives back its own
+
+  **Who may edit is never told of claims**: that they are there is what the list's owner
+  is not to know, so nothing answered to that role says so — not that an item removed
+  had one."
+  (:require [co.fwoar.moldable.shared-list :as shared]))
+
+(def empty-room {"list" shared/empty-list "claims" {}})
+
+;; -------------------------------------------------------- what may come in
+
+(def most-items "Items a list may hold, the removed included." 2000)
+(def ^:private longest 4000)
+(def ^:private most-fields 20)
+(def ^:private furthest-ahead
+  "How far past the room's count a copy's may be: one sent to run it out is refused."
+  1000000)
+
+(defn- name? [x] (and (string? x) (<= 1 (count x) 100)))
+
+(defn- stamp? [x most]
+  (and (vector? x) (= 2 (count x)) (integer? (first x)) (<= 0 (first x) most) (name? (second x))))
+
+(defn- value? [x] (or (nil? x) (boolean? x) (number? x) (and (string? x) (<= (count x) longest))))
+
+(defn- item? [x most]
+  (and (map? x)
+       (if (contains? x "removed")
+         (and (= #{"removed"} (set (keys x))) (stamp? (get x "removed") most))
+         (let [fields (get x "fields")]
+           (and (= #{"fields"} (set (keys x))) (map? fields) (<= 1 (count fields) most-fields)
+                (every? (fn [[k v]] (and (name? k) (vector? v) (= 2 (count v)) (value? (first v)) (stamp? (second v) most)))
+                        fields))))))
+
+(defn- a-list? [x held]
+  (let [most (+ furthest-ahead (get held "clock" 0))]
+    (and (map? x) (integer? (get x "clock")) (<= 0 (get x "clock") most)
+         (map? (get x "items")) (<= (count (get x "items")) most-items)
+         (every? (fn [[id item]] (and (name? id) (item? item most))) (get x "items")))))
+
+;; ----------------------------------------------------------------- answers
+
+(defn- claims-seen
+  "The claims as one who may claim sees them: that an item has one, by whom, and which
+  are their own."
+  [room holder]
+  (into {} (for [[id {:strs [by] :as claim}] (get room "claims")]
+             [id {"by" by "mine" (= holder (get claim "holder"))}])))
+
+(defn- told [room role copy holder]
+  (cond-> {"status" 200 "role" role
+           "list" (or (shared/since (get room "list") copy) {"clock" (get-in room ["list" "clock"]) "items" {}})}
+    (= role "claim") (assoc "claims" (claims-seen room holder))))
+
+(defn- refused [status why] {"status" status "error" why})
+
+(defn- there? [room id]
+  (let [item (get-in room ["list" "items" id])] (and item (not (get item "removed")))))
+
+(defn ask
+  "What `room` answers `request`, asked by a `role` -> [the room after it, the answer].
+  `holder` is the asker's own name for themselves: a secret their browser made, by
+  which a claim is theirs and nobody else's."
+  [room role {:strs [op list item by holder]}]
+  (let [held (get room "list")
+        copy (if (nil? list) shared/empty-list list)]
+    (cond
+      (not (#{"edit" "claim"} role)) [room (refused 403 "this link opens nothing here")]
+      (not (a-list? copy held)) [room (refused 400 "not a list")]
+
+      (= op "sync")
+      (if (= role "edit")
+        (let [merged (shared/merge-lists held copy)]
+          (if (> (count (get merged "items")) most-items)
+            [room (refused 413 "the list is full")]
+            (let [room (assoc room "list" merged)] [room (told room role copy nil)])))
+        [room (told room role copy holder)])
+
+      (not (#{"claim" "release"} op)) [room (refused 400 "no such request")]
+      (not= role "claim") [room (refused 403 "this link does not claim")]
+      (not (and (name? holder) (name? item))) [room (refused 400 "whose claim, and of what?")]
+
+      (= op "claim")
+      (let [claim (get-in room ["claims" item])]
+        (cond
+          (not (there? room item)) [room (assoc (told room role copy holder) "status" 404 "error" "it is no longer on the list")]
+          (and claim (not= holder (get claim "holder")))
+          [room (assoc (told room role copy holder) "status" 409 "error" "someone has claimed it")]
+          :else (let [room (assoc-in room ["claims" item] {"by" (if (name? by) by "someone") "holder" holder})]
+                  [room (told room role copy holder)])))
+
+      :else
+      (if (= holder (get-in room ["claims" item "holder"]))
+        (let [room (update room "claims" dissoc item)] [room (told room role copy holder)])
+        [room (assoc (told room role copy holder) "status" 409 "error" "that claim is not yours")]))))
