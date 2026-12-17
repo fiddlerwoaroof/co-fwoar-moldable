@@ -18,10 +18,17 @@
              given what it lacks
     claim    is given the list           grants, gives back its own
 
+  **Nobody is told of another peer**: not who they are, nor that there is one. What an
+  editor sends is kept as the room's own (`shared/accept`), so every copy hears of the
+  room alone; of a claim, who may claim is told that there is one and whether it is
+  theirs, never whose.
+
   **Who may edit is never told of claims**: that they are there is what the list's owner
   is not to know, so nothing answered to that role says so — not that an item removed
   had one."
   (:require [co.fwoar.moldable.shared-list :as shared]))
+
+(def ^:private me "The room's name in the stamps it makes: every room's the same." "room")
 
 (def empty-room {"list" shared/empty-list "claims" {}})
 
@@ -59,11 +66,11 @@
 ;; ----------------------------------------------------------------- answers
 
 (defn- claims-seen
-  "The claims as one who may claim sees them: that an item has one, by whom, and which
-  are their own."
+  "The claims as one who may claim sees them: that an item has one, and which are
+  their own, with the name they gave."
   [room holder]
   (into {} (for [[id {:strs [by] :as claim}] (get room "claims")]
-             [id {"by" by "mine" (= holder (get claim "holder"))}])))
+             [id (if (and holder (= holder (get claim "holder"))) {"mine" true "by" by} {"mine" false})])))
 
 (defn- told [room role copy holder]
   (cond-> {"status" 200 "role" role
@@ -88,7 +95,7 @@
 
       (= op "sync")
       (if (= role "edit")
-        (let [merged (shared/merge-lists held copy)]
+        (let [merged (shared/accept held me copy)]
           (if (> (count (get merged "items")) most-items)
             [room (refused 413 "the list is full")]
             (let [room (assoc room "list" merged)] [room (told room role copy nil)])))

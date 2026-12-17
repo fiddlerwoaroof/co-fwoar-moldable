@@ -88,6 +88,25 @@
         news   (into {} (remove (fn [[id item]] (= item (get-in b ["items" id]))) merged))]
     (when (seq news) {"clock" (get a "clock" 0) "items" news})))
 
+(defn accept
+  "The list `held` by `replica` with what `copy` brings that is later, each thing taken
+  stamped as `replica`'s own, later than all in either. So who is told of `held` is told
+  of one replica and no other, and a copy that sent something takes it back as said here."
+  [held replica copy]
+  (let [both  (merge-lists held copy)
+        stamp [(inc (get both "clock")) replica]
+        taken (fn [[id item]]
+                (let [had (get-in held ["items" id])]
+                  (cond
+                    (= item had) [id item]
+                    (get item "removed") [id {"removed" stamp}]
+                    :else [id {"fields" (into {} (for [[k [v _ :as field]] (get item "fields")]
+                                                   [k (if (= field (get-in had ["fields" k])) field [v stamp])]))}])))
+        items (into {} (map taken) (get both "items"))]
+    (if (= items (get held "items"))
+      held
+      {"clock" (first stamp) "items" items})))
+
 ;; ------------------------------------------------------------------- reading
 
 (defn items

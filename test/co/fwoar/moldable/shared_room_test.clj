@@ -19,7 +19,7 @@
     (is (= 409 (get two "status")))
     (is (= r r2))
     (is (= {"by" "ann-secret's name" "mine" true} (get-in one ["claims" "a"])))
-    (is (= {"by" "ann-secret's name" "mine" false} (get-in two ["claims" "a"])))
+    (is (= {"mine" false} (get-in two ["claims" "a"])) "not whose it is")
     (is (= 200 (get (second (claim r "a" "ann-secret")) "status")) "asked again, it is still theirs")
     (is (= 409 (get (second (room/ask r "claim" {"op" "release" "item" "a" "holder" "bob-secret"})) "status")))
     (let [[r _] (room/ask r "claim" {"op" "release" "item" "a" "holder" "ann-secret"})]
@@ -27,7 +27,8 @@
 
 (deftest nobody-is-told-anothers-secret
   (let [[r answer] (claim held "a" "ann-secret")]
-    (is (not (str/includes? (pr-str (second (room/ask r "claim" {"op" "sync" "holder" "bob-secret"}))) "ann-secret\"")))
+    (is (not (str/includes? (pr-str (second (room/ask r "claim" {"op" "sync" "holder" "bob-secret"}))) "ann")))
+    (is (= {"mine" false} (get-in (second (room/ask r "claim" {"op" "sync"})) ["claims" "a"])) "nor one who does not say who they are")
     (is (= true (get-in answer ["claims" "a" "mine"])))))
 
 (deftest the-owner-is-not-told
@@ -56,3 +57,37 @@
     (let [[r answer] (room/ask held "edit" {"op" "sync" "list" l})]
       (is (= [400 held] [(get answer "status") r]) (pr-str l))))
   (is (= 403 (get (second (room/ask held nil {"op" "sync"})) "status"))))
+
+(deftest nobody-is-told-of-another-editor
+  (let [[r _]  (room/ask held "edit" {"op" "sync" "list" (sl/change home "ann-phone" "a" {"title" "Red kettle"})})
+        told   (fn [role] (second (room/ask r role {"op" "sync"})))]
+    (doseq [role ["edit" "claim"] who ["home" "ann-phone"]]
+      (is (not (str/includes? (pr-str (told role)) who))))))
+
+(defn- sync! [[r copies] who]
+  (let [[r answer] (room/ask r "edit" {"op" "sync" "list" (copies who)})]
+    [r (update copies who sl/merge-lists (get answer "list"))]))
+
+(deftest editors-converge-through-the-room
+  (doseq [seed (range 300)]
+    (let [rnd  (java.util.Random. seed)
+          pick (fn [xs] (nth (vec xs) (.nextInt rnd (count xs))))
+          who  ["zoe" "room-like" "amy"]
+          act  (fn [[r copies :as world] n]
+                 (let [w (pick who), l (copies w), ids (sort (keys (get l "items"))), id (when (seq ids) (pick ids))]
+                   (case (.nextInt rnd 4)
+                     0 [r (assoc copies w (sl/add l w (str w n) {"title" (str n)}))]
+                     1 [r (if id (update copies w sl/remove-item w id) copies)]
+                     2 [r (if id (update copies w sl/change w id {"title" (str "c" n)}) copies)]
+                     3 (sync! world w))))
+          world (reduce act [room/empty-room (zipmap who (repeat sl/empty-list))] (range 40))
+          [r copies] (reduce sync! (reduce sync! world who) who)
+          [again _]  (reduce sync! [r copies] who)]
+      (is (apply = (get-in r ["list" "items"]) (map #(get % "items") (vals copies))) (str "seed " seed))
+      (is (= r again) "asked again with nothing new, nothing changes"))))
+
+(deftest a-change-made-knowing-another-is-the-one-kept
+  (let [[r copies] (reduce sync! [room/empty-room {"a" home "z" sl/empty-list}] ["a" "z"])
+        copies     (update copies "z" sl/change "z" "a" {"title" "Blue kettle"})
+        [r _]      (sync! [r copies] "z")]
+    (is (= ["Blue kettle" "Lamp"] (map #(get % "title") (sl/items (get r "list")))))))
