@@ -9,7 +9,7 @@
   What it holds, as JSON holds it:
 
     {\"list\" <a shared list>
-     \"claims\" {\"<item>\" {\"by\" name \"holder\" who holds it}}}
+     \"claims\" {\"<item>\" {\"holder\" a secret the claimer's browser made}}}
 
   What is asked is {\"op\" …}, by a `role` the asker's link has:
 
@@ -22,6 +22,9 @@
   editor sends is kept as the room's own (`shared/accept`), so every copy hears of the
   room alone; of a claim, who may claim is told that there is one and whether it is
   theirs, never whose.
+
+  **A claim says nothing of who a person is**: no name is asked for, and one sent is not
+  kept. That it is theirs, a browser shows by a secret it made at random.
 
   **Who may edit is never told of claims**: that they are there is what the list's owner
   is not to know, so nothing answered to that role says so — not that an item removed
@@ -66,11 +69,11 @@
 ;; ----------------------------------------------------------------- answers
 
 (defn- claims-seen
-  "The claims as one who may claim sees them: that an item has one, and which are
-  their own, with the name they gave."
+  "The claims as one who may claim sees them: that an item has one, and whether it
+  is theirs."
   [room holder]
-  (into {} (for [[id {:strs [by] :as claim}] (get room "claims")]
-             [id (if (and holder (= holder (get claim "holder"))) {"mine" true "by" by} {"mine" false})])))
+  (into {} (for [[id claim] (get room "claims")]
+             [id {"mine" (boolean (and holder (= holder (get claim "holder"))))}])))
 
 (defn- told [room role copy holder]
   (cond-> {"status" 200 "role" role
@@ -86,7 +89,7 @@
   "What `room` answers `request`, asked by a `role` -> [the room after it, the answer].
   `holder` is the asker's own name for themselves: a secret their browser made, by
   which a claim is theirs and nobody else's."
-  [room role {:strs [op list item by holder]}]
+  [room role {:strs [op list item holder]}]
   (let [held (get room "list")
         copy (if (nil? list) shared/empty-list list)]
     (cond
@@ -112,7 +115,7 @@
           (not (there? room item)) [room (assoc (told room role copy holder) "status" 404 "error" "it is no longer on the list")]
           (and claim (not= holder (get claim "holder")))
           [room (assoc (told room role copy holder) "status" 409 "error" "someone has claimed it")]
-          :else (let [room (assoc-in room ["claims" item] {"by" (if (name? by) by "someone") "holder" holder})]
+          :else (let [room (assoc-in room ["claims" item] {"holder" holder})]
                   [room (told room role copy holder)])))
 
       :else
@@ -128,7 +131,7 @@
   "What was done to a room, from what it held `before` and `after`: a vector of
   {\"did\" \"set\"|\"remove\"|\"claim\"|\"release\", \"item\" id, \"was\" …, \"to\" …}, in the items'
   order. What was there is said with what is, so that the record tells what was lost.
-  It holds no claimer's secret. Empty only where nothing the room holds of an item or a
+  Of a claim it says only that it was made or given back, and of which item. Empty only where nothing the room holds of an item or a
   claim differs."
   [before after]
   (let [differ (fn [path]
@@ -144,11 +147,9 @@
                       "was" (select-keys (values-of was) (keys set))
                       "to"  (update-vals set first)}))))
           (for [[id was now] (differ ["claims"])]
-            (if now
-              (cond-> {"did" "claim" "item" id "to" (get now "by")} was (assoc "was" (get was "by")))
-              {"did" "release" "item" id "was" (get was "by")})))))
+            {"did" (cond (nil? now) "release" (nil? was) "claim" :else "reclaim") "item" id}))))
 
 (defn of-a-claim?
   "Is this change one the list's owner is not to be told of unasked?"
   [change]
-  (contains? #{"claim" "release"} (get change "did")))
+  (contains? #{"claim" "release" "reclaim"} (get change "did")))
