@@ -1683,6 +1683,18 @@
                          (js/setTimeout (fn [] (run-command! [command] {} nil)) 0))))))
           (.catch (fn [_] nil)))))) ; closed, or one of its commands was chosen
 
+(defn- called
+  "What an argument is called where a person is asked about it: a presentation by its
+  title; an object named by a gadget of a view of it (`at`) by that view's heading;
+  anything else as it is."
+  [v at]
+  (let [object (str (if (map? v) (:object v) v))
+        view   (some-> at (dom/closest "[data-presents]"))
+        of     (when view (ffirst (try (js->clj (js/JSON.parse (dom/data view "presents"))) (catch :default _ nil))))]
+    (or (when (map? v) (not-empty (:title v)))
+        (when (= object (str of)) (some-> ($ view "h2,h3,h4") .-textContent str/trim not-empty))
+        object)))
+
 (defn run-command!
   "Run a command `[name arg ...]`. An argument is a name in `given` (a
   translator's \"object\" is the presentation it fired on), a literal, or missing
@@ -1739,8 +1751,8 @@
                       (-> (by-the-person!
                            (ask-in-sheet! {:title (or (get cmd "doc") name)
                                            :html (str "<p>" (esc question) "</p>"
-                                                      (apply str (for [[arg _] specs :let [v (get args arg)]]
-                                                                   (str "<p class=\"mono\">" (esc (str (if (map? v) (:object v) v))) "</p>"))))
+                                                      (apply str (for [[arg _] specs]
+                                                                   (str "<p class=\"mono\">" (esc (called (get args arg) at)) "</p>"))))
                                            :ok (or (get cmd "doc") name)}
                                           at))
                           (.then (fn [_] args)))
