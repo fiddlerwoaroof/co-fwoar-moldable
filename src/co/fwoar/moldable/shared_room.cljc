@@ -14,7 +14,7 @@
   What is asked is {\"op\" …}, by a `role` the asker's link has:
 
     role     sync                        claim, release
-    edit     merges its copy, and is     refused
+    edit     merges its copy, and is     no such request
              given what it lacks
     claim    is given the list           grants, gives back its own
 
@@ -90,7 +90,7 @@
   (let [held (get room "list")
         copy (if (nil? list) shared/empty-list list)]
     (cond
-      (not (#{"edit" "claim"} role)) [room (refused 403 "this link opens nothing here")]
+      (not (#{"edit" "claim"} role)) [room (refused 404 "not found")]
       (not (a-list? copy held)) [room (refused 400 "not a list")]
 
       (= op "sync")
@@ -101,8 +101,9 @@
             (let [room (assoc room "list" merged)] [room (told room role copy nil)])))
         [room (told room role copy holder)])
 
-      (not (#{"claim" "release"} op)) [room (refused 400 "no such request")]
-      (not= role "claim") [room (refused 403 "this link does not claim")]
+      ;; (who may edit is answered as of a request there never was: that there are
+      ;; links that claim is not theirs to know)
+      (not (and (= role "claim") (#{"claim" "release"} op))) [room (refused 400 "no such request")]
       (not (and (name? holder) (name? item))) [room (refused 400 "whose claim, and of what?")]
 
       (= op "claim")

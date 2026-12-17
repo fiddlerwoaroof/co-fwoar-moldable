@@ -37,7 +37,9 @@
         gone    (sl/remove-item home "home" "a")]
     (is (= (second (ask held home)) (second (ask r home))))
     (is (= (second (ask held gone)) (second (ask r gone))) "nor when what they remove was claimed")
-    (is (= 403 (get (second (room/ask r "edit" {"op" "claim" "item" "a" "holder" "x"})) "status")))))
+    (is (= (second (room/ask r "edit" {"op" "nonsense"}))
+           (second (room/ask r "edit" {"op" "claim" "item" "a" "holder" "x"})))
+        "nor that there is such a thing as claiming")))
 
 (deftest who-may-claim-does-not-edit
   (let [[r answer] (room/ask held "claim" {"op" "sync" "list" (sl/add home "x" "c" {"title" "Rug"})})]
@@ -56,7 +58,7 @@
              {"clock" 1 "items" {"a" {"fields" {"title" ["t" [99999999999 "x"]]}}}}]]
     (let [[r answer] (room/ask held "edit" {"op" "sync" "list" l})]
       (is (= [400 held] [(get answer "status") r]) (pr-str l))))
-  (is (= 403 (get (second (room/ask held nil {"op" "sync"})) "status"))))
+  (is (= 404 (get (second (room/ask held nil {"op" "sync"})) "status"))))
 
 (deftest nobody-is-told-of-another-editor
   (let [[r _]  (room/ask held "edit" {"op" "sync" "list" (sl/change home "ann-phone" "a" {"title" "Red kettle"})})
