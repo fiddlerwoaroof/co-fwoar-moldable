@@ -208,12 +208,15 @@
 
 (def versioned
   "How what a drawing reads of `*given*` is versioned (co.fwoar.moldable.ui's
-  :versioned): a text, a folder's listing and the application's example queries, by
-  a hash of the answer, asked for again — of the request that draws now, so under its
-  authority — before a drawing made with one is reused. Nothing else is: a search,
-  the models, what is like what, the past cost as much to ask again as to draw, so a
-  pane that asked one is drawn each time, and says no token."
-  {:of #{:text :listing :query-presets} :version version})
+  :versioned): a text, a folder's listing, the application's example queries and the
+  models that can be asked, by a hash of the answer, asked for again — of the request
+  that draws now, so under its authority — before a drawing made with one is reused.
+  (The models are a registry read, cheap to ask again; and a pane that offers them is
+  kept with what holds it — a model picker in a box no longer makes the box, and all
+  around it, be drawn anew each time.) Nothing else is: a search, what is like what,
+  the past cost as much to ask again as to draw, so a pane that asked one is drawn
+  each time, and says no token."
+  {:of #{:text :listing :query-presets :models} :version version})
 
 (defn- in-time
   "A document that says which slot holds a moment (:ui/as-of) is drawn, while the slot

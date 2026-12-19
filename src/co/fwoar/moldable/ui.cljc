@@ -1532,7 +1532,7 @@
   [node]
   (:ui/deps (meta node)))
 
-(def ^:private uncacheable-needs #{:import :schema :facts :history :model-registry})
+(def ^:private uncacheable-needs #{:import :schema :facts :history})
 (def ^:private gated-needs #{:page :text :listing :search :models})
 
 (defn cache-key
