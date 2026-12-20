@@ -286,19 +286,36 @@
               (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
     (some? @session-ops) (assoc :ops @session-ops)))
 
+(defonce ^:private contexts (js/WeakMap.)) ; element -> :frame or :shown
+
+(defn context!
+  "Say whose context the element `el` holds (facts#84690bb9, facts#7c369f34): :frame,
+  the frame's own (its table: the root's, which every context inherits); :shown, the
+  UI shown (its table); nil, neither any more. A context is registered on the element
+  that holds what it drew — the frame on the shell, the shown UI on each place it
+  fills or on its own root — and a presentation, which registers none, is answered
+  by the nearest around it."
+  [el which]
+  (when el (if which (.set contexts el which) (.delete contexts el))))
+
+(defn- context-of
+  "Whose context `el` is in: the nearest registered around it (`context!`), else the
+  shown UI's (a UI shown alone, a sheet raised over it)."
+  [el]
+  (loop [e el]
+    (cond (nil? e)         :shown
+          (.has contexts e) (.get contexts e)
+          :else            (recur (.-parentElement e)))))
+
 (defn- env-of
-  "The interaction's environment for a presentation, by where it is drawn: a
-  translator applies only where what registered it — the shown UI, the frame —
-  drew it (facts#b5da7b21, facts#4113e6d2). Where the frame has places (a
-  `:place`, marked data-place) the shown UI's drawing is what is in them; what is
-  in none is the frame's own (its sidebar, its bar), where only the frame's table
-  is in force. A sheet or a menu raised over the frame is the UI's that raised it.
-  With no places (a UI shown alone) everything drawn is the UI's."
+  "The interaction's environment for a presentation: the table of the context it is
+  drawn in (`context-of`) — a translator applies only where what registered it drew
+  (facts#b5da7b21): the frame's own presentations (its sidebar, its bar) have the
+  frame's table alone, the shown UI's have its table."
   [p]
-  (let [el (:el p)]
-    (if (and el (some? ($ "[data-place]")) (not (dom/closest el "[data-place], dialog, .ui-menu")))
-      (assoc (env) :table (over-mode (shell-table)))
-      (env))))
+  (if (= :frame (context-of (:el p)))
+    (assoc (env) :table (over-mode (shell-table)))
+    (env)))
 
 ;; Enablement. A command says when it applies (its operations, its :when:
 ;; co.fwoar.moldable.interact/enabled?), and what names a command that does not

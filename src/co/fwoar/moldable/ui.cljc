@@ -5132,10 +5132,6 @@
    :render (fn [_ {:keys [name role label hidden]} _]
              (let [tag (get place-roles (str role) "div")]
                (element tag {"id" name "aria-label" label
-                             ;; what a place holds is the shown UI's, what is around
-                             ;; it the frame's: the command loop tells them apart by it
-                             ;; (a script holds data, and nothing that is pointed at)
-                             "data-place" (when-not (= tag "script") name)
                              ;; a script holds data, never code
                              "type" (when (= tag "script") "application/json")}
                         hidden "")))
