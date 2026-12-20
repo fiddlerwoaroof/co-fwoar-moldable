@@ -581,32 +581,55 @@
 (defn outline-pane
   "The outline of a draft (the store's \"outline\") as a pane: a gadget of class
   \"outline\", its \"rows\" nested ({\"id\" \"title\" \"detail\" \"symbol\" \"children\"}),
-  its \"value\" the id of the row selected; choosing a row runs `design-select` with its id."
-  [outline selected]
-  (letfn [(row [{:strs [path tag kind children] :as node}]
-            (let [[_ _ hint] (first (outline-rows (dissoc node "children") nil))]
-              (cond-> {"id" (path-key path) "title" (str tag) "symbol" (kind-symbols kind "questionmark.square.dashed")}
-                (seq hint)     (assoc "detail" hint)
-                (seq children) (assoc "children" (mapv row children)))))]
-    {"tag" "design-outline" "kind" "control"
-     "gadget" (ui/gadget "outline" :rows (if outline [(row outline)] [])
-                         :value (some-> selected path-key)
-                         :value-changed ["design-select"])}))
+  its \"value\" the id of the row selected; choosing a row runs `design-select` with its id.
+  A row that can be taken hold of says what is then held (\"drag\": {\"move\" its id}; not
+  the root), and while something is held `drops` are the places it can be let go
+  (co.fwoar.moldable.working-copy/drops), each with the command that does it."
+  ([outline selected] (outline-pane outline selected nil))
+  ([outline selected drops]
+   (letfn [(row [{:strs [path tag kind children] :as node}]
+             (let [[_ _ hint] (first (outline-rows (dissoc node "children") nil))]
+               (cond-> {"id" (path-key path) "title" (str tag) "symbol" (kind-symbols kind "questionmark.square.dashed")}
+                 (seq path)     (assoc "drag" {"move" (path-key path)})
+                 (seq hint)     (assoc "detail" hint)
+                 (seq children) (assoc "children" (mapv row children)))))]
+     {"tag" "design-outline" "kind" "control"
+      "gadget" (ui/gadget "outline" :rows (if outline [(row outline)] [])
+                          :value (some-> selected path-key)
+                          :value-changed ["design-select"]
+                          :drops drops)})))
 
 (defn palette-pane
   "The palette as a pane, from its rows (the working copy's :components): \"menus\", a
   menu of push-buttons for each kind of component there is (\"label\" the kind, \"items\"
-  gadgets that place one), and \"remove\", the push-button that takes away the node
-  selected (the root of a layout is not taken away)."
+  gadgets that place one: clicked, in the container selected or after the node; dragged,
+  holding \"drag\" {\"add\" tag}); \"library\", the same as an outline gadget to drag
+  from (a row for each kind, opened where `kinds-open` says, holding a row for each of its
+  components: what it is for beside it, what it holds where it is dragged, and its own
+  command, \"activate\", to place it as a click does); and \"remove\", the push-button
+  that takes away the node selected (the root of a layout is not taken away)."
   [rows selected]
-  {"tag" "design-palette" "kind" "control"
-   "menus" (vec (for [kind kinds
+  (let [by-kind (for [kind kinds
                       :let [cs (filter #(= kind (second %)) rows)]
                       :when (seq cs)]
-                  {"label" kind
-                   "items" (vec (for [[tag _ doc] cs]
-                                  (ui/gadget "push-button" :label (str tag) :title (str doc) :activate ["design-add" (str tag)])))}))
-   "remove" (ui/gadget "push-button" :label "Remove" :enabled (boolean (seq selected)) :activate ["design-remove"])})
+                  [kind cs])]
+    {"tag" "design-palette" "kind" "control"
+     "menus" (vec (for [[kind cs] by-kind]
+                    {"label" kind
+                     "items" (vec (for [[tag _ doc] cs]
+                                    (assoc (ui/gadget "push-button" :label (str tag) :title (str doc) :activate ["design-add" (str tag)])
+                                           "drag" {"add" (str tag)})))}))
+     "library" (ui/gadget "outline"
+                          :rows (vec (for [[kind cs] by-kind]
+                                       (cond-> {"id" (str "kind/" kind) "title" (str/capitalize kind)
+                                                "symbol" (kind-symbols kind "questionmark.square.dashed")
+                                                "children" (vec (for [[tag _ doc] cs]
+                                                                  (cond-> {"id" (str tag) "title" (str tag)
+                                                                           "symbol" (kind-symbols kind "questionmark.square.dashed")
+                                                                           "drag" {"add" (str tag)} "activate" ["design-add" (str tag)]}
+                                                                    (seq (str doc)) (assoc "detail" (str doc)))))}
+                                         (not (kinds-open kind)) (assoc "closed" true)))))
+     "remove" (ui/gadget "push-button" :label "Remove" :enabled (boolean (seq selected)) :activate ["design-remove"])}))
 
 (defn node-pane
   "The node selected as a pane — its \"title\" (its component), \"of\" (the kind of

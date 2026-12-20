@@ -4393,7 +4393,12 @@
 
     \"outline\"       a tree to choose a row of: \"rows\" nested ({\"id\" \"title\" \"detail\"
                     \"symbol\" \"children\"}), \"value\" the id of the one chosen;
-                    \"value-changed\" runs with the id last
+                    \"value-changed\" runs with the id last. A row that can be dragged
+                    says what is held (\"drag\"); while something is, \"drops\" are the
+                    places it can be let go ({\"parent\" a row's id, \"index\" among its
+                    children or none: onto it, \"command\" what letting go there runs).
+                    A row may have a command of its own (\"activate\": double-clicked,
+                    or Return on it) and be shown \"closed\" at first
 
   or, instead of a callback, \"live\": the name it provides what it holds under (a
   `live-name`), kept by the port while the gadget is shown and read when a command is

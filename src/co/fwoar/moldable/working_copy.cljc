@@ -63,7 +63,8 @@
                              Sources pane holds
     [\"confirm\" {\"title\" \"question\" \"ok\"} command]  ask, and run `command` if it is so
     [\"navigate\" address]     go there"
-  (:require [clojure.string :as str]
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [co.fwoar.moldable.designing :as designing]
             [co.fwoar.moldable.interact :as interact]))
 
@@ -573,7 +574,14 @@
                                                       (designing/prop-value (get state "vocab") (get n "tag") (str prop) (str v))]]))))
    "design-set-text" (fn [state [v]]
                        (on-selected state (fn [_ path] (change state [["set-text" path (vec (remove str/blank? (str/split-lines (str v))))]]))))
-   "design-edit"     (fn [state [command]] (change (show state "selected" nil) [(vec command)]))
+   "design-edit"     (fn [state [command]]
+                       ;; (a port's command loop gives a value as its text)
+                       (if-let [command (let [c (if (string? command)
+                                                  (try (edn/read-string command) (catch #?(:clj Exception :cljs :default) _ nil))
+                                                  command)]
+                                          (when (sequential? c) c))]
+                         (change (show state "selected" nil) [(vec command)])
+                         (say state "that is no edit command" true)))
 
    "design-source-apply"  (fn [state [name query inputs]]
                             (let [name (str/trim (str name))]
@@ -679,6 +687,45 @@
             zone   (interact/drop-zone along (= "container" (get node "kind")) (empty? path))]
         (when-let [command (interact/drop-command {:add add :move move} path zone)]
           {"path" path "zone" (name zone) "command" command})))))
+
+(defn drop-between
+  "What letting go of what is dragged does where a list of the layout's nodes says the
+  place by the node it is let go in (as a platform's outline does: AppKit's drop on an
+  item, or between its children): \"parent\" that node's path (as an element says it),
+  \"index\" where among its children it goes (0 before the first, their count after the
+  last), or none: onto the node itself -> {\"parent\" \"index\" \"command\" (an edit
+  command: design-edit's)}, or nil, as `drop-at` answers. Only a container has places
+  in it."
+  [state {:strs [parent index]}]
+  (let [at   (read-path parent)
+        node (node-at state at)
+        {:strs [add move]} (get state "drag")]
+    (when (and node (or add move) (= "container" (get node "kind")))
+      (let [kids  (vec (get node "children"))
+            n     (count kids)
+            index (some-> index whole)
+            child (fn [i] (get (nth kids i) "path"))
+            [path zone] (cond
+                          (nil? index)              [at :into]
+                          (not (<= 0 index n))      nil
+                          (< index n)               [(child index) :before]
+                          (pos? n)                  [(child (dec n)) :after]
+                          :else                     [at :into])]
+        (when-let [command (when zone (interact/drop-command {:add add :move move} (vec path) zone))]
+          {"parent" (designing/path-key at) "index" index "command" command})))))
+
+(defn drops
+  "Every place in the layout's outline what is dragged can be let go, as `drop-between`
+  answers for each, in the outline's order: what a port that must say at once whether a
+  place takes a drop is given (nil: nothing is dragged)."
+  [state]
+  (when (get state "drag")
+    (letfn [(places [{:strs [path kind children]}]
+              (concat (when (= "container" kind)
+                        (keep #(drop-between state {"parent" (designing/path-key path) "index" %})
+                              (cons nil (range (inc (count children))))))
+                      (mapcat places children)))]
+      (vec (some-> (get-in state ["draft" "outline"]) places)))))
 
 ;; --------------------------------------------------------------------- opening
 
