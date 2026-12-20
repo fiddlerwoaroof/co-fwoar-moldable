@@ -2081,7 +2081,7 @@
                              "               :sweep {:doc \"Sweep up\" :args [] :do [[:clear :picked]] :ops [\"edit\"]"
                              "                       :toolbar \"desk\" :label \"Sweep\" :symbol \"wind\" :order 10}"
                              "               :ask-it {:doc \"Ask\" :args [] :do [[:clear :picked]] :toolbar \"ask\" :symbol \"bubble\""
-                             "                        :when [:find ?p . :where [?p :person/id]]}"
+                             "                        :when {:query [:find ?p . :where [?p :person/id]] :enabled-by \"Add a person.\"}}"
                              "               :quiet {:doc \"Names no group\" :args [] :do [[:clear :picked]]}}"
                              " :ui/layout [:stack [:commands {:as :commands}] [:toolbar {:source :in-force :without [\"ask\"] :id \"bar\"}]]}"))
         lib   {:person-wave {:presents :person :props {:object {:type :object}}
@@ -3588,10 +3588,10 @@
                            :rename {:doc "Rename" :args [] :do [[:clear :who]] :ops ["edit"] :key "r"}
                            ;; only where the one chosen knows somebody
                            :visit  {:doc "Visit whom they know" :args [] :do [[:clear :who]]
-                                    :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                    :when {:enabled-by "Choose someone who knows another." :query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
                                            :inputs [[:state :who]]}}
                            :always {:doc "Any time" :args [] :do [[:clear :who]]
-                                    :when '[:find ?p . :where [?p :person/name "Ada"]]}}
+                                    :when {:query '[:find ?p . :where [?p :person/name "Ada"]] :enabled-by "Add Ada."}}}
              :ui/translators [{:from :person :gesture :select :command [:pick :object]}
                               {:from :person :gesture :menu :command [:rename]}
                               {:from :person :gesture :menu :command [:visit]}]
@@ -3719,7 +3719,7 @@
               :ui/state {:who nil}
               :ui/commands {:rename {:doc "Rename" :args [] :do [[:clear :who]] :ops ["edit"]}
                             :visit  {:doc "Visit" :args [] :do [[:clear :who]]
-                                     :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                     :when {:enabled-by "Choose someone who knows another." :query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
                                             :inputs [[:state :who]]}}
                             :pick   {:doc "Choose" :args [] :do [[:clear :who]]}}
               :ui/layout [:stack
@@ -3951,7 +3951,7 @@
   (let [card    {:presents :person :title "Card" :props {:object {:type :object :required true}}
                  ;; only one who knows somebody can be visited
                  :commands {:visit {:doc "Visit whom they know" :args [[:who :person]] :do [[:describe :who]]
-                                    :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                    :when {:enabled-by "Choose someone who knows another." :query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
                                            :inputs [[:arg :who]]}}}
                  :translators [{:from :person :gesture :menu :command [:visit :object]}]
                  :layout [:button {:command [:visit [:prop :object]] :label "Visit"}]}
@@ -3961,7 +3961,7 @@
                  :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
                  ;; a document's own, about what its slot holds where it is given nothing
                  :ui/commands {:call {:doc "Call" :args [[:who :person {:slot :who}]] :do [[:describe :who]]
-                                      :when {:query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
+                                      :when {:enabled-by "Choose someone who knows another." :query '[:find ?k . :in $ ?p :where [?p :person/knows ?k]]
                                              :inputs [[:arg :who]]}}}
                  :ui/layout [:stack
                              [:table {:source :people}]
@@ -4296,3 +4296,32 @@
       (is (= page (ui/in-frame page (dissoc frame :ui/tables)))))
     (testing "a pane says what it holds"
       (is (str/includes? (:html (ui/render {:db (d/empty-db) :schema {}} {:ui/tables {:page {}} :ui/layout [:main {:table :page}]})) "data-table=\"page\"")))))
+
+(deftest a-disabled-command-says-what-would-enable-it
+  ;; facts#1c19c138, facts#8fed11e1: :when is the condition and the words that say
+  ;; what would make it hold, said wherever the command is disabled
+  (let [cmd   {:doc "Edit it" :args [] :do [[:clear :who]]
+               :when {:query '[:find ?p . :in $ ?p :where [?p :person/name]] :inputs [[:state :who]]
+                      :enabled-by "Choose a person to edit."}}
+        doc   {:ui/state {:who nil} :ui/commands {:edit cmd :gated {:doc "Gated" :args [] :do [[:clear :who]] :ops ["edit"]}}
+               :ui/layout [:button {:command [:edit] :label "edit"}]}
+        table (binding [ui/*operations* ["read"]] (ui/table doc))
+        env   {:table table :tested {}}]
+    (testing "the table carries the words, the query stays here"
+      (is (= "Choose a person to edit." (get-in table ["commands" "edit" "hint"])))
+      (is (not (contains? (get-in table ["commands" "edit"]) "when"))))
+    (testing "the hint: what would make its :when hold, or the operation the session lacks; none where it may run"
+      (is (= "Choose a person to edit." (interact/hint env "edit")))
+      (is (re-find #"needs “edit”" (interact/hint env "gated")))
+      (is (nil? (interact/hint (assoc env :tested {"commands" {"edit" true}}) "edit")))
+      (is (every? (set (keys (interact/hints env))) ["edit" "gated"])))
+    (testing "a :when that does not say what enables it is a problem"
+      (is (some #(= [:ui/commands :edit :when :enabled-by] (:path %))
+                (ui/check (update-in doc [:ui/commands :edit :when] dissoc :enabled-by))))
+      (is (some #(= [:ui/commands :edit :when :enabled-by] (:path %))
+                (ui/check (assoc-in doc [:ui/commands :edit :when] '[:find ?p . :where [?p :person/name]]))))
+      (is (empty? (ui/check doc))))
+    (testing "drawn disabled, it says why"
+      (let [html (:html (ui/render {:db (d/empty-db) :schema {}} doc))]
+        (is (str/includes? html "data-command-hint=\"Choose a person to edit.\""))
+        (is (str/includes? html "title=\"Choose a person to edit.\""))))))

@@ -337,9 +337,11 @@
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
   not enabled is disabled (a control cannot be used; anything else says
-  aria-disabled and is .ui-disabled), one drawn only for a command's sake
-  (data-when-command) is hidden. Only what this put there is taken away again:
-  a control a component drew disabled stays so."
+  aria-disabled and is .ui-disabled), saying why — what would enable it
+  (`interact/hint`, facts#1c19c138): data-command-hint, and a title where it has
+  none; one drawn only for a command's sake (data-when-command) is hidden. Only
+  what this put there is taken away again: a control a component drew disabled
+  stays so. (The server draws the same marks: co.fwoar.moldable.ui/disabled-html.)"
   []
   (let [e      (env)
         memo   (atom {})
@@ -357,19 +359,27 @@
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
             :when (not (.hasAttribute el "data-when-command"))
-            :let [off?  (not (on? (or (named el attr) [nil])))
+            :let [command (or (named el attr) [nil])
+                  off?  (not (on? command))
                   ours? (.hasAttribute el "data-command-disabled")]]
       (cond
         (and off? (not ours?) (not (.-disabled el)))
-        (do (.setAttribute el "data-command-disabled" "")
-            (.setAttribute el "aria-disabled" "true")
-            (dom/class! el "ui-disabled" true)
-            (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) true)))
+        (let [why (interact/hint e (first command) (rest command) nil)]
+          (.setAttribute el "data-command-disabled" "")
+          (.setAttribute el "aria-disabled" "true")
+          (dom/class! el "ui-disabled" true)
+          (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) true))
+          (when (seq why)
+            (.setAttribute el "data-command-hint" why)
+            (when-not (.hasAttribute el "title") (.setAttribute el "title" why))))
         (and (not off?) ours?)
         (do (.removeAttribute el "data-command-disabled")
             (.removeAttribute el "aria-disabled")
             (dom/class! el "ui-disabled" false)
-            (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) false)))))))
+            (when (dom/matches? el "button, input, select, textarea") (set! (.-disabled el) false))
+            ;; (the title this put there goes with the hint)
+            (when (= (.getAttribute el "title") (.getAttribute el "data-command-hint")) (.removeAttribute el "title"))
+            (.removeAttribute el "data-command-hint"))))))
 
 (defn operations!
   "The host says what this session may do: the operations of its capability
@@ -1737,7 +1747,10 @@
   ([[name & supplied] given at]
    (if-let [cmd (when (or (command-enabled? name supplied given)
                           ;; one that does not apply now is not run, whatever named it
-                          (do (pointer-doc! (str (or (get (command-named name) "doc") name) ": not available here")) false))
+                          ;; (it says what would enable it: facts#1c19c138)
+                          (do (pointer-doc! (or (interact/hint (env) name supplied given)
+                                                (str (or (get (command-named name) "doc") name) ": not available here")))
+                              false))
                   (command-named name))]
      (let [specs    (vec (get cmd "args"))
            ;; (the mode's own command acts on the mode's state, not the shown UI's)

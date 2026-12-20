@@ -810,8 +810,11 @@
   [doc library]
   (into {} (for [[n c] (commands-of doc library)]
              [n (if (and (map? c) (contains? c :when))
-                  (let [about (when-about c)]
+                  (let [about (when-about c)
+                        hint  (when (map? (:when c)) (:enabled-by (:when c)))]
                     (cond-> (assoc (dissoc c :when) :tested true)
+                      ;; what would make it hold: what a port says where it is disabled
+                      (string? hint) (assoc :hint hint)
                       ;; the argument it asks about: answered for each object
                       about (assoc :about about)))
                   c)])))
@@ -1170,12 +1173,19 @@
        (when (and (contains? c :ops)
                   (not (and (vector? (:ops c)) (seq (:ops c)) (every? #(and (string? %) (seq %)) (:ops c)))))
          [{:path (conj path :ops) :message "must be a vector of operations the session must hold, e.g. [\"edit\"]"}])
+       ;; when it applies is a condition and the words that say what would make it hold,
+       ;; said where it is disabled (facts#1c19c138, facts#8fed11e1)
+       (when (and (contains? c :when)
+                  (or (vector? (:when c)) (and (map? (:when c)) (contains? (:when c) :query)))
+                  (not (and (map? (:when c)) (string? (:enabled-by (:when c))) (not (str/blank? (:enabled-by (:when c)))))))
+         [{:path (conj path :when :enabled-by)
+           :message "a command's :when is {:query q :inputs [...] :enabled-by \"…\"}: the condition, and what would make it hold, in words a reader can act on (said where the command is disabled)"}])
        (when (contains? c :when)
          (let [w (:when c)
                q (if (and (map? w) (contains? w :query)) (:query w) w)]
            (cond
-             (and (map? w) (contains? w :query) (some #(not (#{:query :inputs} %)) (keys w)))
-             [{:path (conj path :when) :message "unknown key (known: :inputs :query)"}]
+             (and (map? w) (contains? w :query) (some #(not (#{:query :inputs :enabled-by} %)) (keys w)))
+             [{:path (conj path :when) :message "unknown key (known: :enabled-by :inputs :query)"}]
              (not (or (vector? q) (map? q)))
              [{:path (conj path :when) :message "must be a Datalog query, or {:query q :inputs [[:state slot] …]}: the command applies where it finds anything"}]
              (and (map? w) (contains? w :inputs) (not (sequential? (:inputs w))))
@@ -3221,10 +3231,12 @@
   then the names worth looking for — — exactly the marks the browser's command loop puts on one
   (co.fwoar.moldable.client/enablement!), so the loop takes them away again when
   the command comes to apply: `data-command-disabled`, `aria-disabled=\"true\"`,
-  the class `ui-disabled` and, on a control, `disabled`. An element drawn only for
-  a command's sake (`data-when-command`) is left to be shown or hidden; one a
-  component drew disabled, or that is marked already, is left as it is. Nothing
-  drawn, or nothing disabled, nothing changed."
+  the class `ui-disabled` and, on a control, `disabled` — and where `off?` says why
+  (it answers with the words, `interact/hint`: facts#1c19c138), `data-command-hint`
+  and, where it has none, a `title` saying it. An element drawn only for a command's
+  sake (`data-when-command`) is left to be shown or hidden; one a component drew
+  disabled, or that is marked already, is left as it is. Nothing drawn, or nothing disabled, nothing
+  changed."
   ([html off] (disabled-html html off (let [off (set off)] #(contains? off (named-command %)))))
   ([html off off?]
   (if-not (and (seq off) (string? html)
@@ -3234,20 +3246,23 @@
     (let [parts (reduce
                  (fn [{:keys [from out] :as acc} {:keys [name at end]}]
                    (let [names (attr-names html at end)]
-                     (if-not (and (not (names "data-when-command"))
-                                  (not (names "data-command-disabled"))
-                                  (not (names "disabled"))
-                                  (some (fn [attr]
-                                          (when-let [[a b] (attr-span html at end attr)]
-                                            (off? (subs html a b))))
-                                        gadget-attributes))
-                       acc
+                     (if-let [why (and (not (names "data-when-command"))
+                                       (not (names "data-command-disabled"))
+                                       (not (names "disabled"))
+                                       (some (fn [attr]
+                                               (when-let [[a b] (attr-span html at end attr)]
+                                                 (off? (subs html a b))))
+                                             gadget-attributes))]
                        (let [close (if (and (> end at) (= \/ (.charAt html (dec end)))) (dec end) end)
                              cls   (attr-span html at end "class")
                              marks (str " data-command-disabled=\"\""
                                         (when-not (names "aria-disabled") " aria-disabled=\"true\"")
                                         (when-not cls " class=\"ui-disabled\"")
-                                        (when (#{"button" "input" "select" "textarea"} name) " disabled"))]
+                                        (when (#{"button" "input" "select" "textarea"} name) " disabled")
+                                        ;; what would enable it (facts#1c19c138)
+                                        (when (string? why)
+                                          (str " data-command-hint=\"" (esc why) "\""
+                                               (when-not (names "title") (str " title=\"" (esc why) "\"")))))]
                          {:from close
                           :out  (if cls
                                   (-> out
@@ -3255,7 +3270,8 @@
                                       (conj (if (= (first cls) (second cls)) "ui-disabled" " ui-disabled"))
                                       (conj (subs html (second cls) close))
                                       (conj marks))
-                                  (-> out (conj (subs html from close)) (conj marks)))}))))
+                                  (-> out (conj (subs html from close)) (conj marks)))})
+                       acc)))
                  {:from 0 :out []}
                  (open-tags html))]
       (apply str (conj (:out parts) (subs html (:from parts))))))))
@@ -3323,7 +3339,9 @@
         held   (plain state)
         answer (delay (:answer (command-answerer snapshot doc state)))
         answer-for (memoize (fn [n k] ((force answer) (get cmds n) [k])))
-        off-set (set off)]
+        off-set (set off)
+        ;; (why one may not be run: what the drawing says on it)
+        why    (fn [n] (or (interact/hint {:table tbl} n) true))]
     {:names off
      :looks (vec (sort (into off-set (keys cmds))))
      :reads (vec (sort-by str (distinct
@@ -3334,13 +3352,15 @@
      :off?  (fn [v]
               (let [n (named-command v)]
                 (cond (nil? n)           false
-                      (contains? off-set n) true
+                      (contains? off-set n) (why n)
                       (contains? cmds n)
                       (if-let [[_ & supplied] (written-command v)]
                         (let [k (interact/about (get-in tbl ["commands" n]) supplied nil held)]
-                          (not (interact/enabled? {:table tbl :state held
-                                                   :tested {"commands" (if k {n (answer-for n k)} {})}}
-                                                  n supplied nil)))
+                          (if (interact/enabled? {:table tbl :state held
+                                                  :tested {"commands" (if k {n (answer-for n k)} {})}}
+                                                 n supplied nil)
+                            false
+                            (why n)))
                         false)
                       :else false)))}))
 

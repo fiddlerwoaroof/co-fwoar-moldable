@@ -277,7 +277,7 @@ try {
  :ui/view {:presents :person :props {:object {:type :object :required true}}}
  :ui/state {:object "person:1"}
  :ui/commands {:toast {:doc "Toast them" :args [[:who :person]] :do [[:set :toasted :who]]
-                       :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                       :when {:enabled-by "Choose someone born before 1900." :query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
                               :inputs [[:arg :who]]}}}
  :ui/layout [:button {:command [:toast [:state :object]] :label "Toast"}]}`;
   const elders = `{:ui/title "Elders"
@@ -285,7 +285,7 @@ try {
  :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
  :ui/commands {:pick {:doc "Pick them" :args [[:who :person]] :do [[:set :picked :who]]}
                :honour {:doc "Honour them" :args [[:who :person {:slot :picked}]] :do [[:set :honoured :who]]
-                        :when {:query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
+                        :when {:enabled-by "Choose someone born before 1900." :query [:find ?p . :in $ ?p :where [?p :person/born ?b] [(< ?b 1900)]]
                                :inputs [[:arg :who]]}
                         :toolbar "elders" :label "Honour" :symbol "star"}}
  :ui/translators [{:from :person :gesture :select :command [:pick :object]}]

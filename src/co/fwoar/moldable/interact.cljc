@@ -215,6 +215,40 @@
                          true)
                        (true? answer))))))))))
 
+(defn- lacking
+  "The operations a command needs that the session lacks (none where nobody says what it may do)."
+  [{:keys [table ops]} cmd]
+  (let [held (or ops (get table "ops"))]
+    (when (and held (map? cmd)) (seq (remove (set held) (get cmd "ops"))))))
+
+(defn- lacks-words [lacks]
+  (str "Not allowed here: it needs " (str/join " and " (map #(str "“" % "”") lacks))
+       ", which this connection was not given."))
+
+(defn hint
+  "Why the command called `name` may not be run now, in words a reader can act on, or
+  nil where it may (facts#1c19c138: every disabled command says what would enable it):
+  the operations this session lacks, else — its :when not holding — the command's own
+  :hint (what would make it apply). Asked as `enabled?` is (`supplied`, `given`)."
+  ([env name] (hint env name nil nil))
+  ([env name supplied given]
+   (when-not (enabled? env name supplied given)
+     (let [cmd (get-in env [:table "commands" name])]
+       (if-let [lacks (lacking env cmd)]
+         (lacks-words lacks)
+         (or (not-empty (str (get cmd "hint")))
+             (str (or (not-empty (str (get cmd "doc"))) name) ": not available here")))))))
+
+(defn hints
+  "Every command of the table that may not be run now -> {name why} (`hint`): what a
+  port says where it draws one disabled — a gadget's title, a menu's or a toolbar's
+  help — and when one is run all the same."
+  [{:keys [table] :as env}]
+  (into {} (for [n (keys (get table "commands"))
+                 :let [h (hint env n)]
+                 :when h]
+             [n h])))
+
 (defn disabled
   "The commands of the table that may not be run now, by name, sorted: what a
   port draws disabled or not at all (a gadget, a menu's entry, a toolbar's item)."
@@ -226,13 +260,11 @@
   {name why}, in words: what a control that stays in its place though disabled (a menu's
   entry) says of itself. One whose :when does not hold just now is not among them."
   [{:keys [table ops]}]
-  (let [held (or ops (get table "ops"))]
-    (into {}
-          (for [[n cmd] (when held (get table "commands"))
-                :let [lacks (when (map? cmd) (remove (set held) (get cmd "ops")))]
-                :when (seq lacks)]
-            [n (str "Not allowed here: it needs " (str/join " and " (map #(str "“" % "”") lacks))
-                    ", which this connection was not given.")]))))
+  (into {}
+        (for [[n cmd] (get table "commands")
+              :let [lacks (lacking {:table table :ops ops} cmd)]
+              :when lacks]
+          [n (lacks-words lacks)])))
 
 (defn tests-commands?
   "Does a command of the table have a :when for the server to answer?"
