@@ -286,6 +286,20 @@
               (update :tested assoc "commands" (merge (:holds @rt) (:holds (mode-now)))))
     (some? @session-ops) (assoc :ops @session-ops)))
 
+(defn- env-of
+  "The interaction's environment for a presentation, by where it is drawn: a
+  translator applies only where what registered it — the shown UI, the frame —
+  drew it (facts#b5da7b21, facts#4113e6d2). Where the frame has places (a
+  `:place`, marked data-place) the shown UI's drawing is what is in them; what is
+  in none is the frame's own (its sidebar, its bar), where only the frame's table
+  is in force. A sheet or a menu raised over the frame is the UI's that raised it.
+  With no places (a UI shown alone) everything drawn is the UI's."
+  [p]
+  (let [el (:el p)]
+    (if (and el (some? ($ "[data-place]")) (not (dom/closest el "[data-place], dialog, .ui-menu")))
+      (assoc (env) :table (over-mode (shell-table)))
+      (env))))
+
 ;; Enablement. A command says when it applies (its operations, its :when:
 ;; co.fwoar.moldable.interact/enabled?), and what names a command that does not
 ;; is drawn so: a gadget (`data-command`, `data-value-command`,
@@ -447,6 +461,7 @@
 
 (declare fire!)
 
+(declare hear-on!)
 (declare pointer-doc!)
 (declare held-files files-drawn! reads-of live-near accepted-done!)
 (declare node-click!)
@@ -1323,7 +1338,7 @@
            (dom/class! root "ui-accepting" true)
            (doseq [el ($$ root "[data-pt],[data-presents]")]
              (dom/class! el "ui-acceptable"
-                         (some #(and (= el (:el %)) (seq (interact/applicable (env) % "select")))
+                         (some #(and (= el (:el %)) (seq (interact/applicable (env-of %) % "select")))
                                (presentations-around el root))))
            (pointer-doc! (interact/accept-prompt prompt type))))
         ;; what answered it was pointed at (or named, or the one offered): it is the newest
@@ -1365,7 +1380,7 @@
          (do (.appendChild (.-body js/document) sheet)
              (listen! sheet)))
        ;; Escape: the innermost thing first (a menu in the sheet), else the sheet's cancel
-       (dom/on! sheet "cancel"
+       (hear-on! sheet "cancel"
                 (fn [ev]
                   (.preventDefault ev)
                   (when-not @escape-used (run-command! ["sheet-cancel"] {} sheet))))
@@ -1560,16 +1575,6 @@
   (let [shell (shell-table)
         ui    (:table @rt)]
     (over-mode (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands"))))))
-
-(defn- env-at
-  "The interaction's environment for what is at `el` in `root`: where the frame has
-  places and `el` is in none of them, it is the frame's own (its sidebar, its bar),
-  and only the frame's table is in force there — not the shown UI's, whose
-  translators are for what it drew (facts#3dd5fc81)."
-  [el root]
-  (if (and (some? ($ root "[data-place]")) (not (dom/closest el "[data-place]")))
-    (assoc (env) :table (over-mode (shell-table)))
-    (env)))
 
 (defn- env-in-force
   "The interaction's environment over the table in force: what the palette asks
@@ -1908,7 +1913,7 @@
   -> whether there was anything to show."
   [p x y]
   (close-menu!)
-  (let [items (interact/menu-items (env) p)]
+  (let [items (interact/menu-items (env-of p) p)]
     (when (seq items)
       (let [menu (.createElement js/document "div")]
         (set! (.-className menu) "ui-menu")
@@ -1921,7 +1926,7 @@
                                  (when gesture-label (str "<span class=\"mono\">" gesture-label "</span>"))
                                  "</button>"))
                           items))))
-        (dom/on! menu "click"
+        (hear-on! menu "click"
                  (fn [ev]
                    (when-let [b (dom/closest (.-target ev) "button")]
                      (close-menu!)
@@ -1989,7 +1994,7 @@
   gesture does something to -> [hit presentation], or nil. A plain click at the top
   level is only the innermost one's, and never a region's."
   [around g]
-  (some (fn [p] (when-let [hit (first (interact/applicable (env) p g))] [hit p]))
+  (some (fn [p] (when-let [hit (first (interact/applicable (env-of p) p g))] [hit p]))
         (if (or (:accepting @rt) (not= "select" g)) around (remove :region? (take 1 around)))))
 
 (defn- own-menu?
@@ -2003,6 +2008,45 @@
   whether there was one. Over a field or a link the regions around it are not asked."
   [target around x y]
   (boolean (some #(menu! % x y) (if (own-menu? target) (remove :region? around) around))))
+
+;; ------------------------------------------------------------------ hearing
+;;
+;; Every event is heard once, on <body> (facts#4113e6d2), and ev.target picks what
+;; handles it: what was a listener on an element (a UI's root, the shell, a sheet,
+;; a menu) is a handler registered for it, and the one listener for the event's
+;; type walks from the target out through its ancestors, running each one's
+;; handlers in turn — the browser's bubbling, done once, so that the innermost
+;; wins and a handler that stops the event's propagation stops the walk. Whose an
+;; event is stays decided as it was: a root's handlers act only on what is its own
+;; (`owned?`, the nearest listening root — a frame's boundary, as js-clim's demo
+;; frames found they had to be), and a translator only where what registered it
+;; drew (`env-of`). An event that does not bubble (a pointer leaving an element, a
+;; dialog's cancel) is heard as it is captured, and given to its target alone.
+;; Nothing here stops what a native control does.
+
+(def ^:private unbubbling #{"mouseleave" "mouseenter" "cancel" "focus" "blur"})
+
+(defonce ^:private handlers (js/WeakMap.)) ; element -> {type [handler ...]}
+(defonce ^:private heard-types (atom #{}))  ; the types <body> has a listener for
+
+(defn- hear-event [ev]
+  (let [type (.-type ev)]
+    (if (unbubbling type)
+      (doseq [f (get (.get handlers (.-target ev)) type)] (f ev))
+      (loop [el (let [t (.-target ev)] (if (instance? js/Element t) t (some-> t .-parentElement)))]
+        (when (and el (not (.-cancelBubble ev)))
+          (doseq [f (get (.get handlers el) type)] (f ev))
+          (recur (.-parentElement el)))))))
+
+(defn- hear-on!
+  "Have `f` handle the events of `type` that reach `el` (from it or from within
+  it), heard on <body>."
+  [el type f]
+  (when el
+    (.set handlers el (update (or (.get handlers el) {}) type (fnil conj []) f))
+    (when-not (@heard-types type)
+      (swap! heard-types conj type)
+      (.addEventListener (or (.-body js/document) js/document) type hear-event (boolean (unbubbling type))))))
 
 (defn- target-el
   "Resolve an event target (which may be a Text node) to its Element, or nil."
@@ -2042,7 +2086,7 @@
   "Watch a UI's root for a finger (or pen) held on a presentation. Not on prose: a
   finger held on text selects it (its menu is a tap away)."
   [root]
-  (dom/on! root "pointerdown"
+  (hear-on! root "pointerdown"
            (fn [ev]
              (when (owned? (.-target ev) root)
                (cancel-press!)
@@ -2063,14 +2107,14 @@
                                               (when (and (not (dom/selection-in? (:el p))) (menu-around! target around x y))
                                                 (reset! pressed-at (js/Date.now))))
                                             long-press-ms)})))))))
-  (dom/on! root "pointermove"
+  (hear-on! root "pointermove"
            (fn [ev]
              (when-let [{:keys [x y]} @press]
                (when (or (> (js/Math.abs (- (.-pageX ev) x)) long-press-slop)
                          (> (js/Math.abs (- (.-pageY ev) y)) long-press-slop))
                  (cancel-press!)))))
   (doseq [type ["pointerup" "pointercancel" "pointerleave"]]
-    (dom/on! root type (fn [_] (cancel-press!)))))
+    (hear-on! root type (fn [_] (cancel-press!)))))
 
 (def ^:private presentation-mime
   "What a presentation dragged is carried as: its presentation, as JSON (the native
@@ -2099,7 +2143,7 @@
   innermost that takes it, not itself -> [hit presentation], or nil."
   [dragged around]
   (some (fn [p] (when-not (= (:object p) (:object dragged))
-                  (when-let [hit (first (interact/drops (env) dragged p))] [hit p])))
+                  (when-let [hit (first (interact/drops (env-of p) dragged p))] [hit p])))
         around))
 
 (defn- drag-and-drop!
@@ -2110,12 +2154,12 @@
   [root presentation-at]
   (let [over (atom nil)]
     ;; a presentation that is not a link is made draggable as the pointer comes to it
-    (dom/on! root "pointerover"
+    (hear-on! root "pointerover"
              (fn [ev]
                (when (and (owned? (.-target ev) root) (drops?))
                  (when-let [{:keys [el prose?]} (presentation-at (target-el (.-target ev)) root)]
                    (when-not (or prose? (.hasAttribute el "draggable")) (.setAttribute el "draggable" "true"))))))
-    (dom/on! root "dragstart"
+    (hear-on! root "dragstart"
              (fn [ev]
                (when (and (owned? (.-target ev) root) (drops?))
                  (when-let [p (some-> (presentation-at (target-el (.-target ev)) root) (as-> p (when-not (:prose? p) p)))]
@@ -2123,8 +2167,8 @@
                    (doto (.-dataTransfer ev)
                      (.setData presentation-mime (js/JSON.stringify (clj->js (carried p))))
                      (.setData "text/plain" (or (some-> (:el p) .-textContent str/trim) (:object p) "")))))))
-    (dom/on! root "dragend" (fn [_] (reset! dragging nil) (drop-lit! @over false) (reset! over nil)))
-    (dom/on! root "dragover"
+    (hear-on! root "dragend" (fn [_] (reset! dragging nil) (drop-lit! @over false) (reset! over nil)))
+    (hear-on! root "dragover"
              (fn [ev]
                (when (owned? (.-target ev) root)
                  (let [[hit p] (when (and @dragging (not (:accepting @rt)))
@@ -2136,9 +2180,9 @@
                      (reset! over (:el p))
                      (drop-lit! (:el p) true)
                      (pointer-doc! (str "drop: " (interact/label (:t hit)))))))))
-    (dom/on! root "dragleave"
+    (hear-on! root "dragleave"
              (fn [ev] (when (= (.-target ev) @over) (drop-lit! @over false) (reset! over nil))))
-    (dom/on! root "drop"
+    (hear-on! root "drop"
              (fn [ev]
                (when (owned? (.-target ev) root)
                  (let [dragged (or @dragging
@@ -2299,18 +2343,18 @@
   (let [zone (fn [ev] (when (owned? (.-target ev) root)
                         (some-> (.-target ev) target-el (dom/closest "[data-files]"))))
         files? (fn [ev] (some #{"Files"} (some-> ev .-dataTransfer .-types array-seq)))]
-    (dom/on! root "dragover"
+    (hear-on! root "dragover"
              (fn [ev]
                (when-let [z (zone ev)]
                  (when (files? ev)
                    (.preventDefault ev)
                    (dom/class! z "ui-files-over" true)))))
     ;; (a leave into the target's own children is no leaving)
-    (dom/on! root "dragleave"
+    (hear-on! root "dragleave"
              (fn [ev] (when-let [z (zone ev)]
                         (when-not (some->> (.-relatedTarget ev) (.contains z))
                           (dom/class! z "ui-files-over" false)))))
-    (dom/on! root "drop"
+    (hear-on! root "drop"
              (fn [ev]
                (when-let [z (zone ev)]
                  (when (files? ev)
@@ -2339,7 +2383,7 @@
         el   (when g ($ box (str ".g-node[data-eid=\"" eid "\"]")))
         root (when el (or (dom/closest el "[data-ui-listening]") (dom/closest el ".ui-root") box))
         p    (when (and el root) (presentation-at el root))
-        hit  (when p (first (interact/applicable (env) p g)))]
+        hit  (when p (first (interact/applicable (env-of p) p g)))]
     (when hit (fire! hit p))))
 
 (defn- form-gadget?
@@ -2388,7 +2432,7 @@
                     (pointer-doc! (if-let [{:keys [prompt type]} (:accepting @rt)]
                                     (interact/accept-prompt prompt type)
                                     "")))]
-      (dom/on! root "mouseover"
+      (hear-on! root "mouseover"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (let [target (target-el (.-target ev))
@@ -2399,14 +2443,14 @@
                      (when-not (= (:el p) @lit)
                        (unlight)
                        ;; nothing applies here: it is not sensitive
-                       (when-let [doc (and p (interact/pointer-doc (env) p (some? (:accepting @rt))))]
+                       (when-let [doc (and p (interact/pointer-doc (env-of p) p (some? (:accepting @rt))))]
                          (reset! lit (:el p))
                          ;; marked where a click acts on it: prose with only a menu is
                          ;; read, not lit up as the pointer crosses it
-                         (when (or (:accepting @rt) (seq (interact/applicable (env) p "select")))
+                         (when (or (:accepting @rt) (seq (interact/applicable (env-of p) p "select")))
                            (dom/class! (:el p) "ui-sensitive" true))
                          (pointer-doc! doc)))))))
-      (dom/on! root "mouseleave" unlight)
+      (hear-on! root "mouseleave" unlight)
       ;; The hover gesture (facts#3dd5fc81): a mouse come to rest on a presentation
       ;; that a translator of the :hover gesture applies to — the table in force
       ;; says which, and where — runs it, as a click runs the :select one. Only a
@@ -2416,25 +2460,25 @@
       ;; goes: it knows what it showed.
       (let [hovered (atom nil)
             leave!  (fn [] (when-let [{:keys [timer]} @hovered] (js/clearTimeout timer)) (reset! hovered nil))]
-        (dom/on! root "pointerover"
+        (hear-on! root "pointerover"
                  (fn [ev]
                    (when (and (owned? (.-target ev) root) (= "mouse" (.-pointerType ev)) (not (:accepting @rt)))
                      (let [p (presentation-at (target-el (.-target ev)) root)]
                        (when-not (and p (= (:el p) (:el @hovered)))
                          (leave!)
-                         (when-let [hit (and p (first (interact/applicable (env-at (:el p) root) p "hover")))]
+                         (when-let [hit (and p (first (interact/applicable (env-of p) p "hover")))]
                            (let [el (:el p)]
                              (reset! hovered {:el el
                                               :timer (js/setTimeout
                                                       (fn [] (when (and (= el (:el @hovered)) (.-isConnected el))
                                                                (fire! hit p)))
                                                       hover-rest)}))))))))
-        (dom/on! root "pointerout"
+        (hear-on! root "pointerout"
                  (fn [ev]
                    (when-let [{:keys [el]} @hovered]
                      (when (and (= "mouse" (.-pointerType ev)) (not (.contains el (.-relatedTarget ev))))
                        (when (.contains el (.-target ev)) (leave!)))))))
-      (dom/on! root "click"
+      (hear-on! root "click"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (let [target (target-el (.-target ev))
@@ -2518,7 +2562,7 @@
       ;; a form that names a command (data-submit-command): submitted — Enter in
       ;; its field, its submit button — it issues the command, with its text last,
       ;; as a gadget beside a field does when clicked; the browser sends nothing
-      (dom/on! root "submit"
+      (hear-on! root "submit"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (let [form (target-el (.-target ev))]
@@ -2526,14 +2570,14 @@
                        (.preventDefault ev)
                        (when-not (:accepting @rt) (submit! form)))))))
       ;; a gadget whose double-click issues a command (editing a margin note in place)
-      (dom/on! root "dblclick"
+      (hear-on! root "dblclick"
                (fn [ev]
                  (when (and (owned? (.-target ev) root) (not (:accepting @rt)))
                    (when-let [gadget (some-> (target-el (.-target ev)) (gadget-for root "data-double-command"))]
                      (.preventDefault ev)
                      (run-command! (js->clj (js/JSON.parse (dom/data gadget "double-command"))) {} gadget)))))
       ;; a gadget typed into: once typing rests, its text is issued as its last argument
-      (dom/on! root "input"
+      (hear-on! root "input"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (when-let [gadget (some-> (target-el (.-target ev)) (dom/closest "[data-typing-command]"))]
@@ -2551,7 +2595,7 @@
                                                        {} gadget)))
                                 130)))))))
       ;; a gadget whose value changes: its command, with the new value last
-      (dom/on! root "change"
+      (hear-on! root "change"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (let [target (target-el (.-target ev))]
@@ -2610,7 +2654,7 @@
                                                {"value" v}
                                                v)))
                                      {} control))))))
-      (dom/on! root "contextmenu"
+      (hear-on! root "contextmenu"
                (fn [ev]
                  (when (owned? (.-target ev) root)
                    (when-let [[p :as around] (not-empty ((if (finger? @down) held-around presentations-around) (target-el (.-target ev)) root))]
@@ -2629,7 +2673,7 @@
       ;; Up and Down in the palette move its selection. Enter in a field of a sheet
       ;; that is asking accepts it; in an enter-command
       ;; gadget (the search box), cancels any typing debounce and issues its command
-      (dom/on! root "keydown"
+      (hear-on! root "keydown"
                (fn [ev]
                  (when (and (owned? (.-target ev) root) (#{"ArrowDown" "ArrowUp"} (.-key ev))
                             (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (.-shiftKey ev))))
