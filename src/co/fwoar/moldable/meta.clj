@@ -126,9 +126,10 @@
                        :when (map? d)]
                    [n d])
          builtin (set (map #(get % "name") (filter #(get % "builtin") (store/listing))))
-         ;; the commands every UI has, and those of the views that have their own
+         ;; the commands every UI has — with those of the frame's tables a UI shown
+         ;; in its main column inherits — and those of the views that have their own
          ;; (named <view>.<name>, their translators marked with the view)
-         tbl     (ui/table {} nil components)
+         tbl     (ui/table (ui/in-frame {} (store/frame-document)) nil components)
          trs     (get tbl "translators")
          cmds    (get tbl "commands")]
      (vec

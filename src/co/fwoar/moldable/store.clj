@@ -173,12 +173,18 @@
     (let [f (dir (str name ".edn"))]
       (if (.isFile f) (slurp f) (get (:builtin @config) (str name))))))
 
+(declare frame-document)
+
 (defn- read-doc
   "The UI document called `name` -> the document, or an Exception if its text is
-  unreadable; nil if there is none."
+  unreadable; nil if there is none. A document the frame shows is read as it is
+  shown: with the command tables of the frame's panes it is put in under its own
+  (co.fwoar.moldable.ui/in-frame; facts#55bd55fe)."
   [name]
   (when-let [text (source name)]
-    (try (ui/parse text) (catch Exception e e))))
+    (try (let [doc (ui/parse text)]
+           (if (= "shell" name) doc (ui/in-frame doc (frame-document))))
+         (catch Exception e e))))
 
 (defn stylesheet
   "The stylesheet the UI documents and composite components need (each width a
@@ -545,7 +551,7 @@
 ;; ------------------------------------------------------------------ designing
 
 (def ^:private key-order
-  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/as-of :ui/slots :ui/types :ui/sources :ui/commands :ui/translators
+  [:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/view :ui/state :ui/as-of :ui/slots :ui/types :ui/sources :ui/commands :ui/translators :ui/tables
    :ui/components :ui/layout])
 
 (defn print-doc
@@ -900,6 +906,26 @@
         (reset! routed [text table])
         table))))
 
+(defonce ^:private framed (atom nil)) ; [text document]
+
+(defn frame-document
+  "The frame's document (the application's `shell`, else its :frame), read once
+  for each text it has; nil where there is none or it cannot be read."
+  []
+  (when-let [text (or (source "shell") (when-let [f (:frame @config)] (f)))]
+    (if (= text (first @framed))
+      (second @framed)
+      (let [doc (try (ui/parse text) (catch Exception _ nil))]
+        (reset! framed [text doc])
+        doc))))
+
+(defn article-table
+  "The command table of a UI the frame shows in its article that has none of its
+  own (a script draws it there: the browser's Ask): what the frame's panes hold
+  there, over the table every UI has (co.fwoar.moldable.ui/in-frame)."
+  [snapshot]
+  (ui/table (ui/in-frame {} (frame-document)) (:db snapshot) (:components (library))))
+
 (defn route
   "What an address's path is for, by the frame's route table -> {:command
   :params {name text}}; nil where no route fits it, or there is no table."
@@ -1066,7 +1092,9 @@
                              {:path [tag :example] :message (str "a query fails on its example: " msg)}))))]
          (assoc p :file (str where "/components"))))
      (for [n (names)
-           p (try (let [doc (ui/parse (source n))
+           ;; (as it is shown: with what it inherits from the frame's panes)
+           p (try (let [doc (read-doc n)
+                        _   (when (instance? Exception doc) (throw doc))
                         ps  (ui/check doc components)]
                     (if (or (seq ps) (nil? snapshot))
                       ps

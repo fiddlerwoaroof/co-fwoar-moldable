@@ -4258,3 +4258,41 @@
   (is (= "<a href=\"/ada\" data-key=\"ada\" data-pt=\"person\" data-pobj=\"ada\" data-eid=\"7\">Ada &amp; co&#39;s</a>"
          (views/presentation-html :link {"type" "person" "object" "ada" "eid" 7}
                                   {:href "/ada" :label "Ada & co's" :attributes [["data-key" "ada"]]}))))
+
+(deftest a-document-inherits-the-tables-of-the-panes-it-is-shown-in
+  ;; facts#55bd55fe: the frame defines named tables, a pane says which one whatever
+  ;; is displayed in it inherits; facts#6caa95e8: one that does not apply there is disabled
+  (let [frame {:ui/tables {:root {:commands {:find {:doc "find" :do []}}
+                                  :translators [{:from :entity :command [:find]}]}
+                           :page {:inherits [:root]
+                                  :commands {:edit {:doc "edit" :do []
+                                                    :when {:query '[:find ?p . :in $ ?p :where [?p :name]]
+                                                           :inputs [[:state :page]]}}
+                                             :find {:doc "find in the page" :do []}}}}
+               :ui/layout [:main {:table :root}
+                           [:place {:name "article" :role "article" :table :page}]
+                           [:place {:name "toc"}]]}
+        page  {:ui/commands {:own {:doc "own" :do []}}
+               :ui/translators [{:from :entity :command [:own]}]
+               :ui/layout [:column [:region {:name "article"} [:text "x"]]]}]
+    (is (= [:page :root] (ui/table-names (:ui/tables frame) [:page])))
+    (is (= {"article" [:page :root] "toc" [:root] :article [:page :root]} (ui/pane-tables frame)))
+    (testing "its own commands outrank what it inherits, the nearest table's what is further"
+      (let [t (ui/table (ui/in-frame page frame))]
+        (is (every? #(contains? (get t "commands") %) ["own" "edit" "find"]))
+        (is (= "find in the page" (get-in t ["commands" "find" "doc"])))
+        (is (= [["own"] ["find"]] (take 2 (map #(get % "command") (get t "translators")))))
+        (testing "and what it says itself stays its own"
+          (is (= page (ui/in-frame page frame)))
+          (is (= [:own] (keys (:ui/commands (ui/in-frame page frame))))))))
+    (testing "a UI without regions is put in the frame's article"
+      (is (contains? (get (ui/table (ui/in-frame {:ui/layout [:text "x"]} frame)) "commands") "edit")))
+    (testing "a region in a pane that holds only the root's has the root's"
+      (let [cs (get (ui/table (ui/in-frame {:ui/layout [:region {:name "toc"} [:text "x"]]} frame)) "commands")]
+        (is (contains? cs "find"))
+        (is (not (contains? cs "edit")))))
+    (testing "the frame itself, and a frame without tables, leave a document as it is"
+      (is (= frame (ui/in-frame frame frame)))
+      (is (= page (ui/in-frame page (dissoc frame :ui/tables)))))
+    (testing "a pane says what it holds"
+      (is (str/includes? (:html (ui/render {:db (d/empty-db) :schema {}} {:ui/tables {:page {}} :ui/layout [:main {:table :page}]})) "data-table=\"page\"")))))

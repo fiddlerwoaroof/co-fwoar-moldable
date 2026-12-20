@@ -214,7 +214,7 @@
 
 (def ^:private doc-keys
   #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
-    :ui/commands :ui/translators :ui/view :ui/as-of})
+    :ui/commands :ui/translators :ui/view :ui/as-of :ui/tables})
 
 (def ^:private source-keys #{:query :inputs :doc :from :relation})
 
@@ -652,16 +652,98 @@
        (filter (fn [[tag d]] (and (keyword? tag) (own-table? d))))
        (sort-by (comp name key))))
 
+(declare inherited)
+
 (defn- commands-of
   ([doc] (commands-of doc nil))
   ([doc library]
    (merge (:commands global-table) (:commands @added)
+          (:commands (inherited doc))
           (into {} (for [[tag d] (scoped-views doc library)
                          [n c] (when (map? (:commands d)) (:commands d))
                          :when (keyword? n)]
                      ;; (it says whose it is: what lists commands by name leaves it out)
                      [(scoped-name tag n) (cond-> c (map? c) (assoc :view tag))]))
           (when (map? (:ui/commands doc)) (:ui/commands doc)))))
+
+;; Named command tables (CLIM's define-command-table, :inherit-from): a frame defines
+;; them (:ui/tables {name {:inherits [name ...] :commands {...} :translators [...]}}),
+;; and a pane of its layout says which one whatever is displayed in it inherits (the
+;; pane's :table; facts#55bd55fe, facts#69c8a9fe). A document drawn into panes is
+;; drawn with their tables under its own: its own commands outrank theirs, and its
+;; translators come first. A command of theirs that does not apply to what it shows
+;; (a :when about a slot it lacks) is then disabled there (facts#6caa95e8).
+
+(defn table-names
+  "The frame's tables `names` (innermost first) and those they inherit, in the
+  order they are consulted: each, then what it inherits, each once."
+  [tables names]
+  (loop [todo (vec names) seen #{} out []]
+    (if-let [n (first todo)]
+      (if (or (seen n) (not (contains? tables n)))
+        (recur (subvec todo 1) seen out)
+        (recur (into (vec (:inherits (get tables n))) (subvec todo 1)) (conj seen n) (conj out n)))
+      out)))
+
+(defn inheriting
+  "`doc` as it is drawn in panes holding the `frame` document's tables `names`
+  (innermost first): its commands over theirs, its translators before theirs."
+  [doc frame names]
+  (let [tables (when (map? (:ui/tables frame)) (:ui/tables frame))
+        ts     (keep #(get tables %) (table-names tables names))]
+    (if (or (empty? ts) (not (map? doc)))
+      doc
+      ;; (beside the document, not in it: what it says itself stays its own — and is
+      ;; checked as its own — and what it inherits is checked where it is defined, the
+      ;; frame's :ui/tables; `commands-of` and `translators-of` read both)
+      (vary-meta doc assoc ::inherited
+                 {:commands    (apply merge (reverse (keep #(when (map? (:commands %)) (:commands %)) ts)))
+                  :translators (vec (mapcat #(when (sequential? (:translators %)) (:translators %)) ts))}))))
+
+(defn- inherited
+  "What a document inherits from the frame's panes it is shown in (`in-frame`): {:commands :translators}."
+  [doc]
+  (::inherited (meta doc)))
+
+(defn pane-tables
+  "The frame's places, by name -> the tables of the panes around each (innermost
+  first): where a document's region goes, what it inherits. And under :article the
+  place whose role is \"article\" (what is read), where a UI without regions goes."
+  [frame]
+  (let [out (atom {})]
+    (letfn [(walk [node around]
+              (when (vector? node)
+                (let [[tag props] node
+                      props  (when (map? props) props)
+                      around (if-let [t (:table props)] (cons t around) around)]
+                  (when (and (= :place tag) (:name props))
+                    (swap! out assoc (str (:name props)) (vec around))
+                    (when (= "article" (str (:role props))) (swap! out assoc :article (vec around))))
+                  (doseq [c (drop (if props 2 1) node)] (walk c around)))))]
+      (walk (:ui/layout frame) ()))
+    @out))
+
+(defn regions-of
+  "The names of the regions a document's layout puts in a frame's places."
+  [doc]
+  (let [out (atom [])]
+    (letfn [(walk [node]
+              (when (vector? node)
+                (let [[tag props] node]
+                  (when (and (= :region tag) (map? props) (:name props)) (swap! out conj (str (:name props))))
+                  (doseq [c (rest node)] (walk c)))))]
+      (walk (:ui/layout doc)))
+    (distinct @out)))
+
+(defn in-frame
+  "`doc` as the frame `frame` shows it: with the tables of the panes its regions are
+  put in (a UI without regions is put in the frame's article)."
+  [doc frame]
+  (if-not (and (map? frame) (map? (:ui/tables frame)) (map? doc) (not= doc frame))
+    doc
+    (let [panes (pane-tables frame)
+          names (distinct (mapcat #(get panes %) (or (seq (regions-of doc)) [:article])))]
+      (inheriting doc frame names))))
 
 (defn- translators-of
   "The document's translators, then the global table's, then those of the views
@@ -678,6 +760,8 @@
   ([doc library]
    (let [commands (commands-of doc library)]
      (vec (for [t (concat (when (sequential? (:ui/translators doc)) (:ui/translators doc))
+                          ;; then what it inherits from the frame's panes, nearest first
+                          (:translators (inherited doc))
                           (map #(assoc % :global true) (:translators global-table))
                           (for [[tag d] (scoped-views doc library)
                                 t (when (sequential? (:translators d)) (:translators d))
@@ -1261,11 +1345,15 @@
      :message "a view's own command has no key and no place in the menu bar or the toolbar: it is run from inside the view"}))
 
 (defn- check-interaction
-  "Problems in a document's :ui/types, :ui/commands and :ui/translators."
-  [doc library]
+  "Problems in a document's :ui/types, :ui/commands and :ui/translators: its own
+  (what it inherits from a frame's tables, `in-frame`, is checked there, though what
+  its own name may be what it inherits). `any-slot?`: the commands are a
+  frame's table's, whose slots are those of whatever is shown with it."
+  ([doc library] (check-interaction doc library false))
+  ([doc library any-slot?]
   (let [;; a view designed as a document: its slots are its props, and a slot one
         ;; of its commands sets is a slot of the document the view is drawn in
-        slots    (when-not (contains? doc :ui/view) (if (map? (:ui/state doc)) (:ui/state doc) {}))
+        slots    (when-not (or any-slot? (contains? doc :ui/view)) (if (map? (:ui/state doc)) (:ui/state doc) {}))
         commands (commands-of doc library)]
     (concat
      (when-let [types (:ui/types doc)]
@@ -1282,7 +1370,7 @@
           (mapcat (fn [[n c]] (check-command [:ui/commands n] n c slots)) cs)
           (check-shortcuts [:ui/commands] commands (set (filter keyword? (keys cs)))))))
      (when-let [ts (:ui/translators doc)]
-       (check-translators [:ui/translators] ts commands)))))
+       (check-translators [:ui/translators] ts commands))))))
 
 ;; ----------------------------------------------------------------- composites
 
@@ -2310,6 +2398,40 @@
          (for [k [:ui/types :ui/components] :when (contains? doc k)]
            {:path [k] :message "a view has none of its own: it belongs to the documents that use the view"}))))))
 
+(defn- check-tables
+  "A frame's named command tables (:ui/tables) and the panes that hold them: each
+  a map of {:inherits [name ...] :commands {...} :translators [...]} whose commands
+  and translators are checked as a document's are, and a pane's :table one of them."
+  [doc library]
+  (let [tables (:ui/tables doc)]
+    (concat
+     (cond
+       (nil? tables) nil
+       (not (and (map? tables) (every? keyword? (keys tables)) (every? map? (vals tables))))
+       [{:path [:ui/tables] :message "must be a map of name -> {:inherits [name ...] :commands {...} :translators [...]}"}]
+       :else
+       (apply concat
+              (for [[n t] tables]
+                (concat
+                 (for [k (keys t) :when (not (#{:doc :inherits :commands :translators} k))]
+                   {:path [:ui/tables n k] :message "unknown key (known: :commands :doc :inherits :translators)"})
+                 (for [i (:inherits t) :when (not (contains? tables i))]
+                   {:path [:ui/tables n :inherits] :message (str "no table " i " in :ui/tables")})
+                 (for [{:keys [path message]} (check-interaction {:ui/commands (:commands t) :ui/translators (:translators t)}
+                                                                 library true)]
+                   {:path (into [:ui/tables n (case (first path) :ui/commands :commands :ui/translators :translators (first path))]
+                                (rest path))
+                    :message message})))))
+     (let [named (atom [])]
+       (letfn [(walk [node]
+                 (when (vector? node)
+                   (let [[_ props] node]
+                     (when (and (map? props) (contains? props :table)) (swap! named conj (:table props)))
+                     (doseq [c (rest node)] (walk c)))))]
+         (walk (:ui/layout doc)))
+       (for [t (distinct @named) :when (not (and (keyword? t) (map? tables) (contains? tables t)))]
+         {:path [:ui/layout] :message (str "a pane holds the table " (pr-str t) ", which is not in :ui/tables")})))))
+
 (defn check
   "Every problem with a document -> [{:path [...] :message \"…\"} ...] (empty when
   it is well formed), composites expanded from `library` and the document's own.
@@ -2346,6 +2468,7 @@
        (check-sources [:ui/sources] (:ui/sources doc))
        (check-view doc)
        (check-interaction doc library)
+       (check-tables doc library)
        expansion
        (cond
          (not (contains? doc :ui/layout)) [{:path [:ui/layout] :message "required"}]
@@ -3905,9 +4028,12 @@
   (fn [env] (fn [name html] (vswap! (:regions env) assoc name (scoped-html html (:views env))) nil)))
 
 (capability! :commands
-  "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of."
+  "(fn []) -> the commands of the table the document being drawn runs on, as the table has them ({name {\"doc\" \"toolbar\" \"label\" …}}): its own, its views' and those every UI inherits — what a bar of them is made of. A frame's are also those of the tables it defines (:ui/tables): what is shown in its panes inherits them, so its bar holds them, each shown as the shown document's answers say."
   (fn [{:keys [doc library]}]
-    (fn [] (plain (table-commands doc library)))))
+    (fn [] (plain (table-commands (if (map? (:ui/tables doc))
+                                    (inheriting doc doc (vec (sort (keys (:ui/tables doc)))))
+                                    doc)
+                                  library)))))
 
 (defn- applies?
   "Whether a view that says :when it applies does, to `x` (an entity's id, or a
@@ -5083,8 +5209,12 @@
 ;; What shows a UI — an application's frame, the document `shell` — is made of
 ;; parts named for what they are, not for the element a browser draws them as: a
 ;; sidebar, the main column, a rail beside what is read, and the places a shown
-;; UI's regions fill. A port lays its window out by them (a sidebar is its
+;; UI's regions fill. Each may hold a command table of the frame's (`:table`, one of its
+;; :ui/tables): whatever is displayed in it inherits that table (facts#55bd55fe). A port lays its window out by them (a sidebar is its
 ;; sidebar, a rail its inspector); the browser draws the elements below.
+
+(def ^:private pane-table-prop
+  {:type :value :doc "the command table, of the frame's :ui/tables, that whatever is displayed in this pane inherits (facts#55bd55fe): a keyword"})
 
 (defn- element
   "An element: its id first, if it has one, then its other attributes (name ->
@@ -5098,23 +5228,24 @@
 (register! :sidebar
   {:kind :container
    :doc "a frame's sidebar: what is beside the main column whatever is being shown — a title, a search, the links between screens, a catalog. A port draws it as its own sidebar (a window's source list, a phone's first column)"
-   :props {}
-   :render (fn [{:keys [draw]} _ children] (element "aside" nil false (apply str (map draw children))))
+   :props {:table pane-table-prop}
+   :render (fn [{:keys [draw]} {:keys [table]} children] (element "aside" {"data-table" (some-> table name)} false (apply str (map draw children))))
    :pane (fn [_ _ _] {})})
 
 (register! :main
   {:kind :container
    :doc "a frame's main column: where what is being shown goes — the places a shown UI's regions fill, and what stays around them"
-   :props {}
-   :render (fn [{:keys [draw]} _ children] (element "main" nil false (apply str (map draw children))))
+   :props {:table pane-table-prop}
+   :render (fn [{:keys [draw]} {:keys [table]} children] (element "main" {"data-table" (some-> table name)} false (apply str (map draw children))))
    :pane (fn [_ _ _] {})})
 
 (register! :rail
   {:kind :container
    :doc "what is complementary to the main column's content, beside it where there is room: the places for what is about the thing shown (its contents, its notes). A port draws it as the window's inspector, when something is placed in it"
-   :props {:label {:type :string :doc "what it is called, for a reader who cannot see where it is"}}
-   :render (fn [{:keys [draw]} {:keys [label]} children]
-             (element "div" {"aria-label" label "role" "complementary"} false (apply str (map draw children))))
+   :props {:label {:type :string :doc "what it is called, for a reader who cannot see where it is"}
+           :table pane-table-prop}
+   :render (fn [{:keys [draw]} {:keys [label table]} children]
+             (element "div" {"aria-label" label "role" "complementary" "data-table" (some-> table name)} false (apply str (map draw children))))
    :pane (fn [_ _ _] {})})
 
 (def ^:private place-roles
@@ -5128,10 +5259,11 @@
    :props {:name   {:type :string :required true :doc "the place: the name of the region put in it"}
            :role   {:type :string :doc "what it is for: \"article\" (what is read), \"navigation\" (links within what is shown), \"section\", \"header\", \"footer\", \"main\" (a frame with no other main column), or \"data\" (not drawn: what the shown UI's commands run on, as JSON) — a plain box if absent"}
            :label  {:type :string :doc "what it is called, for a reader who cannot see where it is"}
-           :hidden {:type :value :doc "true: it is not shown until something is put in it"}}
-   :render (fn [_ {:keys [name role label hidden]} _]
+           :hidden {:type :value :doc "true: it is not shown until something is put in it"}
+           :table  pane-table-prop}
+   :render (fn [_ {:keys [name role label hidden table]} _]
              (let [tag (get place-roles (str role) "div")]
-               (element tag {"id" name "aria-label" label
+               (element tag {"id" name "aria-label" label "data-table" (some-> table clojure.core/name)
                              ;; a script holds data, never code
                              "type" (when (= tag "script") "application/json")}
                         hidden "")))
