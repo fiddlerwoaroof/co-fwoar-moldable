@@ -4252,3 +4252,9 @@
         (is (not (str/includes? (measured {:width "40rem"}) "data-presents")))))
     (testing "no object, no presentation"
       (is (not (str/includes? (html "nobody") "data-presents"))))))
+
+(deftest the-link-view-draws-an-object-as-a-link-that-presents-it
+  ;; CLIM's presentation views: one way of drawing any object (facts#9e3c514b)
+  (is (= "<a href=\"/ada\" data-key=\"ada\" data-pt=\"person\" data-pobj=\"ada\" data-eid=\"7\">Ada &amp; co&#39;s</a>"
+         (views/presentation-html :link {"type" "person" "object" "ada" "eid" 7}
+                                  {:href "/ada" :label "Ada & co's" :attributes [["data-key" "ada"]]}))))

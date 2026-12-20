@@ -15,6 +15,7 @@
             [clojure.string :as str]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.platform :as platform]))
 
 (defn href "An object's address, by its ref: the application's (the host's :href)." [ref] ((:href @g/host) ref))
@@ -113,6 +114,29 @@
       (str "<a class=\"wl g-ent" (when (false? exists) " missing") "\" data-eid=\"" eid "\" href=\"" (esc (href ref))
            "\" title=\"" (esc ref) "\"" (presents e) "><span class=\"g-ns g-ns-" (esc (or ns "x")) "\">" (esc (or ns ""))
            "</span>" (esc title) "</a>"))))
+
+;; Presentation views (CLIM's views — a textual view, a menu's): one way of drawing
+;; any object, whatever its type, which a component asks for by name where it shows
+;; objects that way. The object stays a presentation of itself (`p`: {"type"
+;; "object" ...}, drawn as markdown-presentations/html-attributes makes one), so
+;; what a gesture on it does is the translators' wherever it is drawn
+;; (facts#9e3c514b).
+
+(defmulti presentation-html
+  "An object drawn in presentation view `view` -> HTML. `p` is its presentation;
+  `opts` what the view draws it with, as the view says."
+  (fn [view _p _opts] view))
+
+(defmethod presentation-html :link
+  ;; the link view: the object as a link to its address, under what it is called —
+  ;; as the viewer's sidebar has always drawn its pages. opts: :href, :label, and
+  ;; :attributes ([[name value] ...]) a component adds before the presentation's
+  [_ p {:keys [href label attributes]}]
+  (str "<a href=\"" (esc href) "\""
+       (apply str (for [[k v] (concat attributes (markdown-presentations/html-attributes p))
+                        :when (some? v)]
+                    (str " " k "=\"" (esc v) "\"")))
+       ">" (esc label) "</a>"))
 
 (defn title-of
   "What an entity is called."
