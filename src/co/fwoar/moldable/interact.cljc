@@ -79,7 +79,7 @@
 (def gesture-labels
   "How each gesture is made, for the pointer documentation and the menu: the
   browser's words. A port gives its own in the env's :labels (a tap, a long press)."
-  {"select" "click" "describe" "alt-click" "menu" "right-click" "drop" "drag"})
+  {"select" "click" "describe" "alt-click" "menu" "right-click" "drop" "drag" "hover" "hover"})
 
 (defn- labels-of [env] (or (:labels env) gesture-labels))
 
@@ -376,10 +376,14 @@
   (whatever its gesture) -> [{:t :result :label :gesture-label} ...]. A gesture
   is shown only beside the translator that gesture actually runs: one shadowed
   by a more specific or earlier translator is reachable from the menu alone.
-  `hits`: what applies to it, where whoever asks has it (`applicable`, no gesture)."
+  `hits`: what applies to it, where whoever asks has it (`applicable`, no gesture).
+  What a hover runs is not in it: a hover is a mouse's convenience, what it shows
+  lasts while the pointer rests there, and a menu (a finger's, held) has no pointer
+  resting (facts#3dd5fc81)."
   ([env p] (menu-items env p (applicable env p nil)))
   ([env _p hits]
-   (let [winner (memoize (fn [gesture] (:t (made-by hits gesture))))]
+   (let [hits   (remove #(= "hover" (get-in % [:t "gesture"])) hits)
+         winner (memoize (fn [gesture] (:t (made-by hits gesture))))]
      (->> hits
           (reduce (fn [[seen out] {:keys [t] :as hit}]
                     (let [k (or (first (get t "command")) (get t "id"))]

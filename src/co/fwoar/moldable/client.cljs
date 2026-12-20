@@ -1561,6 +1561,16 @@
         ui    (:table @rt)]
     (over-mode (assoc (merge shell ui) "commands" (merge (get shell "commands") (get ui "commands"))))))
 
+(defn- env-at
+  "The interaction's environment for what is at `el` in `root`: where the frame has
+  places and `el` is in none of them, it is the frame's own (its sidebar, its bar),
+  and only the frame's table is in force there — not the shown UI's, whose
+  translators are for what it drew (facts#3dd5fc81)."
+  [el root]
+  (if (and (some? ($ root "[data-place]")) (not (dom/closest el "[data-place]")))
+    (assoc (env) :table (over-mode (shell-table)))
+    (env)))
+
 (defn- env-in-force
   "The interaction's environment over the table in force: what the palette asks
   of (a command that is not enabled is not offered by name)."
@@ -1795,6 +1805,11 @@
         given  (into {} (for [live clears :let [fs (get @held-files live)] :when (seq fs)] [live fs]))]
     (-> (run-command! (interact/accepted-command specs name (vec supplied) values) {::accepted true} gadget)
         (.then (fn [done?] (accepted-done! gadget bound (if done? "done" "not done") clears given))))))
+
+(def ^:private hover-rest
+  "How long a mouse rests on a presentation before its :hover translator runs, in ms:
+  long enough that crossing a page to somewhere else runs nothing."
+  380)
 
 (defn fire!
   "What an applicable translator does: answer the pending argument, or run its
@@ -2392,6 +2407,33 @@
                            (dom/class! (:el p) "ui-sensitive" true))
                          (pointer-doc! doc)))))))
       (dom/on! root "mouseleave" unlight)
+      ;; The hover gesture (facts#3dd5fc81): a mouse come to rest on a presentation
+      ;; that a translator of the :hover gesture applies to — the table in force
+      ;; says which, and where — runs it, as a click runs the :select one. Only a
+      ;; mouse hovers (a finger's tap raises pointerover too, and is not one); the
+      ;; pointer must stay `hover-rest` ms on it, and leaving it first runs nothing.
+      ;; What the command shows (a link's card) is the effect's, and so is when it
+      ;; goes: it knows what it showed.
+      (let [hovered (atom nil)
+            leave!  (fn [] (when-let [{:keys [timer]} @hovered] (js/clearTimeout timer)) (reset! hovered nil))]
+        (dom/on! root "pointerover"
+                 (fn [ev]
+                   (when (and (owned? (.-target ev) root) (= "mouse" (.-pointerType ev)) (not (:accepting @rt)))
+                     (let [p (presentation-at (target-el (.-target ev)) root)]
+                       (when-not (and p (= (:el p) (:el @hovered)))
+                         (leave!)
+                         (when-let [hit (and p (first (interact/applicable (env-at (:el p) root) p "hover")))]
+                           (let [el (:el p)]
+                             (reset! hovered {:el el
+                                              :timer (js/setTimeout
+                                                      (fn [] (when (and (= el (:el @hovered)) (.-isConnected el))
+                                                               (fire! hit p)))
+                                                      hover-rest)}))))))))
+        (dom/on! root "pointerout"
+                 (fn [ev]
+                   (when-let [{:keys [el]} @hovered]
+                     (when (and (= "mouse" (.-pointerType ev)) (not (.contains el (.-relatedTarget ev))))
+                       (when (.contains el (.-target ev)) (leave!)))))))
       (dom/on! root "click"
                (fn [ev]
                  (when (owned? (.-target ev) root)

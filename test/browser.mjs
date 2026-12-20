@@ -240,6 +240,36 @@ try {
               outMenu.some((t) => t.startsWith("Pick them")), [slot("picked"), slot("hailed")]]`),
     [[true, true], ["person:2", null], ["person:2", "person:2"], true, false, true, ["person:2", "person:1"]]);
 
+  // The hover gesture (facts#3dd5fc81): a mouse come to rest on a presentation runs the
+  // :hover translator the table in force has for it; a finger's pointerover, or a mouse
+  // that leaves before it rests, runs nothing; and what a hover runs is not in the menu.
+  const resting = `{:ui/title "Resting"
+ :ui/state {:rested nil}
+ :ui/sources {:people {:query [:find ?p ?b :where [?p :person/born ?b]]}}
+ :ui/commands {:rest-on {:doc "Rest on them" :args [[:who :person]] :do [[:set :rested :who]]}}
+ :ui/translators [{:from :person :gesture :hover :command [:rest-on :object]}]
+ :ui/layout [:stack [:table {:source :people}] [:value {:slot :rested :label "rested"}]]}`;
+  check("a document with a :hover translator has no problems",
+    await page(`return (await (await fetch("/api/ui-save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "resting", source: ${JSON.stringify(resting)} }) })).json()).problems`),
+    0);
+  await goto("/ui/resting");
+  check("a mouse at rest on a presentation runs its :hover translator; a finger, or a mouse that moves on first, runs nothing; the menu leaves it out",
+    await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
+      const at = (o) => document.querySelector('.ui-root a[data-pobj="' + o + '"]');
+      await until(() => at("person:1") && at("person:2"));
+      const over = (el, pointerType) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType }));
+      const out = (el, to) => el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: to }));
+      over(at("person:1"), "touch"); const finger = await never(() => slot("rested"), 700);
+      over(at("person:1"), "mouse"); await never(() => false, 100); out(at("person:1"), document.body); const left = await never(() => slot("rested"), 700);
+      over(at("person:2"), "mouse"); await until(() => slot("rested")); const rested = slot("rested");
+      at("person:1").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 40 }));
+      const m = await until(() => document.querySelector(".ui-menu"));
+      const items = m ? [...m.querySelectorAll("button")].map((b) => b.textContent) : [];
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await until(() => !document.querySelector(".ui-menu"));
+      return [finger, left, rested, items.length > 0, items.some((t) => t.startsWith("Rest on them"))]`),
+    [null, null, "person:2", true, false]);
+
   // A command enabled by the object it is given (ticket:3d1df84d), and one that takes
   // the object it lacks from a slot (ticket:44fe1cd9): a view's button, enabled by the
   // object the view presents; a toolbar's item, about what the document's slot holds.

@@ -314,8 +314,11 @@
   translator whatever its gesture), and :drop (what is dragged let go on another
   presentation: the translator's `:onto` names the type it may be let go on, and
   its command names what is dragged `:object` and what it is dropped on
-  `:target`; chosen from the menu instead, the target is pointed at)."
-  #{:select :describe :menu :drop})
+  `:target`; chosen from the menu instead, the target is pointed at), and :hover
+  (a mouse come to rest on it: what is shown for as long as the pointer stays — a
+  convenience a finger has no way to, so never the only way to anything, and not
+  in the menu)."
+  #{:select :describe :menu :drop :hover})
 
 (def ^:private own-effects
   "What a command's body may do: effect -> its doc. An argument is the name of
@@ -5124,6 +5127,10 @@
    :render (fn [_ {:keys [name role label hidden]} _]
              (let [tag (get place-roles (str role) "div")]
                (element tag {"id" name "aria-label" label
+                             ;; what a place holds is the shown UI's, what is around
+                             ;; it the frame's: the command loop tells them apart by it
+                             ;; (a script holds data, and nothing that is pointed at)
+                             "data-place" (when-not (= tag "script") name)
                              ;; a script holds data, never code
                              "type" (when (= tag "script") "application/json")}
                         hidden "")))
