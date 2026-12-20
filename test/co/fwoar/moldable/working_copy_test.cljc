@@ -418,10 +418,31 @@
       (is (nil? (get (play (assoc-in s ["frame" "trying"] true) [["drag" {"add" "table"}]]) "drag")) "nothing, being tried")
       (is (nil? (at s "0" 0.5 0.5)) "nothing is dragged")
       (is (nil? (get (play (held {"move" "0"}) [["drag-end"]]) "drag"))))
+    (testing "let go where a platform's outline says the place: in a container, or between its children"
+      (let [new   (held {"add" "table"})
+            moved (held {"move" "0"})
+            in    (fn [state parent index] (get (copy/drop-between state {"parent" parent "index" index}) "command"))]
+        (is (= ["add-node" [] 0 "table"] (in new "" 0)) "before the first")
+        (is (= ["add-node" [] 2 "table"] (in new "" 2)) "after the last")
+        (is (= ["add-node" [1] nil "table"] (in new "1" nil)) "onto a container: into it")
+        (is (= ["add-node" [1] 1 "table"] (in new "1" 1)))
+        (is (nil? (in new "0" nil)) "a text holds nothing")
+        (is (nil? (in new "" 3)) "no such place")
+        (is (= ["move-node" [0] [] 2] (in moved "" 2)))
+        (is (nil? (in moved "" 1)) "where it is already")
+        (is (nil? (in (held {"move" "1"}) "1" 0)) "into its own inside")
+        (is (nil? (in s "" 0)) "nothing is dragged")
+        (testing "every place, for a port to say at once whether one takes it"
+          (is (= [["" nil] ["" 2] ["1" nil] ["1" 0] ["1" 1] ["1" 2]]
+                 (map (juxt #(get % "parent") #(get % "index")) (copy/drops moved))))
+          (is (nil? (copy/drops s))))))
     (testing "let go: an edit like any other, with nothing selected after"
       (let [moved (held {"move" "0"})
             s'    (play (selecting moved "1") [["design-edit" (get (copy/drop-at moved {"path" "1" "x" 0.5 "y" 0.5}) "command")]])]
         (is (= [:stack [:row [:text "two"] [:text "three"] [:text "one"]]] (layout s')))
+        (is (= (layout s') (layout (play moved [["design-edit" {"value" (pr-str ["move-node" [0] [1] nil])}]])))
+            "or given as its text, as a port's command loop gives a value")
+        (is (= (get s "source") (get (play s [["design-edit" "nonsense"]]) "source")))
         (is (nil? (frame s' "selected")))
         (is (= (get s "source") (get (play (state-of s') [["designer-undo"]]) "source")))))))
 

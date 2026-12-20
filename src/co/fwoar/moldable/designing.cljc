@@ -581,32 +581,55 @@
 (defn outline-pane
   "The outline of a draft (the store's \"outline\") as a pane: a gadget of class
   \"outline\", its \"rows\" nested ({\"id\" \"title\" \"detail\" \"symbol\" \"children\"}),
-  its \"value\" the id of the row selected; choosing a row runs `design-select` with its id."
-  [outline selected]
-  (letfn [(row [{:strs [path tag kind children] :as node}]
-            (let [[_ _ hint] (first (outline-rows (dissoc node "children") nil))]
-              (cond-> {"id" (path-key path) "title" (str tag) "symbol" (kind-symbols kind "questionmark.square.dashed")}
-                (seq hint)     (assoc "detail" hint)
-                (seq children) (assoc "children" (mapv row children)))))]
-    {"tag" "design-outline" "kind" "control"
-     "gadget" (ui/gadget "outline" :rows (if outline [(row outline)] [])
-                         :value (some-> selected path-key)
-                         :value-changed ["design-select"])}))
+  its \"value\" the id of the row selected; choosing a row runs `design-select` with its id.
+  A row that can be taken hold of says what is then held (\"drag\": {\"move\" its id}; not
+  the root), and while something is held `drops` are the places it can be let go
+  (co.fwoar.moldable.working-copy/drops), each with the command that does it."
+  ([outline selected] (outline-pane outline selected nil))
+  ([outline selected drops]
+   (letfn [(row [{:strs [path tag kind children] :as node}]
+             (let [[_ _ hint] (first (outline-rows (dissoc node "children") nil))]
+               (cond-> {"id" (path-key path) "title" (str tag) "symbol" (kind-symbols kind "questionmark.square.dashed")}
+                 (seq path)     (assoc "drag" {"move" (path-key path)})
+                 (seq hint)     (assoc "detail" hint)
+                 (seq children) (assoc "children" (mapv row children)))))]
+     {"tag" "design-outline" "kind" "control"
+      "gadget" (ui/gadget "outline" :rows (if outline [(row outline)] [])
+                          :value (some-> selected path-key)
+                          :value-changed ["design-select"]
+                          :drops drops)})))
 
 (defn palette-pane
   "The palette as a pane, from its rows (the working copy's :components): \"menus\", a
   menu of push-buttons for each kind of component there is (\"label\" the kind, \"items\"
-  gadgets that place one), and \"remove\", the push-button that takes away the node
-  selected (the root of a layout is not taken away)."
+  gadgets that place one: clicked, in the container selected or after the node; dragged,
+  holding \"drag\" {\"add\" tag}); \"library\", the same as an outline gadget to drag
+  from (a row for each kind, opened where `kinds-open` says, holding a row for each of its
+  components: what it is for beside it, what it holds where it is dragged, and its own
+  command, \"activate\", to place it as a click does); and \"remove\", the push-button
+  that takes away the node selected (the root of a layout is not taken away)."
   [rows selected]
-  {"tag" "design-palette" "kind" "control"
-   "menus" (vec (for [kind kinds
+  (let [by-kind (for [kind kinds
                       :let [cs (filter #(= kind (second %)) rows)]
                       :when (seq cs)]
-                  {"label" kind
-                   "items" (vec (for [[tag _ doc] cs]
-                                  (ui/gadget "push-button" :label (str tag) :title (str doc) :activate ["design-add" (str tag)])))}))
-   "remove" (ui/gadget "push-button" :label "Remove" :enabled (boolean (seq selected)) :activate ["design-remove"])})
+                  [kind cs])]
+    {"tag" "design-palette" "kind" "control"
+     "menus" (vec (for [[kind cs] by-kind]
+                    {"label" kind
+                     "items" (vec (for [[tag _ doc] cs]
+                                    (assoc (ui/gadget "push-button" :label (str tag) :title (str doc) :activate ["design-add" (str tag)])
+                                           "drag" {"add" (str tag)})))}))
+     "library" (ui/gadget "outline"
+                          :rows (vec (for [[kind cs] by-kind]
+                                       (cond-> {"id" (str "kind/" kind) "title" (str/capitalize kind)
+                                                "symbol" (kind-symbols kind "questionmark.square.dashed")
+                                                "children" (vec (for [[tag _ doc] cs]
+                                                                  (cond-> {"id" (str tag) "title" (str tag)
+                                                                           "symbol" (kind-symbols kind "questionmark.square.dashed")
+                                                                           "drag" {"add" (str tag)} "activate" ["design-add" (str tag)]}
+                                                                    (seq (str doc)) (assoc "detail" (str doc)))))}
+                                         (not (kinds-open kind)) (assoc "closed" true)))))
+     "remove" (ui/gadget "push-button" :label "Remove" :enabled (boolean (seq selected)) :activate ["design-remove"])}))
 
 (defn node-pane
   "The node selected as a pane — its \"title\" (its component), \"of\" (the kind of
@@ -641,6 +664,122 @@
   [rows]
   {"tag" "design-problems" "kind" "control"
    "problems" (vec (for [[path message] rows] {"path" path "message" message}))})
+
+(declare panes)
+
+(def ^:private pane-symbols
+  "The symbol each pane's tab is drawn with, as SF Symbols are named."
+  {"node" "slider.horizontal.3" "sources" "tablecells" "dig" "scope" "state" "switch.2" "edn" "curlybraces"})
+
+(defn tabs-pane
+  "The choice of the pane the properties' side shows (`panes`, the browser's tabs), as
+  a gadget: an option-pane whose value is the one shown, each option the symbol it is
+  drawn with beside it, choosing one `design-pane`.
+  `offered` are the names of those a port shows."
+  [shown offered]
+  {"tag" "design-tabs" "kind" "control"
+   "gadget" (ui/gadget "option-pane" :value (or shown "node")
+                       :options (vec (for [[n label] panes :when (some #{n} offered)]
+                                       {"value" n "text" label "symbol" (pane-symbols n)}))
+                       :value-changed ["design-pane"])})
+
+(defn source-live
+  "The live name a field of the Sources pane holds what is typed for an argument of
+  design-source-apply under."
+  [argument]
+  (str "design-source/" argument))
+
+(defn sources-pane
+  "The Sources pane as a pane, from its rows (the working copy's :sources) and the name
+  of the one shown (none, or one there is not: a new one is written), as the browser's
+  `sources-html` draws it: \"doc\" what a source is; \"list\", an outline gadget of the sources, choosing one
+  showing it (`design-source`); \"new\", the push-button that begins a new one; \"shown\",
+  the name of the one shown; \"fields\", its name (none for one that is shown: a source
+  is not renamed), query and inputs, each {\"name\" \"doc\" \"gadget\"}, a field holding
+  what is typed under the live name `source-live` gives; \"apply\", the push-button that
+  gives what they hold to design-source-apply (Add, for a new one) — each argument read
+  under its live name, else as it was drawn (\"value\") — and clears them; \"remove\",
+  the one that takes the source shown away."
+  [rows shown]
+  (let [[cname query inputs :as cur] (first (filter #(= shown (first %)) rows))
+        args ["name" "query" "inputs"]
+        drawn {"name" (or cname "") "query" (or query "") "inputs" (or inputs "")}]
+    (cond-> {"tag" "design-sources" "kind" "control"
+             "doc" "A source is a query that finds what the layout shows; a component names the source it shows."
+             "list" (ui/gadget "outline" :rows (vec (for [[n] rows] {"id" n "title" n "symbol" "tablecells"}))
+                               :value (when cur cname) :value-changed ["design-source"])
+             "new" (ui/gadget "push-button" :label "New Source" :activate ["design-source" ""])
+             "fields" (into (if cur
+                              []
+                              [{"name" "name" "doc" "What the layout calls it"
+                                "gadget" (ui/gadget "text-field" :live (source-live "name") :value "" :placeholder "works")}])
+                            [{"name" "query" "doc" "Datalog"
+                              "gadget" (ui/gadget "text-area" :live (source-live "query") :value (drawn "query") :lines 7 :code true
+                                                  :placeholder "[:find ?w ?year :where [?w :work/year ?year]]")}
+                             {"name" "inputs"
+                              "doc" "For its :in — e.g. [[:state :author]]; the source waits until each slot holds something, unless the input is [:optional [:state :venue]], which gives the query nil while the slot is empty"
+                              "gadget" (ui/gadget "text-field" :live (source-live "inputs") :value (drawn "inputs") :code true)}])
+             "apply" (ui/gadget "push-button" :label (if cur "Apply" "Add") :activate ["design-source-apply"]
+                                :accept (vec (for [a args] {"arg" a "live" (source-live a) "value" (drawn a)}))
+                                :clears (mapv source-live args))}
+      cur (assoc "shown" cname
+                 "remove" (ui/gadget "push-button" :label "Remove" :activate ["design-source-remove"])))))
+
+(defn state-pane
+  "The State pane as a pane, as the browser's `state-html` draws it: \"doc\" what a slot
+  is; \"slots\", each
+  {\"slot\" its name, \"value\" a field for what it starts with (`design-slot-value`),
+  \"type\" a menu of what it holds (`design-slot-type`; the :types rows' names, marked
+  plain values) — or, for a view's own object, whose type is fixed, \"holds\" its type —
+  \"remove\" the push-button that takes it away, and where it is drawn on another object
+  than the one it keeps, \"given\" {\"object\" that one, \"keep\" the push-button that keeps
+  it (`design-slot-example`)}}; \"add\", a field for a new slot's name and the button
+  that adds it; \"keys\", the parts of the interaction, each {\"key\" \"doc\" \"hint\" and a
+  text-area of its EDN whose new text is `design-key`'s}."
+  [slots keys types]
+  (let [new-slot "design-slot/new"]
+    {"tag" "design-state" "kind" "control"
+     "doc" (str "A slot remembers a choice — which composer was clicked. What is written is what the screen "
+                "starts with: empty for nothing chosen, or an object's id (as its address has it) to start with that one.")
+     "slots" (vec (for [[s value held fixed on] slots
+                        :let [held (not-empty held)]]
+                    (cond-> {"slot" s
+                             "value" (ui/gadget "text-field" :value value :code true
+                                                :placeholder "starts empty — or an object's id, or a value"
+                                                :value-changed ["design-slot-value" s])
+                             "remove" (ui/gadget "push-button" :label "Remove" :activate ["design-slot-remove" s])}
+                      fixed       (assoc "holds" (or held ""))
+                      (not fixed) (assoc "type" (ui/gadget "option-pane" :value (str "=" (or held ""))
+                                                           :options (vec (concat [{"value" "=" "text" "holds anything"}]
+                                                                                 (for [t types] {"value" (str "=" t) "text" t})
+                                                                                 (when (and held (str/starts-with? held "[") (not (some #{held} types)))
+                                                                                   [{"value" (str "=" held) "text" (str "a path of " (subs held 1 (dec (count held))))}])))
+                                                           :value-changed ["design-slot-type" s]))
+                      (and on (not= (pr-str on) value))
+                      (assoc "given" {"object" on
+                                      "keep" (ui/gadget "push-button" :label "Keep It" :activate ["design-slot-example" s])}))))
+     "add" {"field" (ui/gadget "text-field" :live new-slot :value "" :placeholder "a new slot's name")
+            "button" (ui/gadget "push-button" :label "Add" :activate ["design-slot-add"]
+                                :accept [{"arg" "slot" "live" new-slot "value" ""}] :clears [new-slot])}
+     "keys" (vec (for [[k text] keys
+                       :let [[what hint] (key-help k)]]
+                   {"key" k "doc" what "hint" hint
+                    "gadget" (ui/gadget "text-area" :value text :lines (if (= k "types") 2 6) :code true
+                                        :value-changed ["design-key" k])}))}))
+
+(defn edn-pane
+  "The EDN pane as a pane, from its row (the working copy's :text), as the browser's
+  `edn-html` draws it: \"gadget\", a text-area holding the working text, what is typed
+  under a live name; \"apply\", the push-button that gives it to design-edn-apply (read
+  under that name, else as it was drawn) and clears it. What the text comes to is the
+  store's to check: a text that is no document is said, and changes nothing."
+  [rows]
+  (let [text (str (ffirst rows))
+        live "design-edn/document"]
+    {"tag" "design-edn" "kind" "control"
+     "gadget" (ui/gadget "text-area" :live live :value text :lines 28 :code true)
+     "apply" (ui/gadget "push-button" :label "Apply" :activate ["design-edn-apply"]
+                        :accept [{"arg" "document" "live" live "value" text}] :clears [live])}))
 
 ;; ------------------------------------------------------------- the components
 ;;
