@@ -1,12 +1,15 @@
 ;; The moves an object may make from what it holds now: for each attribute of it whose
 ;; schema declares its moves (:graph/moves — the moves are entities of the graph,
 ;; :move/*), those that go from the value it holds, a button each, the change they make
-;; underneath (the :moves gadget). Which attribute, and which values follow which, is
+;; underneath (the :moves gadget) — or, given :control "menu", a menu that shows what is
+;; held and offers the moves from it. Which attribute, and which values follow which, is
 ;; asked of the graph: nothing here names one. A move that asks for a value (closing a
 ;; ticket as done asks what was done) asks for it in a sheet.
-{:doc     "the moves an object may make from what it holds now, a button each: the change each makes underneath"
+{:doc     "the moves an object may make from what it holds now, a button each (or a menu of them): the change each makes underneath"
  :title   "Moves"
- :props   {:object {:type :object :required true :doc "the object: a ref, or [:state slot] for the one a slot holds"}}
+ :props   {:object  {:type :object :required true :doc "the object: a ref, or [:state slot] for the one a slot holds"}
+           :control {:type :string :doc "\"buttons\" (the default), a button each, or \"menu\": a menu that begins on what is held and makes the move chosen"}
+           :label   {:type :string :doc "what the buttons are called together, or the menu's label"}}
  :sources {:moves {:query  [:find ?a ?from ?to ?label ?asks ?order
                             :in $ ?o
                             :where
@@ -19,4 +22,4 @@
                             [(get-else $ ?m :move/label "") ?label]
                             [(get-else $ ?m :move/asks "") ?asks]]
                    :inputs [[:prop :object]]}}
- :layout  [:moves {:source :moves :object [:prop :object]}]}
+ :layout  [:moves {:source :moves :object [:prop :object] :control [:prop :control] :label [:prop :label]}]}

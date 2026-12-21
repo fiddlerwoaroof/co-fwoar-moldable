@@ -519,6 +519,13 @@
                     :args [[:object :any] [:attribute :any] [:from :any] [:to :any] [:asks :any]
                            [:value :any {:of :asks :on :object}]]
                     :do [[:change :object :attribute :from :to :asks :value]]}
+    ;; the choice of a menu of commands (the :moves gadget drawn as a menu): the option
+    ;; chosen is the command it runs, written as JSON ([name arg ...]), and every port
+    ;; runs that one in its place, as a gadget naming it would
+    ;; (co.fwoar.moldable.interact/chosen) — what it lacks asked for in its sheet, and
+    ;; nothing run for an option that names none (the one that says what is held)
+    :run-chosen    {:unlisted true :doc "Run the command chosen in a menu"
+                    :args [[:command :any]] :runs :command}
     ;; a field of the sheet that decides what another is (the attribute a value is of)
     ;; has changed: the sheet is made again from what its fields now hold
     :sheet-follow {:unlisted true :doc "Ask again, by what the sheet now holds" :args [[:value :any]] :do [[:sheet-follow]]}
@@ -1129,7 +1136,7 @@
     @found))
 
 (def ^:private command-keys
-  #{:args :confirm :do :doc :id :key :keys :label :menu :ops :order :sheet :short-label :symbol :toolbar :unlisted :when})
+  #{:args :confirm :do :doc :id :key :keys :label :menu :ops :order :runs :sheet :short-label :symbol :toolbar :unlisted :when})
 
 (def normalize-keys
   "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
@@ -1247,8 +1254,14 @@
                            (and (seq ks) (every? normalize-keys ks))
                            (normalize-keys ks)))))
          [{:path (conj path :keys) :message "must be modifiers+key (e.g. \"cmd+shift+h\"), or a vector of such chords"}])
-       (if-not (and (sequential? (:do c)) (seq (:do c)))
+       (cond
+         ;; (one that runs the command it is given does nothing itself: it names the argument)
+         (contains? c :runs)
+         (when-not (some #(= (keyword (:runs c)) (keyword (first %))) (:args c))
+           [{:path (conj path :runs) :message "must name one of its arguments: the one that holds the command it runs"}])
+         (not (and (sequential? (:do c)) (seq (:do c))))
          [{:path (conj path :do) :message "required: a vector of effects, e.g. [[:set :slot :arg]]"}]
+         :else
          (for [[i e] (map-indexed vector (:do c))
                :let [eff   (when (vector? e) (first e))
                      spec  (when eff (specs eff))
@@ -4639,7 +4652,7 @@
 (defn gadget-html
   "Draw a `gadget` map as HTML for its class."
   ([g] (gadget-html g nil))
-  ([{:strs [class label value placeholder lines options none live plain remember strict complete decides]
+  ([{:strs [class label value placeholder lines options none live plain remember strict complete decides holds]
      activate "activate" value-changed "value-changed" :as g}
     {:keys [button-class]}]
    (case class
@@ -4716,6 +4729,10 @@
           (when live (str " data-live=\"" (esc live) "\""))
           (when remember (str " data-remember=\"" (esc remember) "\""))
           (when value-changed (str " data-value-command=\"" (attr-json value-changed) "\""))
+          ;; (it shows what is held: once its command has run, done or not, it is on
+          ;; what it is drawn with, not on what was chosen — a port whose menu is
+          ;; drawn from its value has nothing to do for it)
+          (when holds " data-holds=\"1\"")
           ">"
           (when (some? none) (str "<option value=\"" (esc none) "\">—</option>"))
           (apply str (for [{opt-val "value" text "text"} options]
@@ -6572,38 +6589,77 @@
   (let [s (str (if (keyword? a) (subs (str a) 1) a))]
     (if (str/starts-with? s ":") s (str ":" s))))
 
-(defn- move-buttons
-  "The buttons that make the moves of `rows` ([attribute from to label asks order]
-  ..., in the order the schema lists them) on `object`: a move that asks for
+(defn- move-commands
+  "The moves of `rows` ([attribute from to label asks order] ..., in the order the
+  schema lists them) on `object` -> [[label command] ...]: a move that asks for
   nothing names the change it makes, one that asks names `move` (its value asked
   for in a sheet) and says so (…)."
   [object rows]
   (vec (for [[a from to label asks] (sort-by (fn [[a _ _ _ _ order]] [(move-name a) (or order 0)]) rows)
              :let [asks  (when (and (some? asks) (seq (str asks))) (move-name asks))
                    label (str (if (seq (str label)) label to) (when asks "…"))]]
-         [:button {:label label
-                   :command (if asks
-                              [:move object (move-name a) (move-arg from) (move-arg to) asks]
-                              [:change object (move-name a) (move-arg from) (move-arg to)])}])))
+         [label (if asks
+                  [:move object (move-name a) (move-arg from) (move-arg to) asks]
+                  [:change object (move-name a) (move-arg from) (move-arg to)])])))
+
+(defn- move-buttons
+  "The buttons that make the moves of `rows` on `object` (`move-commands`)."
+  [object rows]
+  (mapv (fn [[label command]] [:button {:label label :command command}]) (move-commands object rows)))
+
+(defn- move-menus
+  "The menus that make the moves of `rows` on `object`, one for each attribute they
+  move -> [{\"label\" \"gadget\"} ...]: an option-pane that begins on what the object
+  holds (an option that runs nothing) and offers the moves from it, each option the
+  command it runs as JSON, chosen through `run-chosen` — so a move that asks for a
+  value asks in its sheet, and a menu whose sheet is cancelled is still on what is
+  held. Called `label`, else by the attribute's name."
+  [object rows label]
+  (vec (for [[a rows] (sort-by key (group-by (comp move-name first) rows))
+             :let [held (nth (first rows) 1)]]
+         {"label"  (or label (let [n (subs a 1)] (subs n (inc (or (str/index-of n "/") -1)))))
+          "gadget" (gadget "option-pane"
+                           :value-changed ["run-chosen"]
+                           :holds true
+                           :value ""
+                           :options (into [{"value" "" "text" (str held)}]
+                                          (for [[text command] (move-commands object rows)]
+                                            {"value" (json/write (plain command)) "text" text})))})))
+
+(defn- moves-menu?
+  "Is the :moves gadget drawn as a menu (`:control \"menu\"`)? Buttons otherwise."
+  [control]
+  (= "menu" (some-> control name)))
 
 (register! :moves
   {:kind :control
-   :doc "the moves an object may make from what it holds now, a button each — the change it makes underneath: [:moves {:source :moves :object [:prop :object]}], the source the moves that apply (rows of attribute, from, to, label, asks, order: the composite object-moves asks them of the graph). A move that asks for a value (closing a ticket as done asks what was done) asks for it in a sheet; one that does not apply is not offered"
-   :props {:source {:type :source :required true :doc "the moves that apply: rows of [attribute from to label asks order], as the composite object-moves finds them"}
-           :object {:type :object :required true :doc "the object they move: a ref, or [:state slot] for the one a slot holds"}
-           :label  {:type :string :doc "what the group of buttons is called, for a reader who cannot see it (default: Moves)"}}
-   ;; for a port: a row of buttons, each a pane as any button's (nothing new to draw)
-   :pane (fn [{:keys [pane]} {:keys [source object label]} _]
-           (cond-> {"children" (if (seq (str object))
-                                 (mapv pane (move-buttons object (rows-of source)))
-                                 [])}
+   :doc "the moves an object may make from what it holds now, a button each — the change it makes underneath: [:moves {:source :moves :object [:prop :object]}], the source the moves that apply (rows of attribute, from, to, label, asks, order: the composite object-moves asks them of the graph). A move that asks for a value (closing a ticket as done asks what was done) asks for it in a sheet; one that does not apply is not offered. With :control \"menu\", a menu for each attribute in place of the buttons: it shows what the object holds and offers the moves from it, and choosing one makes that move (asking in its sheet what it asks for; cancelled, the menu is still on what is held)"
+   :props {:source  {:type :source :required true :doc "the moves that apply: rows of [attribute from to label asks order], as the composite object-moves finds them"}
+           :object  {:type :object :required true :doc "the object they move: a ref, or [:state slot] for the one a slot holds"}
+           :label   {:type :string :doc "what the group of buttons is called, for a reader who cannot see it (default: Moves); a menu's label (default: the attribute's name)"}
+           :control {:type :string :doc "how the moves are offered: \"buttons\" (the default), a button each, or \"menu\", a menu of them beginning on what is held"}}
+   ;; for a port: a row of buttons, each a pane as any button's — or of menus, each an
+   ;; option-pane gadget's (nothing new to draw)
+   :pane (fn [{:keys [pane]} {:keys [source object label control]} _]
+           (cond-> {"children" (cond
+                                 (not (seq (str object))) []
+                                 (moves-menu? control)    (move-menus object (rows-of source) label)
+                                 :else                    (mapv pane (move-buttons object (rows-of source))))}
              label (assoc "label" label)))
-   :render (fn [{:keys [draw]} {:keys [source object label]} _]
-             (let [buttons (when (seq (str object)) (move-buttons object (rows-of source)))]
-               (if (empty? buttons)
+   :render (fn [{:keys [draw]} {:keys [source object label control]} _]
+             (let [menu?    (moves-menu? control)
+                   controls (when (seq (str object))
+                              (if menu?
+                                (move-menus object (rows-of source) label)
+                                (move-buttons object (rows-of source))))]
+               (if (empty? controls)
                  ""
-                 (str "<div class=\"ui-moves\" role=\"group\" aria-label=\"" (esc (or label "Moves")) "\">"
-                      (apply str (map draw buttons))
+                 (str "<div class=\"ui-moves" (when menu? " ui-moves-menu") "\" role=\"group\" aria-label=\"" (esc (or label "Moves")) "\">"
+                      (if menu?
+                        (apply str (for [{l "label" g "gadget"} controls]
+                                     (str "<label class=\"ui-input ui-select\"><span class=\"ui-label\">" (esc l) "</span>"
+                                          (gadget-html g) "</label>")))
+                        (apply str (map draw controls)))
                       "</div>"))))})
 
 (register! :choose
