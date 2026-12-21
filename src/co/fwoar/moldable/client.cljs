@@ -335,6 +335,8 @@
   ([name] (interact/enabled? (env) name))
   ([name supplied given] (interact/enabled? (env) name supplied given)))
 
+(declare table-in-force)
+
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
   not enabled is disabled (a control cannot be used; anything else says
@@ -342,7 +344,9 @@
   (`interact/hint`, facts#1c19c138): data-command-hint, and a title where it has
   none; one drawn only for a command's sake (data-when-command, a toolbar's item) is
   hidden only where the session may not run its command at all, and otherwise drawn
-  disabled as any gadget is (facts#6caa95e8). Only
+  disabled as any gadget is (facts#6caa95e8) — and hidden where its command is no
+  command of the table in force at all (what was drawn for the page shown, once no
+  page is: facts#4742a609). Only
   what this put there is taken away again: a control a component drew disabled
   stays so. (The server draws the same marks: co.fwoar.moldable.ui/disabled-html.)"
   []
@@ -358,9 +362,11 @@
         named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
                                   (catch :default _ nil)))]
     (let [tools (keys (get-in (mode-now) [:table "commands"]))
-          held  (interact/hidden e (set (remove #(on? [%]) tools)) tools)]
-      (doseq [el ($$ js/document "[data-when-command]")]
-        (set! (.-hidden el) (contains? held (dom/data el "when-command")))))
+          held  (interact/hidden e (set (remove #(on? [%]) tools)) tools)
+          known (get (table-in-force) "commands")]
+      (doseq [el ($$ js/document "[data-when-command]")
+              :let [c (dom/data el "when-command")]]
+        (set! (.-hidden el) (or (contains? held c) (not (contains? known c))))))
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
             :let [command (or (named el attr) [nil])
@@ -959,7 +965,7 @@
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
          settled-choice!
          follow-sheet! sheet-stale?
-         name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force field-options)
+         name-accepting! palette! palette-draw! palette-selected env-in-force field-options)
 
 (defn- apple?
   "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
@@ -2994,18 +3000,24 @@
                  (dom/title! title)
                  (dom/set-content!
                   (str "<h1>" (esc title)
-                       " <a class=\"ui-design-link mono\" href=\"" (esc (dom/ui-href doc)) "?design=1\">✎ design</a></h1>"
+                       ;; (designing is offered only to a session that may design:
+                       ;; the command loop shows it where design-ui is enabled)
+                       " <a class=\"ui-design-link mono\" href=\"" (esc (dom/ui-href doc)) "?design=1\" data-when-command=\"design-ui\" hidden>✎ design</a></h1>"
                        html
                        "<details class=\"ui-source mono\"><summary>ui/" (esc doc) ".edn</summary>"
                        "<pre><code>" (esc source) "</code></pre></details>"))
                  (start! (dom/mount ".ui-root") ui doc nil))))
           (.catch
            (fn [e]
+             ;; why it is not shown is a notice, not the page's prose (no drop cap:
+             ;; facts#1bdba00a); and a new UI is offered only to a session that may
+             ;; design one (design-ui's operation: the command loop shows it)
              (dom/set-content!
-              (str "<h1>" (esc (if list? "UIs" name)) "</h1><p class=\"g-empty\">" (esc (.-message e)) "</p>"
+              (str "<h1>" (esc (if list? "UIs" name)) "</h1><div class=\"g-empty ui-notice\" role=\"status\">" (esc (.-message e)) "</div>"
                    (when-not list?
-                     (str "<p><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
-                          (esc name) " →</a></p>"))))))))))
+                     (str "<div class=\"ui-offer\" data-when-command=\"design-ui\" hidden><a class=\"wl\" href=\"" (esc (dom/ui-href name)) "?design=1\">Design a UI called "
+                          (esc name) " →</a></div>"))))
+             (enablement!)))))))
 
 ;; ---------------------------------------------------------------- reloading
 ;;
