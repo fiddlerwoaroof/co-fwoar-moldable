@@ -997,7 +997,7 @@
                       (.then (fn [_] (pointer-doc! "copied") false))
                       (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false)))
       "copy-link" (let [href (str (.-origin js/location) (.-pathname js/location) (.-search js/location)
-                                  "#" (js/encodeURIComponent (str (plain a))))]
+                                  "#" (enc (str (plain a))))]
                       (-> (.writeText (.-clipboard js/navigator) href)
                           (.then (fn [_] (pointer-doc! "link copied") false))
                           (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false))))
@@ -1343,6 +1343,19 @@
                         "\" title=\"give the command up (Esc)\">cancel</button>"))
     (dom/mark-ephemeral! bar)))
 
+(defn- accept-scopes
+  "Where a wait for an object dims what cannot answer it: the UI's root, and every
+  element the command loop listens on that is not inside it (the frame's, <body>)."
+  [root]
+  (let [body (.-body js/document)
+        listening (filter #(.hasAttribute % "data-ui-listening") (cons body ($$ body "[data-ui-listening]")))]
+    (distinct (remove nil? (cons root (remove #(and root (.contains root %)) listening))))))
+
+(defn- heard-in
+  "The element whose listener hears `el` (the nearest that listens), else `root`."
+  [el root]
+  (or (dom/closest el "[data-ui-listening]") root))
+
 (defn- accept!
   "Wait for the reader to point at something that can be a `type` -> a promise
   of the presentation, rejected on Esc. `doc` is what the command does and `arg`
@@ -1365,11 +1378,15 @@
            ;; (in the sheet a gesture is made in while one is open: what is outside it is inert)
            (when-let [place (or (open-sheet) root)]
              (.insertBefore place bar (.-firstChild place)))
-           (dom/class! root "ui-accepting" true)
-           (doseq [el ($$ root "[data-pt],[data-presents]")]
+           ;; (marked across everything the loop hears — the UI's root and the frame around
+           ;; it, whose sidebar draws presentations too, heard by the listener on <body>:
+           ;; facts#d7fd38b2 — each presentation as the listener that hears it finds it)
+           (doseq [r (accept-scopes root)] (dom/class! r "ui-accepting" true))
+           (doseq [el ($$ (.-body js/document) "[data-pt],[data-presents]")
+                   :let [heard (heard-in el root)]]
              (dom/class! el "ui-acceptable"
-                         (some #(and (= el (:el %)) (seq (interact/applicable (env-of %) % "select")))
-                               (presentations-around el root))))
+                         (boolean (some #(and (= el (:el %)) (seq (interact/applicable (env-of %) % "select")))
+                                        (presentations-around el heard)))))
            (pointer-doc! (interact/accept-prompt prompt type))))
         ;; what answered it was pointed at (or named, or the one offered): it is the newest
         (.then remember!)
@@ -1377,8 +1394,8 @@
          (fn []
            (swap! rt assoc :context "command" :accepting nil)
            (.remove bar)
-           (dom/class! root "ui-accepting" false)
-           (doseq [el ($$ root ".ui-acceptable")] (dom/class! el "ui-acceptable" false))
+           (doseq [r (accept-scopes root)] (dom/class! r "ui-accepting" false))
+           (doseq [el ($$ (.-body js/document) ".ui-acceptable")] (dom/class! el "ui-acceptable" false))
            (pointer-doc! ""))))))
 
 (declare listen!)
