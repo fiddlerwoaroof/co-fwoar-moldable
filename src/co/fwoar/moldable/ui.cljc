@@ -904,8 +904,11 @@
                             (some? (if (coll? r) (first (flatten (seq r))) r)))
                           (catch #?(:clj Exception :cljs :default) _ false))))
         lattice (delay (plain {:root root-type :value-root value-root :types (types-of-table doc db)}))
+        ;; (a key the db cannot look up — a graph whose refs are not unique, as a
+        ;; designer's working copy draws over — is of no type: the command is not asked)
         kind  (memoize (fn [key]
-                         (when-let [eid (and db (not (value? key)) (g/entid db key))]
+                         (when-let [eid (and db (not (value? key))
+                                             (try (g/entid db key) (catch #?(:clj Exception :cljs :default) _ nil)))]
                            (presented db eid))))
         ;; is the object one the argument could be: of its type (an entity), or
         ;; a value where the argument is one
