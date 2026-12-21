@@ -16,7 +16,7 @@
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
-            [co.fwoar.moldable.platform :as platform]))
+            [co.fwoar.moldable.routes :as routes]))
 
 (defn href "An object's address, by its ref: the application's (the host's :href)." [ref] ((:href @g/host) ref))
 
@@ -35,9 +35,10 @@
       (str/replace "\"" "&quot;") (str/replace "'" "&#39;")))
 
 (def url-encode
-  "A string as one URL component, as the viewer's encodeURIComponent writes it:
-  everything but letters, digits and - _ . ! ~ * ' ( ) escaped."
-  platform/encode-component)
+  "A string as one component of an address, as encodeURIComponent writes it but with `:`
+  left as it is (co.fwoar.moldable.routes/component; facts#bd34bce8): everything but
+  letters, digits, `:` and - _ . ! ~ * ' ( ) escaped."
+  routes/component)
 
 (defn- ns-color
   "The colour a graph draws a node of this namespace in: the application's (the

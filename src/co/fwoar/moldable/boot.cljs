@@ -22,7 +22,7 @@
 (g/adapt! objects/adapter)
 
 ;; an object's address here: the screen that shows one (ui/inspect), as the server gives it
-(dom/host! {:href (fn [ref] (str (dom/ui-href "inspect") "?path=" (js/encodeURIComponent ref)))
+(dom/host! {:href (fn [ref] (str (dom/ui-href "inspect") "?path=" (dom/enc ref)))
             ;; a view an inspector did not work out: drawn here, from its data
             :view-html local/view-html})
 
