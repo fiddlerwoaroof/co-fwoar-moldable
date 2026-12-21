@@ -4003,6 +4003,8 @@
       (is (= {"call" {"ada" true} "person-card.visit" {"ada" true}}
              (get (ui/applicable snap doc ["grace" "ada"] library {}) "commands"))
           "where a port asks about the objects on the page")
+      (is (= {} (ui/enabled-commands {:db (d/db-with (d/empty-db {}) [{:person/id "node"}]) :schema {}} doc {} library ["node"]))
+          "over a graph whose refs it cannot look up (a designer's working copy): asked about nothing, and nothing thrown")
       (is (= {"commands" {"call" {"ada" true} "person-card.visit" {"ada" true}}}
              (get (ui/panes snap doc {:state {:who "ada"} :library library}) "tested"))
           "and a drawing comes with the answer for what its slots hold"))
