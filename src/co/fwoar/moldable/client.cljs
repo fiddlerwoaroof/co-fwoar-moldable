@@ -339,7 +339,9 @@
   not enabled is disabled (a control cannot be used; anything else says
   aria-disabled and is .ui-disabled), saying why — what would enable it
   (`interact/hint`, facts#1c19c138): data-command-hint, and a title where it has
-  none; one drawn only for a command's sake (data-when-command) is hidden. Only
+  none; one drawn only for a command's sake (data-when-command, a toolbar's item) is
+  hidden only where the session may not run its command at all, and otherwise drawn
+  disabled as any gadget is (facts#6caa95e8). Only
   what this put there is taken away again: a control a component drew disabled
   stays so. (The server draws the same marks: co.fwoar.moldable.ui/disabled-html.)"
   []
@@ -354,11 +356,12 @@
                                  v)))
         named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
                                   (catch :default _ nil)))]
-    (doseq [el ($$ js/document "[data-when-command]")]
-      (set! (.-hidden el) (not (on? [(dom/data el "when-command")]))))
+    (let [tools (keys (get-in (mode-now) [:table "commands"]))
+          held  (interact/hidden e (set (remove #(on? [%]) tools)) tools)]
+      (doseq [el ($$ js/document "[data-when-command]")]
+        (set! (.-hidden el) (contains? held (dom/data el "when-command")))))
     (doseq [attr gadget-attributes
             el   ($$ js/document (str "[data-" attr "]"))
-            :when (not (.hasAttribute el "data-when-command"))
             :let [command (or (named el attr) [nil])
                   off?  (not (on? command))
                   ours? (.hasAttribute el "data-command-disabled")]]

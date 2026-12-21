@@ -889,6 +889,14 @@
 
 (declare state)
 
+(defn- shows?
+  "Whether the document's layout draws a component of the tag `tag` anywhere in it."
+  [doc tag]
+  (letfn [(walk [x] (and (vector? x)
+                         (or (= tag (first x))
+                             (some walk (rest x)))))]
+    (boolean (walk (:ui/layout doc)))))
+
 (defn- command-answerer
   "What `enabled-commands` answers with, for one command at a time: (fn [c keys])
   -> for a command whose :when asks about an object it is given, {object-key
@@ -920,6 +928,7 @@
     {:held   held
      :answer (fn [c keys]
                (let [w       (:when c)
+                     shown   (when (map? w) (:shows w))
                      source? (and (map? w) (contains? w :query))
                      q       (if source? (:query w) w)
                      ins     (if source? (vec (:inputs w)) [])
@@ -928,7 +937,10 @@
                                                            (arg-ref? i)   obj
                                                            :else          i))
                                              ins))]
-                 (if about
+                 (cond
+                   ;; what the document shown draws (a behaviour it asks for): no query
+                   shown (when (shows? doc shown) true)
+                   about
                    (let [type (some (fn [spec] (when (and (vector? spec) (= about (first spec))) (second spec)))
                                     (:args c))]
                      (not-empty
@@ -936,7 +948,7 @@
                                      ;; (no graph: nothing to ask, and no object to find)
                                      :when (and db type (fits? type k) (ask q (fill (object db k))))]
                                  [k true]))))
-                   (when (ask q (fill nil)) true))))}))
+                   :else (when (ask q (fill nil)) true))))}))
 
 (defn enabled-commands
   "Which of the document's commands that say `:when` apply in a state -> {name
@@ -1176,7 +1188,7 @@
        ;; when it applies is a condition and the words that say what would make it hold,
        ;; said where it is disabled (facts#1c19c138, facts#8fed11e1)
        (when (and (contains? c :when)
-                  (or (vector? (:when c)) (and (map? (:when c)) (contains? (:when c) :query)))
+                  (or (vector? (:when c)) (and (map? (:when c)) (or (contains? (:when c) :query) (contains? (:when c) :shows))))
                   (not (and (map? (:when c)) (string? (:enabled-by (:when c))) (not (str/blank? (:enabled-by (:when c)))))))
          [{:path (conj path :when :enabled-by)
            :message "a command's :when is {:query q :inputs [...] :enabled-by \"…\"}: the condition, and what would make it hold, in words a reader can act on (said where the command is disabled)"}])
@@ -1184,6 +1196,13 @@
          (let [w (:when c)
                q (if (and (map? w) (contains? w :query)) (:query w) w)]
            (cond
+             ;; {:shows tag}: it applies where the document shown draws that component
+             (and (map? w) (contains? w :shows))
+             (concat
+              (when-not (keyword? (:shows w))
+                [{:path (conj path :when :shows) :message "must name a component (a keyword): the command applies where the document shown draws one"}])
+              (when (some #(not (#{:shows :enabled-by} %)) (keys w))
+                [{:path (conj path :when) :message "unknown key (known, with :shows: :enabled-by :shows)"}]))
              (and (map? w) (contains? w :query) (some #(not (#{:query :inputs :enabled-by} %)) (keys w)))
              [{:path (conj path :when) :message "unknown key (known: :enabled-by :inputs :query)"}]
              (not (or (vector? q) (map? q)))
@@ -3234,8 +3253,9 @@
   the class `ui-disabled` and, on a control, `disabled` — and where `off?` says why
   (it answers with the words, `interact/hint`: facts#1c19c138), `data-command-hint`
   and, where it has none, a `title` saying it. An element drawn only for a command's
-  sake (`data-when-command`) is left to be shown or hidden; one a component drew
-  disabled, or that is marked already, is left as it is. Nothing drawn, or nothing disabled, nothing
+  sake (`data-when-command`, a toolbar's item) is marked as any gadget is — it is
+  hidden only where the session may not run its command at all (`shown-html`). One a
+  component drew disabled, or that is marked already, is left as it is. Nothing drawn, or nothing disabled, nothing
   changed."
   ([html off] (disabled-html html off (let [off (set off)] #(contains? off (named-command %)))))
   ([html off off?]
@@ -3246,8 +3266,7 @@
     (let [parts (reduce
                  (fn [{:keys [from out] :as acc} {:keys [name at end]}]
                    (let [names (attr-names html at end)]
-                     (if-let [why (and (not (names "data-when-command"))
-                                       (not (names "data-command-disabled"))
+                     (if-let [why (and (not (names "data-command-disabled"))
                                        (not (names "disabled"))
                                        (some (fn [attr]
                                                (when-let [[a b] (attr-span html at end attr)]
@@ -3343,6 +3362,10 @@
         ;; (why one may not be run: what the drawing says on it)
         why    (fn [n] (or (interact/hint {:table tbl} n) true))]
     {:names off
+     ;; those the session may not run for want of an operation: what is drawn for a
+     ;; command's sake alone is hidden for them, and drawn disabled, saying why, for
+     ;; the rest (facts#6caa95e8)
+     :withheld (interact/hidden {:table tbl} off-set)
      :looks (vec (sort (into off-set (keys cmds))))
      :reads (vec (sort-by str (distinct
                                (for [c (vals cmds)
@@ -3512,8 +3535,8 @@
                       ;; its component drew it (a gated one hidden) for the command
                       ;; loop to show
                       (cond-> (some? *operations*)
-                        (shown-html (let [off (set (some-> (:disabled env) deref :names))]
-                                      (fn [command] (contains? off command))))))
+                        (shown-html (let [held (or (some-> (:disabled env) deref :withheld) #{})]
+                                      (fn [command] (contains? held command))))))
            ;; an invisible component can still be seen, picked and moved where a UI is designed
            html   (if (and (:design? env) (= :behaviour kind))
                     (str "<span class=\"ui-behaviour-badge mono\">" (esc (name tag)) "</span>" html)

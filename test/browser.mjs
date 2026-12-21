@@ -301,7 +301,7 @@ try {
       return [a, b, ui.problems.length, [c["person-elder.toast"].tested, c["person-elder.toast"].about], [c.honour.about, c.honour.args]]`),
     [0, 0, 0, [true, "who"], ["who", [["who", "person", { slot: "picked" }]]]]);
   await goto("/ui/elders");
-  check("a view's button is enabled by the object the view presents; a toolbar's item runs its command on what the slot holds, and is there only where it applies to that",
+  check("a view's button is enabled by the object the view presents; a toolbar's item runs its command on what the slot holds, and is enabled only where it applies to that — elsewhere drawn disabled (facts#80164612)",
     await page(`const slot = (k) => new URLSearchParams(location.search).get(k);
       const toasts = () => [...document.querySelectorAll(".ui-root button.ui-button")].filter((b) => b.textContent === "Toast");
       const item = () => document.querySelector("#shell .ui-toolbar [data-key=honour]");
@@ -310,11 +310,11 @@ try {
       const buttons = toasts().map((b) => b.disabled);
       const unknown = item().hidden;
       click(row("person:2"));
-      await until(() => slot("picked") === "person:2" && item() && item().hidden);
-      const forGrace = [slot("picked"), item().hidden, toasts().map((b) => b.disabled)];
+      await until(() => slot("picked") === "person:2" && item() && item().disabled);
+      const forGrace = [slot("picked"), item().disabled && !item().hidden, toasts().map((b) => b.disabled)];
       click(row("person:1"));
-      await until(() => slot("picked") === "person:1" && item() && !item().hidden);
-      const forAda = [slot("picked"), item().hidden];
+      await until(() => slot("picked") === "person:1" && item() && !item().disabled);
+      const forAda = [slot("picked"), item().disabled];
       click(item());
       await until(() => slot("honoured"));
       click(toasts()[0]);

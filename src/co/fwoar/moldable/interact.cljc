@@ -239,6 +239,21 @@
          (or (not-empty (str (get cmd "hint")))
              (str (or (not-empty (str (get cmd "doc"))) name) ": not available here")))))))
 
+(declare withheld)
+
+(defn hidden
+  "Of a table's commands, those what is drawn for a command's sake alone (a
+  toolbar's item, data-when-command) is hidden for, given the names of those that
+  may not be run now (`off`): the ones the session was not given the operations for
+  (`withheld`), and those of `tools` (a mode's commands, which the tool answers for
+  itself, laying out its own bar) that do not apply. Every other is drawn disabled,
+  saying what would enable it (facts#6caa95e8, facts#80164612)."
+  ([env off] (hidden env off nil))
+  ([env off tools]
+   (into (set (keys (withheld env)))
+         (filter (set off))
+         tools)))
+
 (defn hints
   "Every command of the table that may not be run now -> {name why} (`hint`): what a
   port says where it draws one disabled — a gadget's title, a menu's or a toolbar's

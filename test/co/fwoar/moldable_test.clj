@@ -3746,8 +3746,11 @@
                (mark "<a data-command=\"[&quot;go&quot;,1]\">x</a>")) "not a control: no `disabled`")
         (is (= "<input class=\"ui-disabled\" data-value-command=\"[&quot;v.w&quot;]\" data-command-disabled=\"\" aria-disabled=\"true\" disabled/>"
                (mark "<input class=\"\" data-value-command=\"[&quot;v.w&quot;]\"/>")))
+        ;; (what is drawn for a command's sake alone — a toolbar's item — is drawn disabled
+        ;; as any gadget is: facts#6caa95e8)
+        (is (= "<button hidden data-when-command=\"go\" data-command=\"[&quot;go&quot;]\" data-command-disabled=\"\" aria-disabled=\"true\" class=\"ui-disabled\" disabled>x</button>"
+               (mark "<button hidden data-when-command=\"go\" data-command=\"[&quot;go&quot;]\">x</button>")))
         (doseq [same ["<button data-command=\"[&quot;gone&quot;]\">x</button>"
-                      "<button hidden data-when-command=\"go\" data-command=\"[&quot;go&quot;]\">x</button>"
                       "<button disabled data-command=\"[&quot;go&quot;]\">x</button>"
                       "<p title=\"data-command=&quot;[&amp;quot;go&amp;quot;]&quot;\">x</p>"]]
           (is (= same (mark same))))
@@ -4325,3 +4328,28 @@
       (let [html (:html (ui/render {:db (d/empty-db) :schema {}} doc))]
         (is (str/includes? html "data-command-hint=\"Choose a person to edit.\""))
         (is (str/includes? html "title=\"Choose a person to edit.\""))))))
+
+(deftest a-command-applies-where-the-document-shown-draws-a-component
+  ;; ticket a7bd063c: {:shows tag} — no query; it holds where the layout draws one
+  (let [cmd  {:doc "Mark it" :args [] :do [[:clear :who]]
+              :when {:shows :heading :enabled-by "Show something with a heading."}}
+        with {:ui/state {:who nil} :ui/commands {:mark cmd} :ui/layout [:stack {} [:heading {:level 2} "x"]]}
+        without (assoc with :ui/layout [:stack {} [:button {:command [:mark] :label "m"}]])
+        snap {:db (d/empty-db) :schema {}}]
+    (is (empty? (ui/check with)))
+    (is (= {"mark" true} (ui/enabled-commands snap with {})))
+    (is (= {} (ui/enabled-commands snap without {})))
+    (is (= "Show something with a heading." (interact/hint {:table (ui/table without) :tested {}} "mark")))
+    (is (some #(= [:ui/commands :mark :when :shows] (:path %))
+              (ui/check (assoc-in with [:ui/commands :mark :when :shows] "heading"))))
+    (is (some #(= [:ui/commands :mark :when :enabled-by] (:path %))
+              (ui/check (update-in with [:ui/commands :mark :when] dissoc :enabled-by))))))
+
+(deftest a-toolbars-item-is-hidden-only-where-the-session-may-not-run-it
+  ;; facts#80164612: drawn disabled where its command does not apply; hidden where the
+  ;; session may not run it, or where it is a tool's own and the tool says it does not hold
+  (let [table {"commands" {"try" {} "save" {} "edit" {"ops" ["edit"]}}}
+        env   {:table table :ops ["read"]}]
+    (is (= #{"edit"} (interact/hidden env #{"save" "try"})))
+    (is (= #{"edit" "try"} (interact/hidden env #{"try"} ["try"])))
+    (is (= #{"edit"} (interact/hidden env #{} ["try"])))))

@@ -83,27 +83,27 @@
 (def bar
   "The designer's commands that take a place in a toolbar, as a command table says
   them."
-  {"designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true
+  {"designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true "hint" "Make a change first: there is nothing to undo yet."
                      "toolbar" "design-edits" "label" "Undo" "short-label" "↶"
                      "symbol" "arrow.uturn.backward" "order" 10}
-   "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true
+   "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true "hint" "Undo a change first: there is nothing to redo."
                      "toolbar" "design-edits" "label" "Redo" "short-label" "↷"
                      "symbol" "arrow.uturn.forward" "order" 20}
-   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["set" "trying" true]] "tested" true
+   "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["set" "trying" true]] "tested" true "hint" "Go back to designing first: the working copy is being tried."
                      "toolbar" "design-try" "label" "Try It" "symbol" "play" "order" 10}
-   "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["set" "trying" false]] "tested" true
+   "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["set" "trying" false]] "tested" true "hint" "Try the working copy first: it is being designed."
                       "toolbar" "design-try" "label" "Design" "symbol" "pencil.and.outline" "order" 20}
-   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["set" "left" false]] "tested" true
+   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["set" "left" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline shown."
                                "toolbar" "design-view" "label" "Hide Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["set" "left" true]] "tested" true
+   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["set" "left" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline folded away."
                                "toolbar" "design-view" "label" "Show Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["set" "right" false]] "tested" true
+   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["set" "right" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties shown."
                                "toolbar" "design-view" "label" "Hide Properties" "symbol" "sidebar.right" "order" 20}
-   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["set" "right" true]] "tested" true
+   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["set" "right" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties folded away."
                                "toolbar" "design-view" "label" "Show Properties" "symbol" "sidebar.right" "order" 20}
-   "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["set" "prompt-first" false]] "tested" true
+   "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["set" "prompt-first" false]] "tested" true "hint" "The whole designer is shown already."
                      "toolbar" "design-view" "label" "Show the Designer" "symbol" "rectangle.split.3x1" "order" 30}
-   "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true
+   "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true "hint" "Change the working copy first: it is saved as it stands."
                      "toolbar" "design-work" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
    "designer-close" {"doc" "Close the designer" "args" [] "do" [["designer-close"]]
                      "toolbar" "design-work" "label" "Close" "symbol" "xmark" "order" 20}})
