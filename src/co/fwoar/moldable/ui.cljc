@@ -4561,6 +4561,8 @@
     \"push-button\"   \"activate\" runs as it is              (data-command)
                     with \"form\": sends {field value} JSON  (data-form-command)
                     with \"submit\": sends one field's text  (data-submit-command)
+                    with \"primary\": the action its group is for (ui-primary),
+                    drawn as the platform draws a principal action
     \"text-field\", \"text-area\", \"option-pane\"
                     \"value-changed\" runs with the new value last (data-value-command),
                     marked as a plain value (\"=…\") where \"plain\" says so
@@ -4649,7 +4651,7 @@
                       (get g "form")   "data-form-command"
                       accept           "data-accept-command"
                       :else            "data-command")]
-       (str "<button class=\"" (esc (or button-class "ui-button")) "\" " attr "=\"" (attr-json activate) "\""
+       (str "<button class=\"" (esc (or button-class "ui-button")) (when (get g "primary") " ui-primary") "\" " attr "=\"" (attr-json activate) "\""
             ;; (a view that accepts the command holds its arguments: where, by name)
             (when accept
               (str " data-accept-args=\""
@@ -6220,7 +6222,7 @@
                  ;; changed: the gadgets that do (its headings, "more") come with it
                  slot  (when (and per sort) (name (:name sort)))]
              (cond-> (view-pane source (fn [source]
-                                         (let [{:keys [rows order] cols :columns}
+                                         (let [{:keys [rows order] cols :headings}
                                                (if per
                                                  (data-cells source types (merge {:limit view-rows} (table-order sort)))
                                                  (data-cells source types))
@@ -6530,10 +6532,11 @@
   {:kind :control :doc "a button that runs a command; arguments it lacks are asked for by pointing — or, in a view that :accepts the command, read where the view holds them"
    :props {:command {:type :command :required true :doc "the command, with any arguments it already has: [:name arg ...]"}
            :label   {:type :string :doc "the button's text (default: the command's name — a view's own command by the name the view gives it)"}
+           :primary {:type :value :doc "true: the command its group (an :actions) is for: what a reader is most likely to do here, drawn as each platform draws its principal action"}
            :accept  {:type :value :doc "where the view it is in holds the command's arguments, {argument live-name}: the framework's own, set when the document is expanded for a button in a view that :accepts its command"}
            :clears  {:type :value :doc "the live names of that view's acceptors and fields: cleared when the command is done (the framework's own, set with :accept)"}}
    :needs #{:commands}
-   :prepare (fn [{:keys [commands]} {:keys [command label accept clears]} _]
+   :prepare (fn [{:keys [commands]} {:keys [command label accept clears primary]} _]
               (let [n   (name (first command))
                     cmd (get (commands) n)
                     ;; the arguments it lacks, in the command's order, each with where
@@ -6550,7 +6553,8 @@
                                              n)
                                   :activate (plain command)
                                   :accept reads
-                                  :clears (when (and reads (seq clears)) (vec clears)))}))
+                                  :clears (when (and reads (seq clears)) (vec clears))
+                                  :primary (when (true? primary) true))}))
    :html (fn [{:strs [gadget]} _ _ _] (gadget-html gadget))})
 
 ;; The moves that apply to an object, from what it holds now: an attribute's moves are

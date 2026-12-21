@@ -25,6 +25,7 @@
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.designing]
             [co.fwoar.moldable.files]
+            [co.fwoar.moldable.layout]
             [co.fwoar.moldable.ui :as ui])
   (:import (java.io File)
            (java.security MessageDigest)))

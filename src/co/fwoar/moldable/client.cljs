@@ -24,6 +24,7 @@
             [shadow.cljs.modern :refer [js-await]]
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
             [co.fwoar.moldable.files :as files]
+            [co.fwoar.moldable.layout]
             [co.fwoar.moldable.force :as force]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]

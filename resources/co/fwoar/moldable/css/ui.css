@@ -2051,3 +2051,107 @@ dialog.ui-sheet.ui-palette {
     align-items: center;
   }
 }
+
+/* ---------------- the semantic combinators (co.fwoar.moldable.layout) ----------------
+
+   A document says what its parts are for; how they stand is decided here, from what
+   each part is, and never from a length the document gives. Each wraps where its box is
+   too narrow for its parts side by side. */
+.ui-part {
+  min-width: 0;
+}
+/* a button is as wide as its label, wherever it stands — in a stack too */
+.ui-stack > .ui-button,
+.ui-stack > .ui-node > .ui-button {
+  align-self: flex-start;
+}
+/* what can be done here: buttons as wide as their labels, the one the group is for
+   marked */
+.ui-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.6rem;
+  min-width: 0;
+}
+.ui-button.ui-primary {
+  background: var(--oxblood);
+  border-color: var(--oxblood);
+  color: var(--paper-card, #fbf7ee);
+}
+.ui-button.ui-primary:hover {
+  filter: brightness(1.12);
+}
+.ui-button.ui-primary.ui-disabled {
+  background: var(--paper-card, #fbf7ee);
+  border-color: var(--rule);
+  color: var(--ink-faint);
+  filter: none;
+}
+/* figures about one object: a figure and what it counts each, without a view's
+   heading, edge or query line */
+.ui-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: 0.8rem 1.6rem;
+  padding: 0.2rem 0 0.4rem;
+}
+.ui-root .ui-summary .ui-view > .ui-view-head,
+.ui-root .ui-summary .ui-view > figcaption {
+  display: none;
+}
+.ui-summary .ui-stat-value {
+  font-size: 1.6rem;
+}
+/* related parts read together: a part with columns to show (a table, a tree, an
+   inspector) is given twice the room of a list or a figure */
+.ui-together {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1.2rem 1.6rem;
+}
+.ui-together > .ui-part {
+  flex: 1 1 15rem;
+  container-type: inline-size;
+}
+.ui-together > .ui-part:has(> .ui-table, > .ui-tree, > .ui-graph, > .ui-timeline, > .ui-inspector,
+                            > .ui-node > .ui-table, > .ui-node > .ui-tree, > .ui-node > .ui-inspector) {
+  flex: 2 1 22rem;
+}
+/* a collection, and what is chosen from it beside it (one above the other where the
+   box is narrow) */
+.ui-list-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1.4rem 2rem;
+}
+.ui-list-detail > .ui-collection {
+  flex: 2 1 16rem;
+  container-type: inline-size;
+}
+.ui-list-detail > .ui-detail {
+  flex: 3 1 24rem;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+}
+/* values asked for together, one under another, at the width a form is read at */
+.ui-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  max-width: 36rem;
+}
+/* a view with nothing to show says so in a quiet line, not in an empty box */
+.ui-root .ui-view > .dl-out:has(> .g-empty) {
+  border: 0;
+  background: none;
+}
+.ui-root .ui-view > .dl-out > .g-empty {
+  padding: 0.3rem 0;
+  text-align: left;
+  font-style: italic;
+}

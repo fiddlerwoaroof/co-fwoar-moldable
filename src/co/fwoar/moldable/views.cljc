@@ -98,6 +98,30 @@
                   :ref))))
           cols))))
 
+(defn- column-word
+  "A column's name as a word: ?type is \"type\", (count ?e) is \"count\"."
+  [c]
+  (let [c (str c)]
+    (cond (str/starts-with? c "?") (subs c 1)
+          (str/starts-with? c "(") (first (str/split (subs c 1) #"[ )]"))
+          :else c)))
+
+(defn column-headings
+  "What each column of a query's result is headed, where the view was told
+  nothing: its variable's name as a word — but a variable of a letter or two is
+  no name, and such a column is headed by what the query says it is: the
+  subject of [?t :ticket/status _] is a \"ticket\", the value of
+  [_ :recipe/ingredient ?i] an \"ingredient\" (`graph/find-columns`'s :said).
+  The query alone decides, so every side heads it alike."
+  [info rows]
+  (let [cols (if info (:columns info) (mapv (fn [i] {:name (str "col " (inc i))}) (range (count (first rows)))))]
+    (mapv (fn [{:keys [name said]}]
+            (let [word (column-word name)]
+              (if (and said (<= (count word) 2) (str/starts-with? (str name) "?"))
+                said
+                word)))
+          cols)))
+
 (defn- as-eid [{:keys [db]} v kind]
   (case kind
     :eid (when (integer? v) v)
@@ -229,12 +253,8 @@
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
         ;; what a column is headed: what the view was told (`headings`), else its
         ;; variable's name as a word — ?type is "type", (count ?e) is "count"
-        head  (fn [i c]
-                (or (nth headings i nil)
-                    (let [c (str c)]
-                      (cond (str/starts-with? c "?") (subs c 1)
-                            (str/starts-with? c "(") (first (str/split (subs c 1) #"[ )]"))
-                            :else c))))
+        words (column-headings info rows)
+        head  (fn [i _] (or (nth headings i nil) (nth words i nil)))
         {scol :col desc? :desc keyed :rows} (ordered ctx kinds (count cols) rows sort desc)
         offset (when (and (integer? offset) (pos? offset)) offset)
         limit (if (and (integer? limit) (pos? limit)) limit max-rows)
@@ -693,6 +713,7 @@
          rows  (if stands (:rows stands) rows)]
      (cond->
      {:columns cols
+      :headings (column-headings info rows)
       :rows    (mapv (fn [r]
                        (vec (map-indexed
                              (fn [i v]

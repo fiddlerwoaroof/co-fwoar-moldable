@@ -16,6 +16,6 @@
                   :inputs [[:prop :object]]}}
  :layout   [:stack
             [:facts-of {:object [:prop :object]}]
-            [:row {:ratio [1 1] :min "13rem"}
+            [:together
              [:table {:source :out :title "Points at"}]
              [:table {:source :in :title "Pointed at by"}]]]}

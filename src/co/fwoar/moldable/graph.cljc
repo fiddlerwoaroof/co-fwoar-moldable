@@ -349,6 +349,24 @@
     (run! walk where)
     {:vars @vars :maybe @maybe}))
 
+(defn- said-of
+  "What the :where clauses say a variable is, as a word: the subject of
+  [?v :ns/attr _] is a \"ns\", the value of [_ :ns/attr ?v] an \"attr\" — the
+  first pattern that says, in the order the query is written (nested clauses
+  too). Nil where none does."
+  [where v]
+  (let [found (volatile! nil)
+        walk  (fn walk [cl]
+                (when-not @found
+                  (if (and (vector? cl) (not (seq? (first cl))) (not (vector? (first cl))))
+                    (let [[e a x] (if (source? (first cl)) (rest cl) cl)]
+                      (when (keyword? a)
+                        (cond (and (= e v) (namespace a)) (vreset! found (namespace a))
+                              (= x v)                     (vreset! found (name a)))))
+                    (when (sequential? cl) (run! walk cl)))))]
+    (run! walk where)
+    @found))
+
 (defn find-columns
   "The find spec's shape (:rel | :scalar | :coll | :tuple), its column names, and
   which columns are entity ids. nil when the query is not a vector."
@@ -375,6 +393,8 @@
        :columns (vec (map-indexed
                       (fn [i f]
                         {:name       (if ks (get ks i) (pr-str f))
+                         ;; what the query says the variable is (see `said-of`)
+                         :said       (when (variable? f) (said-of (:where c) f))
                          :entity     (boolean (and (variable? f) (contains? vars f)))
                          :maybe      (boolean (and (variable? f) (contains? maybe f)))
                          :maybe-attr (when (variable? f) (some-> (get maybe f) str))
