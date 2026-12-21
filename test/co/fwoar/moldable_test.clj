@@ -12,6 +12,7 @@
             [co.fwoar.moldable.cut :as cut]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.objects]
@@ -1214,6 +1215,37 @@
         (is (= ["button" "button"] (map #(get % "tag") (get moves "children"))))
         (is (= [["change" "ada" ":person/rank" "junior" "senior"] ["move" "ada" ":person/rank" "junior" "retired" ":person/note"]]
                (map #(get-in % ["gadget" "activate"]) (get moves "children"))))))
+    (testing "drawn as a menu: it begins on what is held, an option that runs nothing, and each move is an option naming the command it runs"
+      (let [doc  (assoc doc :ui/layout [:stack [:object-moves {:object [:state :who] :control "menu" :label "Rank"}]])
+            h    (:html (ui/render snap doc {:library lib :state {:who "ada"}}))
+            root (get (ui/panes snap doc {:library lib :state {:who "ada"}}) "root")
+            menu (->> (tree-seq coll? seq root) (filter #(and (map? %) (= "moves" (get % "tag")))) first)
+            [{l "label" g "gadget"} :as children] (get menu "children")
+            promote (ui/attr-json ["change" "ada" ":person/rank" "junior" "senior"])
+            table (ui/table {:ui/title "t" :ui/layout [:stack]} db {})
+            run-chosen (get-in table ["commands" "run-chosen"])]
+        (is (empty? (ui/check doc lib)))
+        (is (not (str/includes? h "<button")) "no buttons")
+        (is (str/includes? h "<span class=\"ui-label\">Rank</span>"))
+        (is (str/includes? h (str "data-value-command=\"" (ui/attr-json ["run-chosen"]) "\" data-holds=\"1\"")))
+        (is (str/includes? h "<option value=\"\" selected>junior</option>") "on what is held")
+        (is (str/includes? h (str "<option value=\"" promote "\">Promote</option>")))
+        (is (str/includes? h ">Retire…</option>"))
+        (is (= 1 (count children)) "one menu for the one attribute")
+        (is (= ["Rank" "option-pane" ["run-chosen"] ""] [l (get g "class") (get g "value-changed") (get g "value")]))
+        (is (= [["" "junior"] [(json/write ["change" "ada" ":person/rank" "junior" "senior"]) "Promote"]
+                [(json/write ["move" "ada" ":person/rank" "junior" "retired" ":person/note"]) "Retire…"]]
+               (map (juxt #(get % "value") #(get % "text")) (get g "options"))))
+        (testing "and the choice is the command it names, run in its place: none for what is held"
+          (is (interact/runs? run-chosen))
+          (is (= ["change" "ada" ":person/rank" "junior" "senior"]
+                 (interact/chosen run-chosen [(json/write ["change" "ada" ":person/rank" "junior" "senior"])])))
+          (is (nil? (interact/chosen run-chosen [""])))
+          (is (nil? (interact/chosen run-chosen ["[not json"])))
+          (is (not (interact/runs? (get-in table ["commands" "change"])))))
+        (testing "unlabelled, a menu is called by the attribute's name"
+          (let [doc (assoc doc :ui/layout [:stack [:object-moves {:object [:state :who] :control "menu"}]])]
+            (is (str/includes? (:html (ui/render snap doc {:library lib :state {:who "ada"}})) "<span class=\"ui-label\">rank</span>"))))))
     (testing "the move command asks for the value its move asks for, as a value of that attribute"
       (let [move (get-in (ui/table {:ui/title "t" :ui/layout [:stack]} db {}) ["commands" "move"])]
         (is (= ["value" "any" {"of" "asks" "on" "object"}] (last (get move "args"))))

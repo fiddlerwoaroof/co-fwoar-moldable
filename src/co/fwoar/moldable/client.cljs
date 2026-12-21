@@ -1749,6 +1749,12 @@
   ([command] (run-command! command {} nil))
   ([command given] (run-command! command given nil))
   ([[name & supplied] given at]
+   (if (interact/runs? (command-named name))
+     ;; a menu of commands' choice: the command it stands for is run in its place
+     ;; (interact/chosen, as every port does), and an option that names none runs nothing
+     (if-let [chosen (interact/chosen (command-named name) supplied)]
+       (run-command! chosen given at)
+       (js/Promise.resolve nil))
    (if-let [cmd (when (or (command-enabled? name supplied given)
                           ;; one that does not apply now is not run, whatever named it
                           ;; (it says what would enable it: facts#1c19c138)
@@ -1817,7 +1823,7 @@
            (.then (fn [changed?] (.then (js/Promise.resolve (when changed? (if own? (mode-drawn!) (redraw!))))
                                         (fn [_] true))))))
         (.catch (fn [_] nil)))))) ; an accept aborted
-     (js/Promise.resolve nil))))
+     (js/Promise.resolve nil)))))
 
 (defn- accept-in-place!
   "A view drawn in the page accepts a command, as a sheet's does: `gadget` names
@@ -2679,15 +2685,22 @@
                                       (run-command! (conj (js->clj (js/JSON.parse (dom/data choice "choice-command"))) value)
                                                     {} choice))))))
                      (when-let [control (dom/closest target "[data-value-command]")]
-                       (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
-                                           ;; text typed into a field is a plain value, tagged as one
-                                           ;; (a menu's options carry their own marks)
-                                           (let [v (.-value control)]
-                                             (if (or (dom/data control "value-plain")
-                                                     (#{"INPUT" "TEXTAREA"} (.-tagName control)))
-                                               {"value" v}
-                                               v)))
-                                     {} control))))))
+                       (-> (run-command! (conj (js->clj (js/JSON.parse (dom/data control "value-command")))
+                                               ;; text typed into a field is a plain value, tagged as one
+                                               ;; (a menu's options carry their own marks)
+                                               (let [v (.-value control)]
+                                                 (if (or (dom/data control "value-plain")
+                                                         (#{"INPUT" "TEXTAREA"} (.-tagName control)))
+                                                   {"value" v}
+                                                   v)))
+                                         {} control)
+                           ;; a menu that shows what is held (data-holds) is on what it is
+                           ;; drawn with once its command has run — the choice made again,
+                           ;; or given up (its sheet cancelled), the held value still
+                           (.then (fn [_]
+                                    (when (and (.-isConnected control) (dom/data control "holds"))
+                                      (doseq [o (array-seq (.-options control))]
+                                        (set! (.-selected o) (.-defaultSelected o))))))))))))
       (hear-on! root "contextmenu"
                (fn [ev]
                  (when (owned? (.-target ev) root)

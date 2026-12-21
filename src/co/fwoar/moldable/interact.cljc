@@ -593,6 +593,31 @@
   [given type v]
   (when (some? v) (:object (bound-arg given type v))))
 
+;; A command that runs the command it is given ("runs": the argument that holds it) —
+;; what a menu of commands names, its choice the command an option stands for, as JSON
+;; ([name arg ...]: the :moves gadget drawn as a menu). Every port asks here first and
+;; runs what it is told in its place, as a gadget naming that command would run it.
+
+(defn runs?
+  "Does `cmd` run the command it is given in its place (\"runs\")?"
+  [cmd]
+  (boolean (and (map? cmd) (get cmd "runs"))))
+
+(defn chosen
+  "What a command that `runs?` runs, given `supplied`: the command its argument holds
+  -> [name arg ...] (JSON text of one, or one as it is), or nil where that is none —
+  a menu's option that stands for what is held, which runs nothing."
+  [cmd supplied]
+  (when (runs? cmd)
+    (let [arg (str (get cmd "runs"))
+          i   (first (keep-indexed (fn [i [a]] (when (= (str a) arg) i)) (get cmd "args")))
+          v   (when i (plain-value (nth (vec supplied) i nil)))
+          c   (cond (sequential? v) (vec v)
+                    (and (string? v) (str/starts-with? v "["))
+                    (try (platform/read-json v) (catch #?(:clj Exception :cljs :default) _ nil)))]
+      (when (and (sequential? c) (string? (first c)) (seq (first c)))
+        (vec c)))))
+
 (defn needs-sheet?
   "Whether running `cmd` with `supplied` arguments should open a sheet: true when
   `cmd` has arguments and either declares `:sheet` or lacks an `:any` value arg."
