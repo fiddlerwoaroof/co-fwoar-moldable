@@ -13,7 +13,8 @@
     :together       related parts read together: side by side where there is
                     room, one after another where there is not
     :list-detail  a collection, and what is chosen from it: the second shows
-                    what the first picks
+                    what the first picks — columns where there is room, the next
+                    level of a port's navigation where there is not
     :form           values asked for together, one after another, and what is
                     done with them
 
@@ -55,7 +56,7 @@
 
 (register! :list-detail
   {:kind :container
-   :doc "a collection and what is chosen from it: its first child is what to choose from (a table, a list, a stack of them), the rest show what is chosen (an inspector, a view of the slot the first fills). Beside each other where there is room, the collection first; on a narrow screen one above the other, as a port's own navigation would"
+   :doc "a collection and what is chosen from it: its first child is what to choose from (a table, a list, a stack of them), the rest show what is chosen (an inspector, a view of the slot the first fills). Beside each other where there is room, the collection first, as columns; where there is not, as a port's own navigation would: the browser one above the other, a port whose navigation has levels the collection alone, what is chosen pushed as the next level (and put away again on going back)"
    :render (fn [{:keys [draw]} _ [collection & detail]]
              (str "<div class=\"ui-list-detail\">"
                   "<div class=\"ui-part ui-collection\">" (when collection (draw collection)) "</div>"
