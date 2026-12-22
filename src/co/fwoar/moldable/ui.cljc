@@ -6904,7 +6904,11 @@
    :pane (fn [{:keys [inspect]} {:keys [slot empty title tab]} _]
            (let [ref (:value slot)]
              (cond-> {"slot" (name (:name slot))}
-               ref          (assoc "inspecting" (inspect-pane inspect (str ref) (:type slot) tab))
+               ref          (assoc "inspecting" (inspect-pane inspect (str ref) (:type slot) tab)
+                                   ;; what puts it away — a port that shows the object as a
+                                   ;; level of its own (a screen pushed) runs it on going back
+                                   "close" (gadget "push-button" :label "close"
+                                                   :activate ["clear-slot" (name (:name slot))]))
                (not ref)    (assoc "empty" (or empty "nothing to inspect yet"))
                title        (assoc "title" title)
                (and title ref) (assoc "clear" (gadget "push-button" :label "clear"
