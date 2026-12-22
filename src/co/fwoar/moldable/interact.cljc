@@ -1086,14 +1086,42 @@
     \"keep\"  it is the same drawing (`same` true): nothing is drawn again;
     \"draw\"  nothing whole of it is shown yet — nothing (`shown` false), or a drawing
             made without what it needed (`whole` false: a page drawn without its
-            text, waiting on the server) — so it is drawn: that is no reload;
+            text, waiting on the server) — so it is drawn: that is no reload; or
+            it is the session's own doing (`own` true: the rebuild a command of
+            this session's that wrote began, `rebuilt`), drawn again whole as it now
+            is (facts#fb0046ce);
     \"note\"  what is drawn stays — and with it what is being typed or has been
             selected — and a discreet note says it has changed (`changed-note`),
-            beside a gadget for the command that shows it.
+            beside a gadget for the command that shows it: a change from another
+            session, an agent, a file edited on disk.
 
   `same` nil is not known (no newer drawing was asked for to compare): it is taken to
   differ. Every port asks this and does what it says, never deciding itself."
-  [{:strs [shown whole same]}]
+  [{:strs [shown whole same own]}]
   (cond (true? same)             "keep"
+        (true? own)              "draw"
         (not (and shown whole))  "draw"
         :else                    "note"))
+
+;; What the session wrote itself (facts#fb0046ce). A port remembers each write a command
+;; of its own made — keyed by what was shown when it was made (a page, a UI: whatever key
+;; the port gives what it shows, compared as a value) — until the rebuild that follows it
+;; has ended and been drawn. A change from elsewhere that comes in that same rebuild is
+;; drawn with it: that rebuild is the one the reader's write asked for.
+
+(defn wrote
+  "A command of this session's own that writes has succeeded while `key` was shown ->
+  the writes the port holds (`written`, a vector of keys) with it, until the rebuild
+  that follows them has ended (`rebuilt`)."
+  [written key]
+  (let [held (vec written)]
+    (if (some #(= key %) held) held (conj held key))))
+
+(defn rebuilt
+  "A rebuild of the graph has ended with `key` shown, and the port holds `written`
+  (`wrote`) -> {\"own\" whether what is shown is the session's own doing (what
+  `underneath` is told) \"written\" what the port holds after: nothing — the rebuild
+  that followed every write held has ended, and what came after it is not the
+  reader's}. Asked at each end of a rebuild, whether one was under way or not."
+  [written key]
+  {"own" (boolean (some #(= key %) written)) "written" []})

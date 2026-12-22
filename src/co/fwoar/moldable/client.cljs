@@ -1134,6 +1134,7 @@
                                          {:file (value-text a)
                                           :form (js->clj (js/JSON.parse (let [t (value-text b)] (if (seq t) t "{}"))))})
                           (.then (fn [{:strs [count type file]}]
+                                   (dom/wrote!)
                                    (say (str count " object" (when (not= 1 count) "s") " of type " type " from " file))))
                           (.catch (fn [e] (say (str "not imported: " (.-message e)))))))
       ;; the graph edited (the :schema and :facts components): the store writes the
@@ -1147,7 +1148,7 @@
                              "schema-declare" {:declare (form a)}
                              "fact-assert"   {:assert (assoc (form b) "ref" (value-text a))}
                              "fact-retract"  {:retract {"ref" (value-text a) "attr" (value-text b) "json" (value-text c)}}))
-            (.then (fn [_] (pointer-doc! "") true))
+            (.then (fn [_] (dom/wrote!) (pointer-doc! "") true))
             (.catch (fn [e] (pointer-doc! (str "not done: " (.-message e))) false))))
       ;; one attribute of an object changed from the value it holds to another: the
       ;; request names no entity — the object is its scope (a header), to which the
@@ -1165,7 +1166,8 @@
                                       :body (js/JSON.stringify
                                              (clj->js (cond-> {:attr (str (value b)) :old (value c) :new (value d)}
                                                         (seq (str (value e))) (assoc :with {(str (value e)) (value f)}))))})
-                     (.then (fn [_] (pointer-doc! "") true))
+                     ;; (the reader's own write: what its rebuild brings is drawn, not noted)
+                     (.then (fn [_] (dom/wrote!) (pointer-doc! "") true))
                      (.catch (fn [e] (pointer-doc! (str "not changed: " (.-message e))) false))))
       ;; the sheet that is asking for a command's values: its gadgets'
       ;; (a field that accepts only what it offers is settled first: what was
