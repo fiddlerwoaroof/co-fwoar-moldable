@@ -1040,3 +1040,31 @@
     (let [lives   (vec (sort (set clears)))
           release (into (sorted-map) (for [l lives :let [fs (get held l)] :when (seq fs)] [l (vec fs)]))]
       {"release" release "clear" (vec (remove #(contains? release %) lives))})))
+
+;; ------------------------------------------------- what is shown, changed underneath
+
+(def changed-note
+  "What a port says where what it shows has changed underneath and it keeps what it
+  drew (`underneath`): the words, and the command a gadget beside them names — the
+  global table's `reload`, which shows it as it now is — and that gadget's label."
+  {"text" "This page has changed." "command" "reload" "label" "Reload"})
+
+(defn underneath
+  "A newer drawing of what is being shown has come that the reader did not ask for —
+  the server's after the device's own, or after a rebuild of the graph has ended
+  (facts#8d71877c) -> what a port does with it:
+
+    \"keep\"  it is the same drawing (`same` true): nothing is drawn again;
+    \"draw\"  nothing whole of it is shown yet — nothing (`shown` false), or a drawing
+            made without what it needed (`whole` false: a page drawn without its
+            text, waiting on the server) — so it is drawn: that is no reload;
+    \"note\"  what is drawn stays — and with it what is being typed or has been
+            selected — and a discreet note says it has changed (`changed-note`),
+            beside a gadget for the command that shows it.
+
+  `same` nil is not known (no newer drawing was asked for to compare): it is taken to
+  differ. Every port asks this and does what it says, never deciding itself."
+  [{:strs [shown whole same]}]
+  (cond (true? same)             "keep"
+        (not (and shown whole))  "draw"
+        :else                    "note"))
