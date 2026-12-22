@@ -12,13 +12,17 @@
   routedux, and the router of his CLIM in JavaScript):
 
     address -> command   the address changes (a load, back, a link followed):
-                         the first row whose pattern it fits names the command,
-                         which is run through the one command loop with what the
-                         pattern caught as its arguments;
+                         the most specific row whose pattern it fits names the
+                         command, which is run through the one command loop with
+                         what the pattern caught as its arguments;
     command -> address   a command of the table is run by something else (a
-                         gadget, a translator): the address becomes the one its
-                         row gives for those arguments. A command not in the
-                         table leaves the address alone.
+                         gadget, a translator): the address becomes the one the
+                         most specific of its rows gives for those arguments. A
+                         command not in the table leaves the address alone.
+
+  Specificity is co.fwoar.moldable.routes/specificity: an exact segment over a
+  parameter, left to right, a fixed argument over a caught one; the order rows
+  are written in only breaks a tie (facts#71a7880d, facts#e641ca8b).
 
   A pattern is text with {name} for what is caught up to the next slash, and
   {name*} for the rest of the path. `extra` gives arguments the row fixes

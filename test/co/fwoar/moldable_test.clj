@@ -2822,7 +2822,47 @@
         ;; both ways: every row's own address is the one its screen is shown at
         (doseq [addr ["/" "/graph" "/ui" "/ui/browse" "/m/ingest" "/m/tickets" "/index"]]
           (let [{:keys [command params]} ((r 'match) t addr)]
-            (is (= addr (:path ((r 'path-for) t command params))) addr)))))
+            (is (= addr (:path ((r 'path-for) t command params))) addr)))
+        (testing "what is shown is called by the row of what the address runs, not by the pattern it fits (facts#71a7880d, facts#e641ca8b)"
+          (is (= "route:tickets" ((r 'own) t "/ui/tickets")) "a typed or old /ui/tickets shows Tickets, and is called so")
+          (is (= "route:ingest" ((r 'own) t "/ui/ingest")))
+          (is (= "route:graph" ((r 'own) t "/ui/graph")))
+          (is (= "route:tickets" ((r 'own) t "/m/tickets")))
+          (is (nil? ((r 'own) t "/ui/browse")) "a UI with no address of its own")
+          (is (= {:command "show-ui" :params {"name" "tickets"}} ((r 'match) t "/ui/tickets")) "and it runs what it always ran"))))
+    (testing "a row is chosen by its specificity, not by where it is written: routedux's precedence (facts#e641ca8b)"
+      ;; "/user/me/update", "/user/me", "/user/me/:view", "/user/:id/update", "/user/:id/:view" —
+      ;; exact segments over parameters, left to right; the table written in the reverse order
+      (let [t ((r 'compile-routes) [["/user/{id}/{view}" "id-view"]
+                                    ["/user/{id}/update" "id-update"]
+                                    ["/user/me/{view}" "me-view"]
+                                    ["/user/me" "me"]
+                                    ["/user/me/update" "me-update"]
+                                    ["/{page*}" "page"]])]
+        (is (= ["me-update" "me" "me-view" "id-update" "id-view" "page" "page"]
+               (map #(:command ((r 'match) t %)) ["/user/me/update" "/user/me" "/user/me/x" "/user/7/update" "/user/7/x" "/user/7" "/elsewhere"])))
+        (is (= {"id" "7" "view" "x"} (:params ((r 'match) t "/user/7/x"))))
+        (is (= ["me-update" "me" "me-view" "id-update" "id-view" "page"]
+               (map :command (sort-by #((r 'specificity) % :address []) (r 'compare-specificity) t)))
+            "the table in precedence order")
+        (is (= ["/" "/{a}" "/{a*}"]
+               (map (comp #(apply str (map (fn [p] (if (string? p) p (str "{" (:param p) (when (:rest? p) "*") "}"))) %)) :parts)
+                    (sort-by #((r 'specificity) % :address []) (r 'compare-specificity)
+                             ((r 'compile-routes) [["/{a*}" "c"] ["/{a}" "c"] ["/" "c"]]))))
+            "an exact segment over a parameter, a parameter over the rest of the path")
+        (is (= "id-view" (:command ((r 'match) ((r 'compile-routes) [["/user/{id}/{view}" "id-view"] ["/user/{id}/{v*}" "id-rest"]]) "/user/7/x")))
+            "a parameter over the rest of the path, wherever it is written")
+        (is (= "first" (:command ((r 'match) ((r 'compile-routes) [["/a/{x}" "first"] ["/a/{y}" "second"]]) "/a/b")))
+            "of rows equally specific, the first written")))
+    (testing "building an address reads the same measure: the row that fixes an argument over one that catches it (routedux's pathForAction)"
+      (let [t ((r 'compile-routes) [["/user/{id}" "load-user"] ["/user/me" "load-user" {:id "42"}]])]
+        (is (= "/user/me" (:path ((r 'path-for) t "load-user" {"id" "42"}))) "the current user is at /user/me")
+        (is (= "/user/7" (:path ((r 'path-for) t "load-user" {"id" "7"}))))
+        (is (= {:command "load-user" :params {"id" "42"}} ((r 'match) t "/user/me")) "and /user/me reads back to it")
+        (is (= "/user/7" (:path ((r 'path-for) ((r 'compile-routes) [["/{id*}" "load-user"] ["/user/{id}" "load-user"]]) "load-user" {"id" "7"})))
+            "a parameter over the rest of the path")
+        (is (= "/u/7/x" (:path ((r 'path-for) ((r 'compile-routes) [["/u/{id}" "show"] ["/u/{id}/{tab}" "show"]]) "show" {"id" "7" "tab" "x"})))
+            "a row that carries every argument over one that drops one")))
     (is (= [["/" "show-home"]]
            ((r 'of-document) {:ui/layout [:region {:name "shell"} [:main [:router {:as :route :routes [["/" "show-home"]]}]]]})))
     (is (nil? ((r 'of-document) {:ui/layout [:stack [:text "no router"]]})))))

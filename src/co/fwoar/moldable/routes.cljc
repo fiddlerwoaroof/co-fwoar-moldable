@@ -12,9 +12,16 @@
     [\"/ui/{name*}\"   \"show-ui\"]
     [\"/{page*}\"      \"show-page\"]
 
-  the first that fits an address taken. A pattern is text with {name} for what
-  is caught up to the next slash and {name*} for the rest of the path; `extra`
-  gives arguments the row fixes ({:page \"index\"}) and :history \"replace\".
+  A pattern is text with {name} for what is caught up to the next slash and
+  {name*} for the rest of the path; `extra` gives arguments the row fixes
+  ({:page \"index\"}) and :history \"replace\".
+
+  A row is chosen by its specificity, both ways (after routedux; facts#71a7880d,
+  facts#e641ca8b: \"the point of specificity is to pick the least surprising
+  route\"): segment by segment, left to right, an exact segment over a
+  parameter, a parameter over the rest of the path ({x*}) — and, of a command's
+  arguments, one the row fixes over one it catches. The order rows are written in
+  decides only between rows equally specific (`specificity`).
 
     (match (compile-routes routes) \"/ui/browse\")
     ;=> {:command \"show-ui\" :params {\"name\" \"browse\"}}
@@ -44,14 +51,83 @@
             (recur (subs s (inc j))
                    (conj out {:param (if rest? (subs inner 0 (dec (count inner))) inner) :rest? rest?}))))))))
 
+(defn- segments
+  "What each segment of a pattern (between its slashes, left to right) is:
+  :exact (text alone), :param (one {name} in it) or :rest (a {name*})."
+  [pattern]
+  (vec (for [segment (rest (str/split (str pattern) #"/"))]
+         (cond (str/includes? segment "*}") :rest
+               (str/includes? segment "{")  :param
+               :else                        :exact))))
+
 (defn compile-routes
   "[[pattern command extra] ...] -> the table ready to read."
   [routes]
-  (vec (for [[pattern command extra] routes]
-         {:parts   (compile-pattern pattern)
-          :command command
-          :fixed   (into {} (for [[k v] (dissoc extra :history)] [(name k) v]))
-          :history (:history extra)})))
+  (vec (for [[i [pattern command extra]] (map-indexed vector routes)]
+         {:parts    (compile-pattern pattern)
+          :segments (segments pattern)
+          :order    i
+          :command  command
+          :fixed    (into {} (for [[k v] (dissoc extra :history)] [(name k) v]))
+          :history  (:history extra)})))
+
+;; ------------------------------------------------------------ specificity
+;;
+;; One measure, both ways. What a row decides is a sequence of marks: of an
+;; address, its segments left to right; of a command's arguments, each argument —
+;; fixed by the row, caught by a {name}, caught by a {name*}, or not carried at
+;; all — the most decided first. Two sequences are compared mark by mark, the
+;; first that differs deciding; where one ends, its end counts between an exact
+;; mark and a parameter (routedux's \"/user/me/update\", \"/user/me\",
+;; \"/user/me/:view\", \"/user/:id/update\", \"/user/:id/:view\").
+
+(def ^:private rank {:exact 0 :end 1 :param 2 :rest 3 :absent 4})
+
+(defn- compare-marks
+  "Negative where marks `a` are the more specific, positive where `b` are, 0 where
+  they are as specific."
+  [a b]
+  (loop [[x & xs] (conj (vec a) :end) [y & ys] (conj (vec b) :end)]
+    (let [c (compare (rank x) (rank y))]
+      (if (or (not (zero? c)) (= :end x)) c (recur xs ys)))))
+
+(defn- arguments
+  "What a row does with each of these arguments, the most decided first: :exact
+  where it fixes it, :param or :rest where its pattern catches it, :absent where
+  the address it gives does not carry it."
+  [{:keys [parts fixed]} names]
+  (let [caught (into {} (for [part parts :when (map? part)] [(:param part) (if (:rest? part) :rest :param)]))]
+    (sort-by rank (for [n names]
+                    (cond (contains? fixed n) :exact
+                          (contains? caught n) (caught n)
+                          :else :absent)))))
+
+(defn specificity
+  "How specific a row is, for what is read: an address (`:address`, its segments
+  compared first, then what it does with the arguments it gives) or a command's
+  arguments, by their names (`:arguments`, what it does with them first, then its
+  segments) -> a comparator's key; of two rows, the lesser by `compare-specificity`
+  is the more specific, and of rows equally specific the one written first."
+  [row reading names]
+  (let [address   (:segments row)
+        arguments (arguments row names)]
+    {:marks (if (= :address reading) [address arguments] [arguments address])
+     :order (:order row 0)}))
+
+(defn compare-specificity
+  "Negative where specificity `a` is the greater (the row to take), positive where `b` is."
+  [a b]
+  (let [[a1 a2] (:marks a) [b1 b2] (:marks b)
+        c (compare-marks a1 b1)]
+    (if (zero? c)
+      (let [c (compare-marks a2 b2)] (if (zero? c) (compare (:order a) (:order b)) c))
+      c)))
+
+(defn- most-specific
+  "Of candidates [specificity x], the x of the most specific; nil where there are none."
+  [candidates]
+  (when (seq candidates)
+    (second (first (sort-by first compare-specificity candidates)))))
 
 (defn- fits
   "What a route's pattern catches of a path -> {name text}, or nil."
@@ -79,21 +155,33 @@
       (when (seq segment) (str "route:" segment)))))
 
 (defn match
-  "The route an address's path fits -> {:command :params {name text}}, or nil."
+  "The route an address's path fits -> {:command :params {name text}}, or nil: of
+  the rows it fits, the most specific (`specificity`, reading the address: an
+  exact segment over a parameter, left to right), not the first written — \"/m/x\"
+  over \"/{page*}\" wherever either is written."
   [table path]
-  (some (fn [{:keys [parts command fixed]}]
-          (when-let [caught (fits parts path)]
-            {:command command :params (merge fixed caught)}))
-        table))
+  (most-specific
+   (for [{:keys [parts command fixed] :as row} table
+         :let [caught (fits parts path)]
+         :when caught
+         :let [params (merge fixed caught)]]
+     [(specificity row :address (keys params)) {:command command :params params}])))
+
+(declare row-for)
 
 (defn own
-  "What the route an address's path fits is itself called, among what is being
-  shown, where its address is fixed (`own-key`: \"route:ingest\" for a row
-  \"/m/ingest\"); nil where the route catches part of the path, has no segment
-  to be called by, or no route fits."
+  "What is shown at an address is itself called, among what is being shown, where
+  the screen has an address of its own: the route of the command and arguments
+  the address runs (`match`), read back to its row as `path-for` reads it — the
+  most specific — and that row's `own-key` (\"route:tickets\" for a row
+  \"/m/tickets\" fixing {:name \"tickets\"}). So a typed or old \"/ui/tickets\",
+  which shows the same screen, is called \"route:tickets\" too: what is shown
+  decides, not the pattern the text happened to fit (facts#71a7880d,
+  facts#e641ca8b), and the address stays as it was typed. nil where that row
+  catches part of the path, has no segment to be called by, or no route fits."
   [table path]
-  ;; the first route that fits is the one taken, whether or not it has a name
-  (first (some (fn [{:keys [parts]}] (when (fits parts path) [(own-key parts)])) table)))
+  (when-let [{:keys [command params]} (match table path)]
+    (some-> (row-for table command params) :parts own-key)))
 
 (defn component
   "Text as one component of an address — a part of its path between slashes, a query's
@@ -114,29 +202,32 @@
     (str/join "/" (map component (str/split (str v) #"/")))
     (component (str v))))
 
+(defn- row-for
+  "The row a command and its arguments are shown at (`path-for`), or nil."
+  [table command args]
+  (most-specific
+   (for [{:keys [parts fixed] route-command :command :as row} table
+         :when (and (= command route-command)
+                    (every? (fn [[k v]] (= v (get args k))) fixed)
+                    (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))]
+     [(specificity row :arguments (keys args)) row])))
+
 (defn path-for
   "The address a command and its arguments ({name value}) are shown at ->
   {:path :history}, or nil when no route is for them: of the rows for the
-  command whose fixed arguments are these and whose pattern they fill, the one
-  that fixes the most of them — the first of those. So the table read this way
-  is the inverse of `match`: a row at an address of its own (\"/m/tickets\",
-  fixing {:name \"tickets\"}) is where that screen is shown, though a row that
-  catches any name (\"/ui/{name*}\") comes before it and also shows it
-  (facts#65006850) — and the address reached by following a link to the
-  screen is the one the screen is called by (`own`)."
+  command whose fixed arguments are these and whose pattern they fill, the most
+  specific (`specificity`, reading the arguments: one the row fixes over one its
+  pattern catches, then the row's segments) — the measure `match` reads an
+  address by. So the table read this way is the inverse of `match`: a row at an
+  address of its own (\"/m/tickets\", fixing {:name \"tickets\"}) is where that
+  screen is shown, wherever a row that catches any name (\"/ui/{name*}\") is
+  written (facts#65006850, facts#e641ca8b) — and the address reached by
+  following a link to the screen is the one the screen is called by (`own`)."
   [table command args]
-  (let [fitting (keep-indexed
-                 (fn [i {:keys [parts fixed history] route-command :command}]
-                   (when (and (= command route-command)
-                              (every? (fn [[k v]] (= v (get args k))) fixed)
-                              (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))
-                     {:order   [(- (count fixed)) i]
-                      :path    (apply str (for [part parts]
-                                            (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
-                      :history history}))
-                 table)]
-    (when (seq fitting)
-      (select-keys (first (sort-by :order fitting)) [:path :history]))))
+  (when-let [{:keys [parts history]} (row-for table command args)]
+    {:path    (apply str (for [part parts]
+                           (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
+     :history history}))
 
 ;; ------------------------------------------------ the designer's address
 
