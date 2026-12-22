@@ -99,3 +99,17 @@
   [(System/identityHashCode x)
    (when (or (map? x) (record? x)) (:max-tx x))
    (when (or (map? x) (record? x)) (:max-eid x))])
+
+;; ------------------------------------------------------------------------ digests
+
+(defn sha256-hex
+  "SHA-256 of a text's UTF-8 bytes, as 64 lower-case hex digits. (A text with a surrogate
+  that has no partner is not given: what is hashed is canonical JSON, which escapes one.)"
+  [s]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str s) StandardCharsets/UTF_8))
+        out (StringBuilder. 64)]
+    (doseq [b d]
+      (let [x (bit-and (int b) 0xff)]
+        (.append out (.charAt "0123456789abcdef" (bit-shift-right x 4)))
+        (.append out (.charAt "0123456789abcdef" (bit-and x 15)))))
+    (str out)))
