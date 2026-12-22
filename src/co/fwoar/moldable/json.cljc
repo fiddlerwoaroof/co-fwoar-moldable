@@ -47,26 +47,39 @@
 (defn- high-surrogate? [c] (and (>= c 0xD800) (<= c 0xDBFF)))
 (defn- low-surrogate? [c] (and (>= c 0xDC00) (<= c 0xDFFF)))
 
-(defn- write-string [s]
+(defn- plain?
+  "Is the text written as it is, between quotes (nothing in it escaped, no surrogate)?
+  Most are, and are then written without being taken apart."
+  [s]
   (let [n (count s)]
-    (loop [i 0, out ["\""]]
-      (if (>= i n)
-        (str/join (conj out "\""))
-        (let [c (platform/code-at s i)]
-          (cond
-            (= c 34) (recur (inc i) (conj out "\\\""))
-            (= c 92) (recur (inc i) (conj out "\\\\"))
-            (= c 8)  (recur (inc i) (conj out "\\b"))
-            (= c 12) (recur (inc i) (conj out "\\f"))
-            (= c 10) (recur (inc i) (conj out "\\n"))
-            (= c 13) (recur (inc i) (conj out "\\r"))
-            (= c 9)  (recur (inc i) (conj out "\\t"))
-            (< c 32) (recur (inc i) (conj out (u-escape c)))
-            ;; a pair is two characters of the text, written as they are
-            (and (high-surrogate? c) (< (inc i) n) (low-surrogate? (platform/code-at s (inc i))))
-            (recur (+ i 2) (conj out (subs s i (+ i 2))))
-            (or (high-surrogate? c) (low-surrogate? c)) (recur (inc i) (conj out (u-escape c)))
-            :else (recur (inc i) (conj out (subs s i (inc i))))))))))
+    (loop [i 0]
+      (or (>= i n)
+          (let [c (platform/code-at s i)]
+            (and (>= c 32) (not= c 34) (not= c 92) (or (< c 0xD800) (> c 0xDFFF))
+                 (recur (inc i))))))))
+
+(defn- write-string [s]
+  (if (plain? s)
+    (str "\"" s "\"")
+    (let [n (count s)]
+      (loop [i 0, out ["\""]]
+        (if (>= i n)
+          (str/join (conj out "\""))
+          (let [c (platform/code-at s i)]
+            (cond
+              (= c 34) (recur (inc i) (conj out "\\\""))
+              (= c 92) (recur (inc i) (conj out "\\\\"))
+              (= c 8)  (recur (inc i) (conj out "\\b"))
+              (= c 12) (recur (inc i) (conj out "\\f"))
+              (= c 10) (recur (inc i) (conj out "\\n"))
+              (= c 13) (recur (inc i) (conj out "\\r"))
+              (= c 9)  (recur (inc i) (conj out "\\t"))
+              (< c 32) (recur (inc i) (conj out (u-escape c)))
+              ;; a pair is two characters of the text, written as they are
+              (and (high-surrogate? c) (< (inc i) n) (low-surrogate? (platform/code-at s (inc i))))
+              (recur (+ i 2) (conj out (subs s i (+ i 2))))
+              (or (high-surrogate? c) (low-surrogate? c)) (recur (inc i) (conj out (u-escape c)))
+              :else (recur (inc i) (conj out (subs s i (inc i)))))))))))
 
 (defn- key-text [k]
   (cond

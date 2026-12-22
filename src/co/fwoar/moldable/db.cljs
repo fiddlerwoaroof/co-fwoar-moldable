@@ -14,6 +14,11 @@
 (def transact! d/transact!)
 (def db-with d/db-with)
 
+(defn from-datoms
+  "A database holding `datoms` under `schema`."
+  [datoms schema]
+  (d/init-db (map (fn [dt] (if (d/datom? dt) dt (d/datom (:e dt) (:a dt) (:v dt) (:tx dt)))) datoms) schema))
+
 ;; --------------------------------------------------------------------------- reading
 
 (defn answering
