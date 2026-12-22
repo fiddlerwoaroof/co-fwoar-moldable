@@ -15,6 +15,7 @@
   server."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
+            [co.fwoar.moldable.command-views :as command-views]
             [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.ui :as ui]))
 
@@ -792,7 +793,7 @@
 ;; element that says what it follows and how it is drawn: data-follows,
 ;; data-rows, drawn again from the rows by its difference from the last drawing —
 ;; co.fwoar.moldable.live), and the parts that show what the designer holds: the
-;; head line, the proposal, the canvas, the tabs, the pane.
+;; proposal, the canvas, the tabs, the pane.
 
 (def ^:private relation-docs
   {:outline    "the layout's nodes, each before what it holds: path, tag, a few words of what it is of, whether it is the one selected"
@@ -841,36 +842,52 @@
                   (when as (str " data-live=\"" (esc (ui/live-name as :outline)) "\"")) ">"
                   (apply str (map draw children)) "</div>"))})
 
-(ui/register! :design-head
-  {:kind :control
-   :browser true
-   :doc "a designer's head line: what is designed, how the working copy stands, and the request to a model — the box, the model picker, Ask (sent by the command design-ask)"
-   :props {:name   {:type :slot :doc "the slot that holds what is designed, as the head line names it"}
-           :status {:type :slot :doc "the slot that holds how the working copy stands, as the head line says it"}
-           :bad    {:type :slot :doc "the slot that says what the head line says is amiss (true)"}
-           :models {:type :slot :doc "the slot that holds the models one may ask, as the store lists them: {\"models\" [{\"id\" \"label\" \"available\"} ...] \"default\" id}"}
-           :ask    {:type :slot :doc "the slot that says the session may ask a model (true)"}
-           :asking {:type :slot :doc "the slot that says a request is under way (true)"}}
-   :pane (fn [_ {:keys [name]} _] (cond-> {} (some? (held name)) (assoc "label" (str (held name)))))
-   :render (fn [_ {:keys [name status bad models ask asking]} _]
-             (let [text (held status)
-                   bad? (true? (held bad))
-                   {listed "models" default "default"} (held models)
-                   can? (true? (held ask))]
-               (str "<div class=\"ud-head\">"
-                    "<strong class=\"ud-name\">" (esc (or (held name) "")) "</strong>"
-                    "<span id=\"ud-status\" class=\"mono" (when bad? " ud-bad") "\">" (esc (or text "")) "</span>"
-                    "<form id=\"ud-ask\" class=\"ud-ask\" data-submit-command=\"" (esc (json/write ["design-ask"])) "\">"
-                    "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
-                    " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
-                    "<select id=\"ud-model\"" (held-as "model") " aria-label=\"Model\">"
-                    (apply str (for [{:strs [id label available]} listed :when (not (false? available))]
-                                 (str "<option value=\"" (esc id) "\"" (when (= id default) " selected") ">"
-                                      (esc (or label id)) "</option>")))
-                    "</select><button class=\"ud-primary\""
-                    (cond (not can?)          " disabled title=\"this session may not ask a model (the 'ask' operation)\""
-                          (true? (held asking)) " disabled")
-                    ">Ask</button></form></div>")))})
+;; The head line the designer had is the toolbar's (facts#f8d3f2e8): what is designed
+;; and how the working copy stands is the toolbar's presentation of the command
+;; designer-about, and the request to a model that of design-ask — custom views of
+;; commands (co.fwoar.moldable.command-views), drawn from what the designer's mode
+;; holds: its frame's state. Where nothing is held (a bar drawn on a server) they
+;; are drawn empty, the Ask button disabled.
+
+(defn status-html
+  "The toolbar's item for designer-about: what is designed and how the working copy
+  stands (`held`: the frame's \"name\", \"status\", \"bad\")."
+  [{:strs [command]} {:strs [name status bad]}]
+  (str "<span class=\"ui-toolbar-item ud-about\" data-key=\"" (esc command) "\" data-view=\"design-status\" role=\"status\">"
+       "<strong class=\"ud-name\">" (esc (or name "")) "</strong>"
+       "<span id=\"ud-status\" class=\"mono" (when (true? bad) " ud-bad") "\">" (esc (or status "")) "</span>"
+       "</span>"))
+
+(defn ask-html
+  "The toolbar's item for design-ask: the box, the model picker, Ask — a form that
+  issues design-ask when it is submitted, what was typed its request and the model
+  chosen its model (`held`: the frame's \"models\", as the store lists them —
+  {\"models\" [{\"id\" \"label\" \"available\"} ...] \"default\" id} — \"can-ask\" and
+  \"asking\")."
+  [{:strs [command]} {:strs [models asking] can? "can-ask"}]
+  (let [{listed "models" default "default"} models]
+    (str "<form id=\"ud-ask\" class=\"ui-toolbar-item ud-ask\" data-key=\"" (esc command) "\" data-view=\"design-ask\""
+         " data-submit-command=\"" (esc (json/write [command])) "\">"
+         "<input id=\"ud-prompt\" autocomplete=\"off\" aria-label=\"Ask a model for a change\""
+         " placeholder=\"Ask for a change — “add a timeline of people by birth year” (about the selected component)\" />"
+         "<select id=\"ud-model\"" (held-as "model") " aria-label=\"Model\">"
+         (apply str (for [{:strs [id label available]} listed :when (not (false? available))]
+                      (str "<option value=\"" (esc id) "\"" (when (= id default) " selected") ">"
+                           (esc (or label id)) "</option>")))
+         "</select><button class=\"ud-primary\""
+         (cond (not (true? can?))  " disabled title=\"this session may not ask a model (the 'ask' operation)\""
+               (true? asking)      " disabled")
+         ">Ask</button></form>")))
+
+(command-views/view! "design-status"
+                     {:doc  "what is designed, and how the working copy stands: the designer's name and status"
+                      :data (fn [held] (select-keys held ["name" "status" "bad"]))
+                      :html status-html})
+
+(command-views/view! "design-ask"
+                     {:doc  "a request to a model: the box, the model picker, Ask — submitted, it issues the command"
+                      :data (fn [held] (select-keys held ["models" "can-ask" "asking"]))
+                      :html ask-html})
 
 (ui/register! :design-proposal
   {:kind :control

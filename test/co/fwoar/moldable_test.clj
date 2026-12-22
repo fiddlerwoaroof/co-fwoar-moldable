@@ -19,6 +19,8 @@
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.recording :as recording]
             [co.fwoar.moldable.designing :as designing]
+            [co.fwoar.moldable.command-views :as command-views]
+            [co.fwoar.moldable.working-copy :as copy]
             [co.fwoar.moldable.store :as store]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.ui :as ui]
@@ -2029,8 +2031,9 @@
         (is (ui/browser-only? doc {}) "a part of a browser tool: no port is given it")
         (is (not-any? #(ui/browser-only? (ui/parse %) {}) (vals (dissoc (builtin/documents) "designer")))
             "the framework's other documents are drawn natively")
-        (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div class=\"ud-head\"><strong class=\"ud-name\">zz</strong><span id=\"ud-status\" class=\"mono\">saved</span>"))
-        (is (str/includes? html "<select id=\"ud-model\" data-live=\"model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>") "a model not available is not offered")
+        (is (str/includes? html "<div class=\"ud\" data-behaviour=\"working-copy\" data-live=\"designer/outline\"><div id=\"ud-proposal\"")
+            "no head line: what is designed, how it stands and the request to a model are the toolbar's (facts#f8d3f2e8)")
+        (is (not (str/includes? html "ud-ask")))
         (is (str/includes? html "<div id=\"ud-proposal\" class=\"ud-proposal\" hidden></div><div class=\"ud-body\"><aside class=\"ud-left\"><h3>Outline</h3><div id=\"ud-outline\" data-follows=\"designer/outline\" data-rows=\"design-outline\"></div><h3>Components</h3>"))
         (is (str/includes? html "<section class=\"ud-canvas\"><div id=\"ud-canvas\" class=\"ud-designing\"></div></section>"))
         (is (str/includes? html "<button data-pane=\"node\" data-command=\"[&quot;design-pane&quot;,&quot;node&quot;]\" class=\"active\">Component</button>"))
@@ -2038,8 +2041,6 @@
         (let [html (draw {:pane "sources" :shown "people" :left false :right false :prompt-first true :trying true :status "1 problem" :bad true
                           :proposal {"commands" [["set-title" "X"]] "model" "m"} :asking true})]
           (is (str/includes? html "<div class=\"ud ud-prompt-first ud-no-left ud-no-right\""))
-          (is (str/includes? html "<span id=\"ud-status\" class=\"mono ud-bad\">1 problem</span>"))
-          (is (str/includes? html "disabled title=\"this session may not ask a model (the 'ask' operation)\">Ask</button>"))
           (is (str/includes? html "<li>[&quot;set-title&quot;,&quot;X&quot;]</li>"))
           (is (str/includes? html "<div id=\"ud-canvas\" class=\"ud-proposed\">") "tried: no longer a picture")
           (is (str/includes? html "<div id=\"ud-pane\" data-follows=\"designer/sources\" data-rows=\"design-sources\" data-shown=\"people\"></div>")))
@@ -2093,10 +2094,10 @@
     (is (empty? (ui/check doc lib)))
     (testing "what a bar holds is found in the table: the commands that name a group, by group then order, the frame's own last"
       (is (= ["ask-it" "sweep" "tidy" "command-palette"] (names rows)))
-      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false "⇧⌘T" "Ctrl+Shift+T"]
+      (is (= ["tidy" "desk" "Tidy" "Tidy the picked away (⇧⌘T, or Ctrl+Shift+T)" "tray" false "⇧⌘T" "Ctrl+Shift+T" "button" "" false nil]
              (first (filter #(= "tidy" (first %)) rows)))
           "its short label, what it does and its chord both ways, its symbol; its key as each keyboard writes it (ticket:2fd723d8)")
-      (is (= ["" ""] (subvec (first (filter #(= "sweep" (first %)) rows)) 6)) "no key: none said")
+      (is (= ["" ""] (subvec (first (filter #(= "sweep" (first %)) rows)) 6 8)) "no key: none said")
       (is (= (count toolbar/columns) (count (first rows))))
       (is (true? (nth (first (filter #(= "sweep" (first %)) rows)) 5)) "operations it needs: gated")
       (is (true? (nth (first (filter #(= "ask-it" (first %)) rows)) 5)) "a :when: gated")
@@ -2168,6 +2169,73 @@
             found (filter #(= "toolbar" (get % "tag")) (tree-seq coll? #(if (map? %) (vals %) %) panes))]
         (is (= 1 (count found)))
         (is (not (contains? (first found) "items")))))))
+
+;; A command is a presentation type (facts#5b8629b5): presented in a view chosen by the
+;; place it is shown in, and a command may name its own (facts#35c82424). The designer's
+;; bar is drawn as its own bar was (facts#b8c91b0a), its head line in it (facts#f8d3f2e8).
+(deftest a-command-is-presented-by-place
+  (adapt!)
+  (let [held  {"name" "view · ticket-card" "status" "saved" "bad" false "can-ask" true "asking" false
+               "models" {"models" [{"id" "a" "label" "A"} {"id" "b" "available" false}] "default" "a"}}
+        table {"commands" copy/commands}
+        rows  (toolbar/rows table held)
+        names (mapv first rows)
+        html  (toolbar/items-html rows)
+        item  (fn [command] (let [at (str/index-of html (str "data-key=\"" command "\""))
+                                  from (str/last-index-of html "<" at)]
+                              (subs html from (inc (str/index-of html ">" at)))))]
+    (testing "the views a command names, by place; a place's own where it names none"
+      (is (= "segment" (command-views/view-of (get copy/commands "designer-undo") "toolbar")))
+      (is (= "button" (command-views/view-of (get copy/commands "designer-save") "toolbar")))
+      (is (= "item" (command-views/view-of (get copy/commands "designer-save") "menu")))
+      (is (= #{"designer-try" "designer-design" "designer-full" "designer-hide-outline" "designer-show-outline"
+               "designer-hide-properties" "designer-show-properties"}
+             (command-views/toggles table))))
+    (testing "the designer's bar, in the order its own bar had: what is designed, the history, trying, the request, the sides, the work"
+      (is (= ["designer-about" "designer-redo" "designer-undo"]
+             [(first names) (nth names 2) (nth names 1)])
+          "groups by their :group-order")
+      (is (= ["designer-about" "designer-undo" "designer-redo" "designer-try" "designer-design" "design-ask" "designer-full"]
+             (subvec names 0 7)))
+      (is (= ["designer-save" "designer-close"] (subvec names (- (count names) 2)))))
+    (testing "segments joined, by their short labels; toggles pressed or not, each there only where it applies"
+      (is (str/includes? html (str "<span class=\"ui-toolbar-segments\"><button type=\"button\" class=\"ui-toolbar-item\" data-key=\"designer-undo\""
+                                   " data-group=\"design-edits\" data-view=\"segment\" data-symbol=\"arrow.uturn.backward\" hidden data-when-command=\"designer-undo\"")))
+      (is (str/includes? html ">↶</button><button") "undo by its arrow, redo beside it")
+      (is (str/includes? (item "designer-design") "aria-pressed=\"true\""))
+      (is (str/includes? (item "designer-try") "aria-pressed=\"false\""))
+      (is (str/includes? html "data-symbol=\"sidebar.left\" aria-pressed=\"true\" hidden data-when-command=\"designer-hide-outline\""))
+      (is (str/includes? html ">outline</button>")))
+    (testing "the head line is the bar's: what is designed and how it stands, then the request to a model"
+      (is (str/includes? html (str "<span class=\"ui-toolbar-item ud-about\" data-key=\"designer-about\" data-view=\"design-status\" role=\"status\">"
+                                   "<strong class=\"ud-name\">view · ticket-card</strong><span id=\"ud-status\" class=\"mono\">saved</span></span>")))
+      (is (str/includes? html "<form id=\"ud-ask\" class=\"ui-toolbar-item ud-ask\" data-key=\"design-ask\" data-view=\"design-ask\" data-submit-command=\"[&quot;design-ask&quot;]\">"))
+      (is (str/includes? html "<select id=\"ud-model\" data-live=\"model\" aria-label=\"Model\"><option value=\"a\" selected>A</option></select><button class=\"ud-primary\">Ask</button>")
+          "a model not available is not offered")
+      (let [html (toolbar/items-html (toolbar/rows table (assoc held "can-ask" false "status" "1 problem" "bad" true)))]
+        (is (str/includes? html "<span id=\"ud-status\" class=\"mono ud-bad\">1 problem</span>"))
+        (is (str/includes? html "disabled title=\"this session may not ask a model (the 'ask' operation)\">Ask</button>")))
+      (is (= {"name" "view · ticket-card" "status" "saved" "bad" false} (nth (first rows) 11))
+          "a custom view's row says what it reads: the bar is drawn again when that changes"))
+    (testing "what is hidden: a toggle that does not apply (its twin stands in its place) and what the session may not run; the rest drawn disabled (facts#80164612)"
+      (let [off #{"designer-undo" "designer-save" "designer-design" "designer-show-outline"}]
+        (is (= #{"designer-design" "designer-show-outline"}
+               (interact/hidden {:table table} off (command-views/toggles table))))))
+    (testing "a view no port draws by itself, and none registered: drawn as a button"
+      (let [t {"commands" {"x" {"doc" "X" "args" [] "do" [] "toolbar" "g" "symbol" "s" "views" {"toolbar" "nobody-has-this"} "icon" "★"}}}]
+        (is (str/includes? (toolbar/items-html (toolbar/rows t)) "title=\"X\" data-command=\"[&quot;x&quot;]\"><span class=\"ui-toolbar-icon\" aria-hidden=\"true\">★</span>X</button>"))))
+    (testing "the menu's and the palette's views"
+      (is (= {"command" "designer-save" "title" "Save" "view" "item" "symbol" "square.and.arrow.down"}
+             (command-views/menu-item "designer-save" (get copy/commands "designer-save"))))
+      (is (= (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"go\" aria-selected=\"true\""
+                  " data-command=\"[&quot;palette-run&quot;,{&quot;value&quot;:&quot;go&quot;}]\"><span class=\"ui-palette-doc\">Go</span>"
+                  "<span class=\"ui-palette-name mono\">go</span><kbd class=\"ui-palette-key mono\">G</kbd></button>")
+             (views/presentation-html :palette-row {"command" "go" "doc" "Go" "key" "G"} {:selected? true}))))
+    (testing "a document's command says its views, icon and group's place, checked"
+      (let [doc (fn [c] (ui/parse (str "{:ui/state {:picked nil} :ui/commands {:go " c "} :ui/layout [:stack]}")))]
+        (is (empty? (ui/check (doc "{:doc \"Go\" :args [] :do [[:clear :picked]] :toolbar \"g\" :symbol \"s\" :views {:toolbar :icon :menu :plain} :icon \"→\" :group-order 5 :pressed false}") {})))
+        (is (seq (ui/check (doc "{:doc \"Go\" :args [] :do [[:clear :picked]] :views {:window :icon}}") {})))
+        (is (seq (ui/check (doc "{:doc \"Go\" :args [] :do [[:clear :picked]] :group-order \"5\"}") {})))))))
 
 (deftest every-command-by-name
   (adapt!)

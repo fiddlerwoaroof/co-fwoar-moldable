@@ -88,6 +88,9 @@
    (let [{:strs [state effects]} (copy/run (now) command)]
      (reset! held (dissoc state "frame" "tried"))
      (client/mode-state! (fn [_] (get state "frame")))
+     ;; (what is designed, how it stands, the request to a model: the bar's, drawn
+     ;; again where they changed — co.fwoar.moldable.designing's views of commands)
+     (client/commands!)
      (js/Promise.all (into-array (mapv #(perform! % at) effects))))))
 
 ;; what the designer's commands do, as effects of the command loop's

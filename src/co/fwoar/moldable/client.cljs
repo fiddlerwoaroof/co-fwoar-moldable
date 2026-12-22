@@ -27,6 +27,7 @@
             [co.fwoar.moldable.force :as force]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
+            [co.fwoar.moldable.command-views :as command-views]
             [co.fwoar.moldable.kept :as kept]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.live :as live]
@@ -334,14 +335,17 @@
   ([name] (interact/enabled? (env) name))
   ([name supplied given] (interact/enabled? (env) name supplied given)))
 
+(declare table-in-force)
+
 (defn enablement!
   "Draw every gadget on the page as its command stands: one whose command is
   not enabled is disabled (a control cannot be used; anything else says
   aria-disabled and is .ui-disabled), saying why — what would enable it
   (`interact/hint`, facts#1c19c138): data-command-hint, and a title where it has
-  none; one drawn only for a command's sake (data-when-command, a toolbar's item) is
-  hidden only where the session may not run its command at all, and otherwise drawn
-  disabled as any gadget is (facts#6caa95e8). Only
+  none; one drawn only for a command's sake (data-when-command, a toolbar's item)
+  is hidden only where the session may not run its command at all, or where it is
+  a toggle that does not apply (its twin stands in its place:
+  co.fwoar.moldable.command-views), and otherwise drawn disabled as any gadget is (facts#6caa95e8, facts#80164612). Only
   what this put there is taken away again: a control a component drew disabled
   stays so. (The server draws the same marks: co.fwoar.moldable.ui/disabled-html.)"
   []
@@ -356,8 +360,8 @@
                                  v)))
         named  (fn [el attr] (try (let [c (js->clj (js/JSON.parse (dom/data el attr)))] (when (sequential? c) (vec c)))
                                   (catch :default _ nil)))]
-    (let [tools (keys (get-in (mode-now) [:table "commands"]))
-          held  (interact/hidden e (set (remove #(on? [%]) tools)) tools)]
+    (let [toggles (command-views/toggles (table-in-force))
+          held    (interact/hidden e (set (remove #(on? [%]) toggles)) toggles)]
       (doseq [el ($$ js/document "[data-when-command]")]
         (set! (.-hidden el) (contains? held (dom/data el "when-command")))))
     (doseq [attr gadget-attributes
@@ -958,7 +962,7 @@
 (declare explain! sort-view! show show-whole set-aside! settle-sheet! run-command! ask-in-sheet! strict-fields-settled!
          settled-choice!
          follow-sheet! sheet-stale?
-         name-accepting! palette! palette-draw! palette-selected table-in-force env-in-force field-options)
+         name-accepting! palette! palette-draw! palette-selected env-in-force field-options)
 
 (defn- apple?
   "Is this one of Apple's machines? (Where \"cmd\" is ⌘, and elsewhere Ctrl.)"
@@ -1635,9 +1639,12 @@
 (defn commands!
   "Say what the commands in force are to whatever follows them (the :commands
   component's live source, and `toolbar-source`), and draw each gadget as its
-  command now stands."
+  command now stands. A tool whose state a command's custom view in the bar reads
+  calls it when that changes: the bar is drawn again where the rows differ."
   []
-  (let [rows (toolbar/rows (table-in-force))]
+  ;; (what the mode in force holds is what a command's custom view in the bar reads:
+  ;; the designer's ask box its models, how its request stands)
+  (let [rows (toolbar/rows (table-in-force) (mode-state))]
     (doseq [source (distinct (cons toolbar-source
                                    (keep #(dom/data % "live") ($$ js/document "[data-behaviour=\"commands\"]"))))]
       (live/publish! source rows)))

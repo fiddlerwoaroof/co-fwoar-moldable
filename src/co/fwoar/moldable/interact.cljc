@@ -245,9 +245,11 @@
   "Of a table's commands, those what is drawn for a command's sake alone (a
   toolbar's item, data-when-command) is hidden for, given the names of those that
   may not be run now (`off`): the ones the session was not given the operations for
-  (`withheld`), and those of `tools` (a mode's commands, which the tool answers for
-  itself, laying out its own bar) that do not apply. Every other is drawn disabled,
-  saying what would enable it (facts#6caa95e8, facts#80164612)."
+  (`withheld`), and those of `tools` that do not apply — the toggles
+  (co.fwoar.moldable.command-views/toggles: one state of a switch that is two
+  commands, whose twin stands in its place). Every other is drawn disabled, saying
+  what would enable it — a tool's own commands included (facts#6caa95e8,
+  facts#80164612, facts#b8c91b0a)."
   ([env off] (hidden env off nil))
   ([env off tools]
    (into (set (keys (withheld env)))
@@ -750,7 +752,10 @@
             [[(if (or (empty? typed) (some #(str/starts-with? % typed) hay)) 0 1) (str/lower-case doc) (str n)]
              (let [k (key-label cmd apple?)]
                (cond-> {"command" (str n) "doc" doc "args" (mapv #(vec (take 2 %)) (get cmd "args"))}
-                 k (assoc "key" k)))])
+                 k (assoc "key" k)
+                 ;; (the view it is presented in there, where it names one:
+                 ;; co.fwoar.moldable.command-views)
+                 (seq (str (get-in cmd ["views" "palette"]))) (assoc "view" (str (get-in cmd ["views" "palette"])))))])
           (sort-by first)
           (mapv second)))))
 

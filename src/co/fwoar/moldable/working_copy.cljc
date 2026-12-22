@@ -72,41 +72,65 @@
 ;;
 ;; What the designer does is commands of a table of its own, in force while it is
 ;; shown. Those of the bar name a toolbar group (co.fwoar.moldable.toolbar) — the
-;; designer draws no bar. Each says when it applies: one that depends on the working
-;; copy (something to undo, something to save) or on what the designer shows (being
-;; tried, a side folded away) is conditional ("tested"), and the designer answers for
-;; it (`holds`). Where a switch has two states it is two commands, one applying in
-;; each — Try It and Design, Hide Outline and Show Outline — so the bar says what a
-;; click will do. The groups sort as the bar has them: the history, trying, the view,
-;; the work.
+;; designer draws no bar of its own, nor a head line: what is designed and how the
+;; working copy stands, and the request to a model, are the presentations of two of
+;; its commands in the toolbar (facts#f8d3f2e8). Each says when it applies: one that
+;; depends on the working copy (something to undo, something to save) or on what the
+;; designer shows (being tried, a side folded away) is conditional ("tested"), and
+;; the designer answers for it (`holds`). One that does not apply is drawn disabled,
+;; saying why (facts#80164612). Where a switch has two states it is two commands, one
+;; applying in each — Try It and Design, Hide Outline and Show Outline — presented as
+;; toggles: the one that applies is drawn, pressed where it stands for the switch on.
+;;
+;; The bar is drawn as the designer's own bar was while it was a window of its own
+;; (facts#b8c91b0a): what is designed and how it stands; undo and redo joined, by their
+;; arrows; try it; the request to a model; show the designer, where only the prompt
+;; is shown; the outline and the properties joined, as switches; Save; close.
+;; (co.fwoar.moldable.command-views says what each view is.)
 
 (def bar
   "The designer's commands that take a place in a toolbar, as a command table says
   them."
-  {"designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true "hint" "Make a change first: there is nothing to undo yet."
-                     "toolbar" "design-edits" "label" "Undo" "short-label" "↶"
-                     "symbol" "arrow.uturn.backward" "order" 10}
+  {"designer-about" {"doc" "What is designed, and how the working copy stands" "args" [] "do" [] "unlisted" true
+                     "toolbar" "design-about" "group-order" 10 "label" "Designed" "symbol" "doc.text"
+                     "views" {"toolbar" "design-status"}}
+   "designer-undo"  {"doc" "Undo" "args" [] "do" [["designer-undo"]] "tested" true "hint" "Make a change first: there is nothing to undo yet."
+                     "toolbar" "design-edits" "group-order" 20 "label" "Undo" "short-label" "↶"
+                     "symbol" "arrow.uturn.backward" "order" 10 "views" {"toolbar" "segment"}}
    "designer-redo"  {"doc" "Redo" "args" [] "do" [["designer-redo"]] "tested" true "hint" "Undo a change first: there is nothing to redo."
-                     "toolbar" "design-edits" "label" "Redo" "short-label" "↷"
-                     "symbol" "arrow.uturn.forward" "order" 20}
+                     "toolbar" "design-edits" "group-order" 20 "label" "Redo" "short-label" "↷"
+                     "symbol" "arrow.uturn.forward" "order" 20 "views" {"toolbar" "segment"}}
    "designer-try"   {"doc" "Use the UI as a reader would, on the working copy" "args" [] "do" [["set" "trying" true]] "tested" true "hint" "Go back to designing first: the working copy is being tried."
-                     "toolbar" "design-try" "label" "Try It" "symbol" "play" "order" 10}
+                     "toolbar" "design-try" "group-order" 30 "label" "Try It" "short-label" "try it" "symbol" "play" "order" 10
+                     "views" {"toolbar" "toggle"} "pressed" false}
    "designer-design" {"doc" "Go back to designing the working copy" "args" [] "do" [["set" "trying" false]] "tested" true "hint" "Try the working copy first: it is being designed."
-                      "toolbar" "design-try" "label" "Design" "symbol" "pencil.and.outline" "order" 20}
-   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["set" "left" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline shown."
-                               "toolbar" "design-view" "label" "Hide Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["set" "left" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline folded away."
-                               "toolbar" "design-view" "label" "Show Outline" "symbol" "sidebar.left" "order" 10}
-   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["set" "right" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties shown."
-                               "toolbar" "design-view" "label" "Hide Properties" "symbol" "sidebar.right" "order" 20}
-   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["set" "right" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties folded away."
-                               "toolbar" "design-view" "label" "Show Properties" "symbol" "sidebar.right" "order" 20}
+                      "toolbar" "design-try" "group-order" 30 "label" "Design" "short-label" "try it" "symbol" "pencil.and.outline" "order" 20
+                      "views" {"toolbar" "toggle"} "pressed" true}
    "designer-full"  {"doc" "Show the whole designer: the outline, the palette, the sources, the state" "args" [] "do" [["set" "prompt-first" false]] "tested" true "hint" "The whole designer is shown already."
-                     "toolbar" "design-view" "label" "Show the Designer" "symbol" "rectangle.split.3x1" "order" 30}
+                     "toolbar" "design-full" "group-order" 45 "label" "Show the Designer" "short-label" "show the designer"
+                     "symbol" "rectangle.split.3x1" "order" 30 "views" {"toolbar" "toggle"} "pressed" false}
+   "designer-hide-outline"    {"doc" "Fold away the outline and the components" "args" [] "do" [["set" "left" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline shown."
+                               "toolbar" "design-view" "group-order" 50 "label" "Hide Outline" "short-label" "outline" "symbol" "sidebar.left" "order" 10
+                               "views" {"toolbar" "toggle"} "pressed" true}
+   "designer-show-outline"    {"doc" "Show the outline and the components" "args" [] "do" [["set" "left" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the outline folded away."
+                               "toolbar" "design-view" "group-order" 50 "label" "Show Outline" "short-label" "outline" "symbol" "sidebar.left" "order" 10
+                               "views" {"toolbar" "toggle"} "pressed" false}
+   "designer-hide-properties" {"doc" "Fold away the selected component, the sources, the state" "args" [] "do" [["set" "right" false]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties shown."
+                               "toolbar" "design-view" "group-order" 50 "label" "Hide Properties" "short-label" "properties" "symbol" "sidebar.right" "order" 20
+                               "views" {"toolbar" "toggle"} "pressed" true}
+   "designer-show-properties" {"doc" "Show the selected component, the sources, the state" "args" [] "do" [["set" "right" true]] "tested" true "hint" "Show the whole designer first (Show the Designer), with the properties folded away."
+                               "toolbar" "design-view" "group-order" 50 "label" "Show Properties" "short-label" "properties" "symbol" "sidebar.right" "order" 20
+                               "views" {"toolbar" "toggle"} "pressed" false}
    "designer-save"  {"doc" "Save the working copy" "args" [] "do" [["designer-save"]] "tested" true "hint" "Change the working copy first: it is saved as it stands."
-                     "toolbar" "design-work" "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
+                     "toolbar" "design-work" "group-order" 60 "label" "Save" "symbol" "square.and.arrow.down" "order" 10}
    "designer-close" {"doc" "Close the designer" "args" [] "do" [["designer-close"]]
-                     "toolbar" "design-work" "label" "Close" "symbol" "xmark" "order" 20}})
+                     "toolbar" "design-work" "group-order" 60 "label" "Close" "short-label" "close" "symbol" "xmark" "order" 20}})
+
+(def ask-bar
+  "How the request to a model takes its place in the bar: design-ask presented there in
+  a view of its own — the box, the model picker, Ask (co.fwoar.moldable.designing)."
+  {"toolbar" "design-ask" "group-order" 40 "label" "Ask" "symbol" "sparkles"
+   "views" {"toolbar" "design-ask"}})
 
 (def ^:private edits
   "The designer's edits: name -> [what it does, its arguments]. What was typed comes
@@ -145,8 +169,9 @@
   (merge
    bar
    (into {} (for [[name [doc args]] edits]
-              [name {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
-                     "do" [(into [name] args)]}]))
+              [name (cond-> {"doc" doc "args" (mapv (fn [a] [a "any"]) args) "unlisted" true
+                             "do" [(into [name] args)]}
+                      (= "design-ask" name) (merge ask-bar))]))
    {;; (a node's path as text, the root's the empty text: what a set keeps)
     "design-select" {"doc" "Select a component of the layout" "args" [["path" "any"]] "unlisted" true
                      "do" [["set" "selected" "path"] ["set" "pane" "node"]]}
@@ -764,4 +789,7 @@
      ;; this session's requests to the model and what became of each: sent with the
      ;; next Ask, so a request can build on the last
      "history" []
-     "can-save" (boolean can-save) "close" close "frame" frame}))
+     "can-save" (boolean can-save) "close" close
+     ;; (what is designed, as the bar says it: co.fwoar.moldable.designing's view of
+     ;; designer-about reads it from the frame's state)
+     "frame" (assoc frame "name" (if-let [tag (view-tag name)] (str "view · " tag) name))}))
