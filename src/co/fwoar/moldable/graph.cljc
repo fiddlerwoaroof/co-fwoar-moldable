@@ -30,7 +30,9 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.walk :as walk]
-            [co.fwoar.moldable.db :as d]))
+            [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.json :as json]
+            [co.fwoar.moldable.platform :as platform]))
 
 ;; ---------------------------------------------------------------- the host
 
@@ -367,6 +369,41 @@
     (run! walk where)
     @found))
 
+(defn- field-form?
+  "Is a :find element `(field ?v \"key\")`: one key of the JSON object ?v holds?"
+  [f]
+  (and (seq? f) (= 'field (first f)) (= 3 (count f)) (variable? (second f)) (string? (nth f 2))))
+
+(defn field-of
+  "What `(field ?v k)` reads of a value: the key `k` of the JSON object the text `v`
+  is — text, a number or a boolean as itself, an object or a list as its JSON text —
+  and nil where `v` is not a JSON object or has no such key. The same on both sides."
+  [v k]
+  (let [o (when (string? v)
+            (try (platform/read-json v) (catch #?(:clj Exception :cljs :default) _ nil)))
+        x (when (map? o) (get o k))]
+    (if (coll? x) (json/write x) x)))
+
+(defn- without-fields
+  "The query as datascript runs it: each `(field ?v k)` of its :find read as ?v (the
+  key is read of each row afterwards, `execute`)."
+  [q]
+  (let [plain (fn [f] (if (field-form? f) (second f) f))
+        fix   (fn [find] (mapv (fn [f] (if (vector? f) (mapv plain f) (plain f))) find))]
+    (if (vector? q)
+      (let [c (clauses q)]
+        (into [] (mapcat (fn [[k v]] (cons k (if (= k :find) (fix v) v))))
+              (for [k (distinct (filter keyword? q))] [k (get c k)])))
+      q)))
+
+(defn- with-fields-as-vector
+  "A query written as a map that reads a field, in its vector form, which
+  `find-columns` reads (it says nothing of a map). Any other query as it is."
+  [q]
+  (if (and (map? q) (some field-form? (tree-seq vector? seq (vec (:find q)))))
+    (into [] (mapcat (fn [[k v]] (cons k v))) q)
+    q))
+
 (defn find-columns
   "The find spec's shape (:rel | :scalar | :coll | :tuple), its column names, and
   which columns are entity ids. nil when the query is not a vector."
@@ -393,8 +430,10 @@
        :columns (vec (map-indexed
                       (fn [i f]
                         {:name       (if ks (get ks i) (pr-str f))
+                         ;; (field ?v "key"): one key of the JSON object ?v holds
+                         :field      (when (field-form? f) (nth f 2))
                          ;; what the query says the variable is (see `said-of`)
-                         :said       (when (variable? f) (said-of (:where c) f))
+                         :said       (if (field-form? f) (nth f 2) (when (variable? f) (said-of (:where c) f)))
                          :entity     (boolean (and (variable? f) (contains? vars f)))
                          :maybe      (boolean (and (variable? f) (contains? maybe f)))
                          :maybe-attr (when (variable? f) (some-> (get maybe f) str))
@@ -502,14 +541,18 @@
 
 (defn execute
   "Run + shape: {:res raw-result, :info find-columns, :rows [[...]]} with entity
-  columns resolved."
+  columns resolved. A :find element `(field ?v \"key\")` is a column of one key of
+  the JSON object ?v holds (`field-of`): a value an application keeps as JSON text
+  (a world's fill, an item) read as columns, the same on every side."
   ([db src] (execute db src []))
   ([db src inputs]
-   (let [q     (read-query src)
-         res   (apply d/q q db (bind-inputs db q inputs))
+   (let [q     (with-fields-as-vector (read-query src))
+         res   (apply d/q (without-fields q) db (bind-inputs db q inputs))
          refs  (ref-attrs db)
          info  (find-columns q refs)
-         rows  (to-rows res info)]
+         keys  (mapv :field (:columns info))
+         rows  (cond->> (to-rows res info)
+                 (some some? keys) (mapv (fn [r] (vec (map-indexed (fn [i v] (if-let [k (nth keys i nil)] (field-of v k) v)) r)))))]
      {:res res :rows rows :info (resolve-maybe info rows #(node? db %) refs)})))
 
 (defn query-inputs

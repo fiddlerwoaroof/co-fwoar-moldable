@@ -87,6 +87,21 @@
       (is (= #{"person"} (:entity/isa (d/entity db [:person/id "grace"]))))
       (is (= "ref" (:attr/kind (d/entity db [:attr/ident :person/knows])))))))
 
+(deftest a-column-may-be-one-key-of-a-json-value
+  (adapt!)
+  (let [db (d/db-with (d/empty-db {:person/id {:db/unique :db.unique/identity}})
+                      [{:person/id "ada" :person/note "{\"mood\":\"glad\",\"age\":36,\"likes\":[\"sums\"]}"}
+                       {:person/id "grace" :person/note "not json"}])
+        q   "[:find ?id (field ?n \"mood\") (field ?n \"age\") (field ?n \"likes\") :where [?p :person/id ?id] [?p :person/note ?n]]"
+        {:keys [rows info]} (g/execute db q)]
+    (testing "(field ?v k) reads one key of the JSON object ?v holds; a list as its JSON text, nothing where ?v is no such object"
+      (is (= [["ada" "glad" 36 "[\"sums\"]"] ["grace" nil nil nil]] (sort-by first rows))))
+    (testing "the column is headed by its key"
+      (is (= ["id" "mood" "age" "likes"] (views/column-headings info rows))))
+    (testing "the same of a map query, and of a scalar find"
+      (is (= [["glad"]] (:rows (g/execute db (pr-str '{:find [(field ?n "mood")] :where [[?p :person/id "ada"] [?p :person/note ?n]]})))))
+      (is (= [["glad"]] (:rows (g/execute db "[:find (field ?n \"mood\") . :where [?p :person/id \"ada\"] [?p :person/note ?n]]")))))))
+
 (deftest another-application
   (adapt!)
   (let [doc {:ui/title "People"

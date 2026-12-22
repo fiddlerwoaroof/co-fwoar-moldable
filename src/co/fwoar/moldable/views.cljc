@@ -112,15 +112,18 @@
   nothing: its variable's name as a word — but a variable of a letter or two is
   no name, and such a column is headed by what the query says it is: the
   subject of [?t :ticket/status _] is a \"ticket\", the value of
-  [_ :recipe/ingredient ?i] an \"ingredient\" (`graph/find-columns`'s :said).
+  [_ :recipe/ingredient ?i] an \"ingredient\" (`graph/find-columns`'s :said); a
+  column `(field ?v \"verdict\")` is headed by its key.
   The query alone decides, so every side heads it alike."
   [info rows]
   (let [cols (if info (:columns info) (mapv (fn [i] {:name (str "col " (inc i))}) (range (count (first rows)))))]
-    (mapv (fn [{:keys [name said]}]
+    (mapv (fn [{:keys [name said field]}]
             (let [word (column-word name)]
-              (if (and said (<= (count word) 2) (str/starts-with? (str name) "?"))
-                said
-                word)))
+              (cond
+                ;; (field ?v "verdict") is headed by its key, "verdict"
+                field field
+                (and said (<= (count word) 2) (str/starts-with? (str name) "?")) said
+                :else word)))
           cols)))
 
 (defn- as-eid [{:keys [db]} v kind]

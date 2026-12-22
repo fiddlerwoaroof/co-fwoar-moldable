@@ -58,6 +58,14 @@
       (is (thrown? Exception (ds/q '[:find ?x . :in $ :where [(clojure.core/slurp "deps.edn") ?x]] (ds/empty-db))))
       (is (= 2 (ds/q '[:find ?x . :in $ :where [(inc 1) ?x]] (ds/empty-db)))))))
 
+(deftest a-column-may-be-one-key-of-a-json-value
+  ;; (field ?v k) is read after the query runs (graph/execute), so Datahike is asked
+  ;; only what it would be asked without it
+  (let [conn (datahike/connect {:store {:backend :memory :id (random-uuid)}} {:a/ref {:db/unique :db.unique/identity}})]
+    (db/transact! conn [{:a/ref "x" :a/note "{\"mood\":\"glad\",\"n\":2}"} {:a/ref "y" :a/note "plain"}])
+    (is (= [["x" "glad" 2] ["y" nil nil]]
+           (sort-by first (:rows (graph/execute @conn "[:find ?r (field ?v \"mood\") (field ?v \"n\") :where [?e :a/ref ?r] [?e :a/note ?v]]")))))))
+
 (deftest a-value-stays-as-it-is
   ;; random transactions, each worked out and then written, against a map: neither may
   ;; change the value that was there before (Datahike's own in-place edits do)
