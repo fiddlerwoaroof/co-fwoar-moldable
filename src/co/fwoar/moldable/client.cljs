@@ -1005,6 +1005,7 @@
       ;; those that only move what is on the screen
       "fold"      (do (live/fold! (plain a)) (done false))
       "scroll-to" (do (live/scroll-to! (plain a)) (done false))
+      "scroll"    (do (live/scroll-main! (plain a)) (done false))
       ;; what a document's parts offer: text to the clipboard, an address beside the
       ;; application
       "copy"      (-> (.writeText (.-clipboard js/navigator) (str (plain a)))
@@ -2876,7 +2877,15 @@
                      (run-command! ["command-palette"]))
                ;; (while an object is pointed at its keys are heard wherever it is asked
                ;; for: Escape, / and Enter — on a page too)
-               (when (and (:table @rt) (or (showing? (:name @rt)) (:accepting @rt)))
+               (if-not (and (:table @rt) (or (showing? (:name @rt)) (:accepting @rt)))
+                 ;; on a page, where no UI's keys are running, the keys the framework
+                 ;; names (Home, End, Page Up, Page Down: the main column's) are the
+                 ;; frame's table's, as the palette's chord is — while nothing is typed into
+                 (when-let [name (and (contains? interact/named-keys (.-key ev))
+                                      (not (or (.-metaKey ev) (.-ctrlKey ev) (.-altKey ev) (.-shiftKey ev)))
+                                      (keyed (table-in-force) ev))]
+                   (.preventDefault ev)
+                   (run-command! [name]))
                  (cond
                    ;; Escape undoes one thing, the innermost: a menu, else a pending
                    ;; choice. (A sheet then stays: its own Escape comes after this.)
