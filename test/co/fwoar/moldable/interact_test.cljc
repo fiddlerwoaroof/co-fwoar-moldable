@@ -17,3 +17,22 @@
       (is (= {"release" {} "clear" []} (interact/accepted-clears "shown" #{} {}))))
     (testing "anything else: nothing"
       (is (= {"release" {} "clear" []} (interact/accepted-clears "not done" #{"name/value"} held))))))
+
+(deftest what-the-session-wrote-itself-is-drawn-again
+  ;; facts#fb0046ce: after the reader's own write, what is shown is drawn again whole;
+  ;; a change from elsewhere is still only noted (facts#8d71877c)
+  (testing "told it is the session's own doing, another drawing is drawn, not noted"
+    (is (= "draw" (interact/underneath {"shown" true "whole" true "same" false "own" true})))
+    (is (= "note" (interact/underneath {"shown" true "whole" true "same" false "own" false})))
+    (is (= "note" (interact/underneath {"shown" true "whole" true "same" false})))
+    (is (= "keep" (interact/underneath {"shown" true "whole" true "same" true "own" true}))
+        "the same drawing is still kept"))
+  (testing "a write is held by what was shown, once, until a rebuild has ended"
+    (let [held (-> [] (interact/wrote ["page" "a"]) (interact/wrote ["ui" "tickets"]) (interact/wrote ["page" "a"]))]
+      (is (= [["page" "a"] ["ui" "tickets"]] held))
+      (is (= {"own" true "written" []} (interact/rebuilt held ["page" "a"])))
+      (is (= {"own" false "written" []} (interact/rebuilt held ["page" "b"]))
+          "another page shown: not the reader's doing, and the writes are let go of all the same")
+      (is (= {"own" false "written" []} (interact/rebuilt [] ["page" "a"])) "nothing written: from elsewhere")
+      (is (= {"own" true "written" []} (interact/rebuilt [["doc" {"page" "a"}]] ["doc" {"page" "a"}]))
+          "a key is compared as a value"))))

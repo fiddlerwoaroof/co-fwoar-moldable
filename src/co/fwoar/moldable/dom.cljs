@@ -591,6 +591,7 @@
          :set-content! nil
          :showing! (fn [_what] nil)
          :leaving! (fn [] nil)
+         :wrote!  (fn [_ref] nil)
          :lost!   (fn [_path] nil)
          :scroll-to-fragment! (fn [id]
                                 (when-let [el (.getElementById js/document id)]
@@ -616,6 +617,10 @@
     :set-content! (fn [html]) puts a drawing in the mount (default: its innerHTML)
     :showing! (fn [{:kind :name :label}]) a UI, or the designer, has taken the place
     :leaving! (fn []) another address is about to be shown
+    :wrote!  (fn [ref]) a command of this session's own has written (a `change`, the schema, a
+             fact; `ref` what it wrote where it is not what is shown, else nil): what is shown
+             is then the reader's doing until the rebuild that follows has ended
+             (co.fwoar.moldable.interact/wrote, facts#fb0046ce)
     :lost!   (fn [path]) no route fits an address
     :scroll-to-fragment! (fn [id]) -> true when it scrolled to that place of the document
     :current (fn []) / :current! (fn [m]) what is being shown, as the application keeps it
@@ -648,6 +653,11 @@
 (defn title! [title] ((:title! @host) title))
 (defn showing! [what] ((:showing! @host) what))
 (defn leaving! [] ((:leaving! @host)))
+(defn wrote!
+  "A command of this session's own has written: what is shown (or the object `ref`,
+  about to be)."
+  ([] (wrote! nil))
+  ([ref] ((:wrote! @host) ref)))
 (defn lost! [path] ((:lost! @host) path))
 (defn scroll-to-fragment! [id] ((:scroll-to-fragment! @host) id))
 
