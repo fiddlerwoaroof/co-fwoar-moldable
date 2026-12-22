@@ -950,6 +950,8 @@
                      about   (when-about c)
                      fill    (fn [obj] (mapv (fn [i] (cond (state-ref? i) (object db (get held (second i)))
                                                            (arg-ref? i)   obj
+                                                           ;; a rule set, as a source asks for one
+                                                           (rules-ref? i) (g/rule-set (second i))
                                                            :else          i))
                                              ins))]
                  (cond
@@ -969,7 +971,8 @@
   "Which of the document's commands that say `:when` apply in a state -> {name
   true} (by the names `table` gives them; absent where it does not hold). A
   `:when` is a query, or {:query q :inputs [...]} as a source is written: an input
-  `[:state slot]` is what the slot holds (an object as the entity), and the
+  `[:state slot]` is what the slot holds (an object as the entity), `[:rules name]`
+  the rule set registered under that name (g/rules!), and the
   command applies where the query finds anything. Where a slot it reads is empty,
   or is no slot of this document, it does not apply — so a command about \"the
   page shown\" is enabled exactly in the documents that show one. A query that

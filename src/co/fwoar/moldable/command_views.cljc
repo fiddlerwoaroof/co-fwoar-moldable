@@ -22,6 +22,15 @@
                so its twin stands in its place, joined as a segment, and pressed where
                its \"pressed\" says so
 
+  and one a native port draws by itself, which the browser draws as a button:
+
+    \"choices\"  a command of one argument, a value (`[name :any kind]`), drawn as a menu
+               of the values that argument may take — the options of the :menu of the
+               view that :edits its kind, the one the state's slot of the argument's
+               name holds checked (co.fwoar.moldable-native.loop/choosing, choice-of) —
+               choosing one running the command with it; as a button that asks for the
+               value in its sheet where that view offers no menu (a journal's Month)
+
   Any other name is a custom view, registered by the code that has it (`view!`): a
   function of the command's row and of what the tool drawing the bar holds (the state of
   the mode in force), and what of that it reads (`:data`) — so the bar is drawn again
