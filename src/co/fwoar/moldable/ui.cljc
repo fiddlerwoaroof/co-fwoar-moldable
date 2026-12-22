@@ -78,6 +78,7 @@
             [co.fwoar.moldable.interact :as interact]
             [co.fwoar.moldable.platform :as platform]
             [co.fwoar.moldable.routes :as routes]
+            [co.fwoar.moldable.command-views :as command-views]
             [co.fwoar.moldable.toolbar :as toolbar]
             [co.fwoar.moldable.views :as views]))
 
@@ -1136,7 +1137,7 @@
     @found))
 
 (def ^:private command-keys
-  #{:args :confirm :do :doc :id :key :keys :label :menu :ops :order :runs :sheet :short-label :symbol :toolbar :unlisted :when})
+  #{:args :confirm :do :doc :group-order :icon :id :key :keys :label :menu :ops :order :pressed :runs :sheet :short-label :symbol :toolbar :unlisted :views :when})
 
 (def normalize-keys
   "Canonical chord string for a `:keys` shortcut (\"Shift+Cmd+H\" -> \"cmd+shift+h\"),
@@ -1239,6 +1240,23 @@
          [{:path (conj path :toolbar) :message "a :toolbar command must name an icon in :symbol"}])
        (when (and (contains? c :order) (not (number? (:order c))))
          [{:path (conj path :order) :message "must be a number"}])
+       (when (and (contains? c :group-order) (not (number? (:group-order c))))
+         [{:path (conj path :group-order) :message "must be a number"}])
+       (when (and (contains? c :icon) (not (and (string? (:icon c)) (seq (:icon c)))))
+         [{:path (conj path :icon) :message "must be a non-empty string: a glyph, or the address of an image"}])
+       (when (and (contains? c :pressed) (not (boolean? (:pressed c))))
+         [{:path (conj path :pressed) :message "must be true or false: the state of the switch a toggle stands for"}])
+       (when (contains? c :views)
+         (let [vs (:views c)]
+           (if-not (map? vs)
+             [{:path (conj path :views) :message "must be a map of place (:toolbar :menu :palette) to the view the command is presented in there"}]
+             (keep identity
+              (for [[place v] vs
+                    :let [p (if (keyword? place) (name place) (str place))]]
+               (cond (not (contains? command-views/places p))
+                     {:path (conj path :views place) :message (str "no such place (known: " (str/join " " (sort (keys command-views/places))) ")")}
+                     (not (or (and (string? v) (seq v)) (keyword? v)))
+                     {:path (conj path :views place) :message "must name a view"}))))))
        (when-not args-ok?
          [{:path (conj path :args) :message "must be a vector of [name type] pairs (a value may say its kind: [name :any \"kind\"], or the argument that names the attribute it is a value of: [name :any {:of other}]; any argument may say the slot it is taken from: [name type {:slot slot}])"}])
        (when args-ok?
@@ -3180,7 +3198,7 @@
         (= c \=)                         (recur (inc i) nil -1 (done))
         :else                            (recur (inc i) nil (if (neg? from) i from) acc)))))
 
-(defn- named-command
+(defn named-command
   "The command a gadget's attribute names — the first of the JSON array it holds,
   as `attr-json` wrote it — or nil."
   [value]
@@ -3380,8 +3398,9 @@
     {:names off
      ;; those the session may not run for want of an operation: what is drawn for a
      ;; command's sake alone is hidden for them, and drawn disabled, saying why, for
-     ;; the rest (facts#6caa95e8)
-     :withheld (interact/hidden {:table tbl} off-set)
+     ;; the rest (facts#6caa95e8) — and a toggle that does not apply, whose twin
+     ;; stands in its place (co.fwoar.moldable.command-views)
+     :withheld (interact/hidden {:table tbl} off-set (command-views/toggles tbl))
      :looks (vec (sort (into off-set (keys cmds))))
      :reads (vec (sort-by str (distinct
                                (for [c (vals cmds)

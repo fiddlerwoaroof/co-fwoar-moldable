@@ -12,7 +12,9 @@
   the sheet is accepted."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.json :as json]
-            [co.fwoar.moldable.dom :as dom :refer [$ $$ esc]]))
+            [co.fwoar.moldable.command-views]
+            [co.fwoar.moldable.dom :as dom :refer [$ $$ esc]]
+            [co.fwoar.moldable.views :as views]))
 
 (defn live-value
   "What a live source holds, in `root`: the value of the element that carries it."
@@ -96,14 +98,9 @@
    (if (empty? entries)
      "<p class=\"ui-palette-none\">no command is called that</p>"
      (str/join
-      (for [[i {:strs [command doc key]}] (map-indexed vector entries)]
-        (str "<button type=\"button\" class=\"ui-palette-item\" data-palette-command=\"" (esc command) "\""
-             (when (= i selected) " aria-selected=\"true\"")
-             " data-command=\"" (esc (json/write ["palette-run" {"value" command}])) "\">"
-             "<span class=\"ui-palette-doc\">" (esc doc) "</span>"
-             "<span class=\"ui-palette-name mono\">" (esc command) "</span>"
-             (when key (str "<kbd class=\"ui-palette-key mono\">" (esc key) "</kbd>"))
-             "</button>"))))))
+      ;; (each a command presented in the palette's view of it: co.fwoar.moldable.command-views)
+      (for [[i entry] (map-indexed vector entries)]
+        (views/presentation-html :palette-row entry {:selected? (= i selected)}))))))
 
 (defn palette
   "What the palette's sheet holds: the field (the live source `palette`) and the

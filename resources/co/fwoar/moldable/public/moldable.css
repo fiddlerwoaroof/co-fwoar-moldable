@@ -862,8 +862,11 @@ body.is-ui #margin-notes {
    them while it is shown: one bar along the top edge of what it governs — the card's
    paper behind it, a rule beneath — its items plain bordered buttons in the text
    face, in a row that wraps where its box is narrow. It is in the flow of whatever
-   places it, never over what is under it. An item whose command does not apply is
-   not there. */
+   places it, never over what is under it. Each item is its command presented in the
+   view it names for the toolbar (co.fwoar.moldable.command-views): a button, an
+   icon, a segment joined to its neighbours, a toggle pressed or not, or a view of its
+   own. An item whose command does not apply is drawn disabled, faded, saying why
+   (facts#80164612) — as the designer's own bar drew one (facts#b8c91b0a). */
 /* The moves an object may make from where it stands (:moves): its buttons side by side,
    each as wide as its label, wrapping where the box is narrow. */
 .ui-moves {
@@ -895,9 +898,49 @@ body.is-ui #margin-notes {
   white-space: nowrap;
   cursor: pointer;
 }
-.ui-toolbar-item:hover {
+.ui-toolbar-item:hover:not(:disabled) {
   border-color: var(--oxblood);
   color: var(--oxblood);
+}
+.ui-toolbar-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ui-toolbar-item[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brass) 22%, var(--paper-card, #faf6ec));
+  border-color: var(--brass);
+}
+.ui-toolbar-icon {
+  display: inline-block;
+  vertical-align: -0.1em;
+}
+.ui-toolbar-icon + * {
+  margin-left: 0.3rem;
+}
+img.ui-toolbar-icon {
+  width: 1em;
+  height: 1em;
+}
+/* segments and toggles side by side are joined, as one control: the corners the
+   box's, each after the first that shows drawn over its neighbour's border */
+.ui-toolbar-segments {
+  display: inline-flex;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.ui-toolbar-segments > .ui-toolbar-item {
+  border-radius: 0;
+}
+.ui-toolbar-segments > .ui-toolbar-item:not([hidden]) ~ .ui-toolbar-item:not([hidden]) {
+  margin-left: -1px;
+}
+/* a view that is not a button: no frame of its own */
+.ui-toolbar .ud-about,
+.ui-toolbar .ud-ask {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: auto;
 }
 .ui-toolbar-item[hidden] {
   display: none;
@@ -912,11 +955,11 @@ body.is-ui #margin-notes {
   gap: 0.35rem 0.6rem;
   min-width: 0;
 }
-.ui-toolbar-group:not(:has(> .ui-toolbar-item:not([hidden]))) {
+.ui-toolbar-group:not(:has(.ui-toolbar-item:not([hidden]))) {
   display: none;
 }
-.ui-toolbar-group:has(> .ui-toolbar-item:not([hidden]))
-  ~ .ui-toolbar-group:has(> .ui-toolbar-item:not([hidden])) {
+.ui-toolbar-group:has(.ui-toolbar-item:not([hidden]))
+  ~ .ui-toolbar-group:has(.ui-toolbar-item:not([hidden])) {
   padding-left: 0.6rem;
   border-left: 1px solid var(--rule);
 }
@@ -960,7 +1003,7 @@ body.is-ui #margin-notes {
    moves it in: it is there as it is drawn. */
 .ud {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   height: calc(100dvh - var(--toolbar-height, 0px));
   min-height: 24rem;
@@ -979,14 +1022,15 @@ body.is-ui #margin-notes {
 .ui-in-place ~ * {
   display: none !important;
 }
-.ud-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem 0.6rem;
-  padding: 0.35rem 0.8rem;
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper-card, #faf6ec);
+/* What is designed and how the working copy stands: the toolbar's item for the
+   designer's command designer-about (co.fwoar.moldable.designing) — first in the
+   bar, as the name was in the designer's own bar. */
+.ud-about {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  white-space: nowrap;
+  min-width: 0;
 }
 .ud-name {
   font-family: var(--display);
@@ -1001,7 +1045,8 @@ body.is-ui #margin-notes {
   color: var(--ink-faint);
   white-space: nowrap;
 }
-/* the designer's commands are the frame's toolbar's items while it is shown */
+/* the designer's commands are the frame's toolbar's items while it is shown: Save
+   is the one to see */
 .ui-toolbar-item[data-key="designer-save"] {
   border-color: var(--oxblood);
   color: var(--oxblood);
@@ -1378,11 +1423,22 @@ body.is-ui #margin-notes {
 }
 
 /* asking a model for a change, and its proposal */
+/* the request to a model: the toolbar's item for design-ask, the widest of the
+   bar's — it takes the room the bar has, as it did in the designer's own bar */
+.ui-toolbar-group[data-group="design-ask"] {
+  flex: 1 1 24rem;
+}
 .ud-ask {
   display: flex;
   flex: 1 1 24rem;
   min-width: 0;
   gap: 0.3rem;
+}
+.ud-ask input,
+.ud-ask select,
+.ud-ask button {
+  font: inherit;
+  font-size: 0.82rem;
 }
 .ud-ask input {
   flex: 1 1 8rem;
@@ -1391,6 +1447,21 @@ body.is-ui #margin-notes {
 }
 .ud-ask select {
   max-width: 11rem;
+}
+.ud-ask button {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper-card);
+  cursor: pointer;
+}
+.ud-ask button.ud-primary {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
+}
+.ud-ask button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .ud-proposal {
   margin: 0.5rem 0.8rem 0;
@@ -1491,11 +1562,12 @@ body.is-ui #margin-notes {
 .ud.ud-prompt-first .ud-right {
   display: none;
 }
-.ud.ud-prompt-first .ud-ask {
+body:has(.ud.ud-prompt-first) .ui-toolbar-group[data-group="design-ask"],
+body:has(.ud.ud-prompt-first) .ud-ask {
   flex-basis: 100%;
   order: 9;
 }
-.ud.ud-prompt-first .ud-ask input {
+body:has(.ud.ud-prompt-first) .ud-ask input {
   font-size: 1.05rem;
   padding-block: 0.6rem;
 }
