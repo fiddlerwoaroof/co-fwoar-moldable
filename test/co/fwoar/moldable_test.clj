@@ -116,7 +116,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets :opens} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
@@ -2672,7 +2672,7 @@
       (is (= {"ratio" [1 2] "align" "top"} (select-keys row ["ratio" "align"]))))
     (testing "a view's pane carries its source and its rows as data: an entity as a presentation"
       (is (= "people" (get-in tbl ["source" "name"])))
-      (is (= ["person" "?n"] (get tbl "columns")) "a column is headed as :columns says, else by its variable")
+      (is (= ["person" "name"] (get tbl "columns")) "a column is headed as :columns says, else by what the query says it is (a short variable: the attribute it is the value of)")
       (is (= #{{"eid" (d/entid db [:person/id "ada"]) "type" "person" "title" "Ada" "object" "ada" "ns" "person"}}
              (set (filter #(= "ada" (get % "object")) (map first (get tbl "rows"))))))
       (is (= [{"item" {"eid" (d/entid db [:person/id "grace"]) "type" "person" "title" "Grace" "object" "grace" "ns" "person"}}]
