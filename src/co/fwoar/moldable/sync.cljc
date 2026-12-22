@@ -179,12 +179,14 @@
 
 (defn take-answer
   "A copy takes an answer of the server's (data): `walking` where it is walking down a
-  tree (what the last step left), `snapshot` what it holds, `mine` its tree where it has
-  made one (else it is made here, only for a walk). -> one of
+  tree (what the last step left), `snapshot` what it holds, `version` the mark it holds it
+  at (a difference from another is not taken), `mine` its tree where it has made one (else
+  it is made here, only for a walk). -> one of
   {:same true :mark}; {:snapshot :mark :tree?} the copy brought; {:ask request :walking};
   {:whole why} — the copy cannot follow it and asks for the whole."
-  [{:keys [snapshot mine walking]} answer]
-  (let [kind (get answer "sync")]
+  [{:keys [snapshot mine walking version]} answer]
+  (let [kind (get answer "sync")
+        from (:root (read-mark version))]
     (cond
       (and walking (contains? answer "nodes"))
       (let [got (reduce-kv (fn [got h sent]
@@ -200,6 +202,9 @@
           {:whole "a node was not what its hash says"}))
       (not= merkle/chunking (get answer "chunking")) {:whole "the server chunks another way"}
       (= "same" kind) {:same true :mark (get answer "mark")}
+      ;; (a difference is laid only over the copy it is from: spec/sync, CatchUp.tla)
+      (and (= "difference" kind) version (not= from (get answer "from")))
+      {:whole "the difference is from another copy than this"}
       (= "difference" kind) (brought snapshot answer {:retract (get answer "retract") :assert (get answer "assert")})
       (= "walk" kind)
       (let [root (get answer "root")

@@ -85,6 +85,16 @@
     (is (= (:root (:tree now)) (:root (merkle/tree (:db (:snapshot out))))))
     (is (= (:root (:tree now)) (:root (:tree out))) "and knows its tree, for next time")))
 
+(deftest a-difference-is-laid-only-over-the-copy-it-is-from
+  (let [was  (served (graph 100) "c1")
+        now  (served (changed (graph 100)) "c2")
+        {:keys [body]} (sync/answer now [(:tree was)] (ask (sync/mark (:root (:tree was)) (:meta-hash was) "c1")))
+        other (sync/mark (:root (:tree now)) (:meta-hash now) "c2")]
+    (is (some? (:snapshot (sync/take-answer {:snapshot {:db (graph 100)} :version (sync/mark (:root (:tree was)) (:meta-hash was) "c1")}
+                                            (platform/read-json body)))))
+    (is (string? (:whole (sync/take-answer {:snapshot {:db (graph 100)} :version other} (platform/read-json body))))
+        "a copy that moved meanwhile does not take it")))
+
 (deftest the-schemas-travel-where-they-changed
   (let [was  (served (graph 40) "c1")
         db'  (d/db-with (d/from-datoms (d/datoms (graph 40) :eavt) (assoc schema :node/tag {:db/cardinality :db.cardinality/many}))
