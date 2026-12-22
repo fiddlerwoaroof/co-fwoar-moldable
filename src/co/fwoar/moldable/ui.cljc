@@ -6755,6 +6755,13 @@
          (design-link tag ref "✎ design this view" "Open this view in the designer, on this object" nil))
        (draw)))
 
+(defn type-said?
+  "Whether an object's presentation already says its type: a ref in the type's own
+  namespace (shared-list:…) is drawn with that namespace before its title, and an
+  inspector's heading then says the type once, not twice."
+  [ref type]
+  (boolean (and type (str/starts-with? (str ref) (str (name type) ":")))))
+
 (defn- inspect-object
   "One object's inspector: what it is, and a tab per view that presents its type.
   `inspect` is the :inspect capability; it is all this can reach. **Only the view
@@ -6771,7 +6778,7 @@
          (when (and type (nil? tab)) (str " data-ref=\"" (esc ref) "\"")) ">"
          "<div class=\"ui-inspector-head\">"
          (if type
-           (str present " <span class=\"ui-type mono\">" (esc (name type)) "</span>"
+           (str present (when-not (type-said? ref type) (str " <span class=\"ui-type mono\">" (esc (name type)) "</span>"))
                 ;; molding from within: a new view of this kind of thing, started on this one
                 (when new-view
                   (design-link new-view ref "+ view" (str "Design a new view of a " (name type) ", with this one as its example")
@@ -6852,6 +6859,7 @@
                                  doc (assoc "doc" doc))))
                            views))}
       type    (assoc "type" (name type) "object" presentation)
+      (type-said? ref type) (assoc "type-said" true)
       (and type new-view)
       (assoc "new-view" (gadget "push-button" :label "design a new view"
                                 :activate ["new-view" (str value-mark (name new-view)) (str value-mark ref) (str value-mark (name type))]))

@@ -41,7 +41,7 @@
   [:list {:source :documents :view "document-brief" :class "ui-index"}]
   [:details {:summary "Templates & views" :source :internals :class "ui-internal"}
    [:list {:source :internal :view "document-brief" :class "ui-index"}]]
-  [:row {:class "ui-new"}
+  [:actions {:class "ui-new" :label "Make a UI"}
    [:button {:command [:ask-for-ui] :label "Ask for a UI…"}]
    [:button {:command [:design-ui] :label "Design a new UI…"}]]
   [:heading "Components"]
