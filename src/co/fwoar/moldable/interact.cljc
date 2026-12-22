@@ -646,9 +646,21 @@
 
 ;; Keys. A command is bound to the keyboard in one of two ways, and every port
 ;; honours both, by these functions: `:key`, one character typed with no modifier
-;; (\"r\": while nothing is being typed into), and `:keys`, a chord of modifiers
-;; and one character (\"cmd+shift+h\"). \"cmd\" is the platform's own command
-;; modifier: ⌘ on Apple's, Ctrl elsewhere.
+;; (\"r\": while nothing is being typed into) or one of the keys named in
+;; `named-keys` (\"PageDown\"), and `:keys`, a chord of modifiers and one
+;; character (\"cmd+shift+h\"). \"cmd\" is the platform's own command modifier:
+;; ⌘ on Apple's, Ctrl elsewhere.
+
+(def named-keys
+  "The keys a `:key` may name that type no character, each by its name in the
+  web's KeyboardEvent.key (what a port calls the key pressed), with how Apple's
+  keyboards sign it: the keys that move through what is shown."
+  {"Home" "↖" "End" "↘" "PageUp" "⇞" "PageDown" "⇟"})
+
+(defn bare-key?
+  "Can `k` be a command's `:key`: one character, or a key of `named-keys`?"
+  [k]
+  (and (string? k) (or (= 1 (count k)) (contains? named-keys k))))
 
 (def ^:private modifier-aliases
   {"cmd" "cmd" "command" "cmd"
@@ -712,8 +724,24 @@
       (when chord (named #(some #{chord} (chords %))))
 
       :else
-      (when (and (string? key) (= 1 (count key)))
+      (when (bare-key? key)
         (named #(= key (get % "key")))))))
+
+(defn bare-keys
+  "Every key of `named-keys` or character a press with no modifier runs a command
+  by, while nothing is being typed into -> {key command-name}: what
+  `keyed-command` answers for each, worked out at once for a port that must say
+  whether a press is its own before it can ask (a native port's key monitor).
+  Given the interaction's `env`, a command that is not enabled has no key."
+  [table-or-env]
+  (let [env (if (contains? table-or-env :table) table-or-env {:table table-or-env})]
+    (into {}
+          (for [k (sort (distinct (keep (fn [[_ c]] (when (map? c) (get c "key")))
+                                        (get-in env [:table "commands"]))))
+                :when (bare-key? k)
+                :let [n (keyed-command env k [] false)]
+                :when n]
+            [k n]))))
 
 ;; The command palette: every command by name. What it lists, in what order and
 ;; with what words is decided here, so every port's palette is the same one; the
@@ -736,7 +764,8 @@
                               (when (held "shift") ["Shift"])
                               [k]))))
     (let [k (get cmd "key")]
-      (when (and (string? k) (seq k)) k))))
+      (when (and (string? k) (seq k))
+        (if apple? (get named-keys k k) k)))))
 
 (defn of-view?
   "Is a command of the table a view's own (\"view\": the composite that says it)?

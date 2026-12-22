@@ -351,6 +351,9 @@
     [:fold what]        fold away, or unfold, the list the gadget heads (it stays
                         so on the next page: `what` names the list)
     [:scroll-to id]     bring the element with that id to the top of the page
+    [:scroll where]     move the scroll of the main part of the window: \"top\",
+                        \"bottom\", \"page-up\" or \"page-down\" (a page as the
+                        platform pages it)
     [:copy text]        put text on the clipboard
     [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
@@ -417,6 +420,7 @@
    :inspect          {:doc "open it in the inspector" :arity 1}
    :fold             {:doc "fold or unfold the list" :arity 1}
    :scroll-to        {:doc "scroll to it" :arity 1}
+   :scroll           {:doc "scroll the main part of the window: to the top, the bottom, a page up or down" :arity 1}
    :copy             {:doc "copy it to the clipboard" :arity 1}
    :copy-link        {:doc "copy the address of that place on the page" :arity 1}
    :open-url         {:doc "open the address beside the application" :arity 1}})
@@ -1264,8 +1268,8 @@
                :let [slot (slot-of spec)]
                :when (and slots slot (not (contains? slots slot)))]
            {:path (conj path :args) :message (str "no slot " slot " in :ui/state (argument " (first spec) ")")}))
-       (when (and (contains? c :key) (not (and (string? (:key c)) (= 1 (count (:key c))))))
-         [{:path (conj path :key) :message "must be a one-character string"}])
+       (when (and (contains? c :key) (not (interact/bare-key? (:key c))))
+         [{:path (conj path :key) :message (str "must be a one-character string or a key's name (" (str/join " " (sort (keys interact/named-keys))) ")")}])
        (when (and (contains? c :keys)
                   (let [ks (:keys c)]
                     (not (if (sequential? ks)
@@ -1314,7 +1318,7 @@
                             chord (distinct (interact/chords {"keys" (:keys c)}))]
                         [chord n])
                       (group-by first))
-        by-key   (->> (for [[n c] commands :when (and (map? c) (string? (:key c)) (= 1 (count (:key c))))]
+        by-key   (->> (for [[n c] commands :when (and (map? c) (interact/bare-key? (:key c)))]
                         [(:key c) n])
                       (group-by first))]
     (concat

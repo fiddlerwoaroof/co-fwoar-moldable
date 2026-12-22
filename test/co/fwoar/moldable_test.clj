@@ -1911,6 +1911,29 @@
       (is (nil? (interact/keyed-command table "h" ["cmd"] false)) "not the chord with fewer modifiers")
       (is (nil? (interact/keyed-command table "r" ["cmd"] false)) "a bare key is not a chord's"))))
 
+(deftest a-key-that-types-nothing-is-named
+  ;; facts#cfa487f0: Home, End, Page Up and Page Down page through what is read: a
+  ;; command's :key names the key as KeyboardEvent.key does
+  (let [table {"commands" {"scroll-page-down" {"key" "PageDown" "args" [] "do" [["scroll" "page-down"]]}
+                           "scroll-top"       {"key" "Home"}
+                           "refresh"          {"key" "r"}
+                           "home"             {"keys" "cmd+shift+h"}
+                           "insert"           {"key" "Insert"}}}]
+    (is (= "scroll-page-down" (interact/keyed-command table "PageDown" [] false)))
+    (is (nil? (interact/keyed-command table "PageDown" [] true)) "a key pressed in a field is the field's")
+    (is (nil? (interact/keyed-command table "Insert" [] false)) "a key the framework does not name binds nothing")
+    (is (= {"PageDown" "scroll-page-down" "Home" "scroll-top" "r" "refresh"} (interact/bare-keys table))
+        "every bare key at once, as a native port's key monitor reads them; never a chord")
+    (is (= "⇟" (interact/key-label {"key" "PageDown"} true)) "in Apple's signs")
+    (is (= "PageDown" (interact/key-label {"key" "PageDown"} false)))
+    (testing "the check takes a named key, and refuses another name"
+      (let [doc (fn [k] {:ui/title "K" :ui/commands {:c {:doc "c" :args [] :do [[:scroll "top"]] :key k}}
+                         :ui/layout [:stack]})
+            key-problems (fn [k] (filter #(= :key (last (:path %))) (ui/check (doc k) nil)))]
+        (is (empty? (key-problems "End")))
+        (is (empty? (key-problems "e")))
+        (is (seq (key-problems "Insert")))))))
+
 (deftest the-designers-working-copy-is-relations-and-its-panes-are-drawn-from-them
   ;; ticket:7d1e1dc7: what POST /api/ui-draft answers, said as rows, and the outline and
   ;; the palette as pure functions of those rows (the designer's followers)

@@ -28,6 +28,49 @@
   (swap! drawers assoc kind f)
   nil)
 
+(defn- scroller
+  "The nearest element around `el` that scrolls on its own (overflow-y auto or
+  scroll, and more to show than it has room for), short of the document's own: nil
+  where there is none."
+  [el]
+  (loop [at (.-parentElement el)]
+    (when (and at (not= at (.-body js/document)) (not= at (.-documentElement js/document)))
+      (let [oy (.-overflowY (js/getComputedStyle at))]
+        (if (and (#{"auto" "scroll"} oy) (> (.-scrollHeight at) (.-clientHeight at)))
+          at
+          (recur (.-parentElement at)))))))
+
+(defn keep-in-view!
+  "Scroll the box `el` scrolls in, never the page, by as little as brings the whole
+  of `el` into it (nothing where it is in sight): the heading index's row of the
+  heading being read, kept in sight as the page is read."
+  [el]
+  (when-let [box (scroller el)]
+    (let [b   (.getBoundingClientRect box)
+          r   (.getBoundingClientRect el)
+          top (.-scrollTop box)]
+      (cond
+        (< (.-top r) (.-top b))       (set! (.-scrollTop box) (- top (- (.-top b) (.-top r))))
+        (> (.-bottom r) (.-bottom b)) (set! (.-scrollTop box)
+                                            (min (+ top (- (.-bottom r) (.-bottom b)))
+                                                 ;; (taller than the box: its top in sight)
+                                                 (+ top (- (.-top r) (.-top b)))))))))
+
+(defn scroll-main!
+  "Move the scroll of the window's main part — the document's, where the page is
+  read — \"top\", \"bottom\", \"page-up\" or \"page-down\" (a page as the browser
+  pages one: seven eighths of what is in view): the :scroll effect."
+  [where]
+  (let [el   (or (.-scrollingElement js/document) (.-documentElement js/document))
+        page (* 0.875 (.-clientHeight el))
+        y    (case (str where)
+               "top"       0
+               "bottom"    (.-scrollHeight el)
+               "page-up"   (- (.-scrollTop el) page)
+               "page-down" (+ (.-scrollTop el) page)
+               nil)]
+    (when y (.scrollTo js/window 0 y))))
+
 (defn publish!
   "A live source's rows, made here. Whatever follows it is brought up to date. A
   follower that is drawn from the rows (data-rows: the kind a `drawer!` was
@@ -49,8 +92,14 @@
         (let [its   (if (.hasAttribute el "data-key") [el] ($$ el "[data-key]"))
               named (set (map #(dom/data % "key") its))
               key   (some named keys)]
-          (doseq [row its]
-            (dom/class! row "active" (and (some? key) (= key (dom/data row "key"))))))))))
+          (doseq [row its
+                  :let [now? (and (some? key) (= key (dom/data row "key")))
+                        was? (.contains (.-classList row) "active")]]
+            (dom/class! row "active" now?)
+            ;; a follower that asks for it (data-keep-in-view) keeps the row newly
+            ;; marked in sight
+            (when (and now? (not was?) (.hasAttribute el "data-keep-in-view"))
+              (keep-in-view! row))))))))
 
 ;; ----------------------------------------------------------- watching the scroll
 

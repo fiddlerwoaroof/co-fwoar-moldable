@@ -1005,6 +1005,7 @@
       ;; those that only move what is on the screen
       "fold"      (do (live/fold! (plain a)) (done false))
       "scroll-to" (do (live/scroll-to! (plain a)) (done false))
+      "scroll"    (do (live/scroll-main! (plain a)) (done false))
       ;; what a document's parts offer: text to the clipboard, an address beside the
       ;; application
       "copy"      (-> (.writeText (.-clipboard js/navigator) (str (plain a)))
