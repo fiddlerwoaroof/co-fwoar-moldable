@@ -95,15 +95,24 @@
   ;; the first route that fits is the one taken, whether or not it has a name
   (first (some (fn [{:keys [parts]}] (when (fits parts path) [(own-key parts)])) table)))
 
+(defn component
+  "Text as one component of an address — a part of its path between slashes, a query's
+  name or value, a fragment — as encodeURIComponent writes it, but with `:` left as it
+  is (facts#bd34bce8): a namespaced ref reads `ticket:4c33258d` in the address bar, never
+  `ticket%3A4c33258d`. Everything else that must be escaped is. (`:` is a character of a
+  path's segment, a query and a fragment, RFC 3986; only a relative address's first
+  segment may not hold one, and every address built here begins with `/`.) Reading one
+  back (`platform/decode-component`) still reads `%3A` as `:`, as old links have it."
+  [s]
+  (str/replace (platform/encode-component s) "%3A" ":"))
+
 (defn- encode
   "A caught value as it is written in an address: each part between slashes
-  encoded, a namespace's colon left as it is."
+  encoded (`component`)."
   [v rest?]
-  (let [enc (fn [s] (str/replace-first (platform/encode-component s) "%3A" ":"))]
-    (if rest?
-      (str/join "/" (map-indexed (fn [i part] (if (zero? i) (enc part) (platform/encode-component part)))
-                                 (str/split (str v) #"/")))
-      (enc (str v)))))
+  (if rest?
+    (str/join "/" (map component (str/split (str v) #"/")))
+    (component (str v))))
 
 (defn path-for
   "The address a command and its arguments ({name value}) are shown at ->
@@ -128,15 +137,15 @@
   view should show. One address, said once: the inspector's links, the browser's
   `design` effect and the one a native port's core hands it all have it."
   [object presents]
-  (str "?design=1&object=" (platform/encode-component (str object))
+  (str "?design=1&object=" (component (str object))
        (when (seq (str presents))
-         (str "&presents=" (platform/encode-component (str presents)) "&first=prompt"))))
+         (str "&presents=" (component (str presents)) "&first=prompt"))))
 
 (defn design-address
   "Where a view is designed in an application served at the root: /ui/view:<tag>
   and `design-query` (the browser's host says its own for the path)."
   [view object presents]
-  (str "/ui/view:" (platform/encode-component (str view)) (design-query object presents)))
+  (str "/ui/view:" (component (str view)) (design-query object presents)))
 
 ;; ------------------------------------------------ what is being shown
 

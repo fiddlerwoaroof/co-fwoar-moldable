@@ -5,7 +5,8 @@
   an object's address is, how its graphs are made draggable. An application
   sets it once with `host!`; without one the framework shows a UI in the
   element `#article` of a page that is nothing else."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [co.fwoar.moldable.routes :as routes]))
 
 (defn $
   ([sel] (.querySelector js/document sel))
@@ -44,7 +45,9 @@
       (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")
       (str/replace "\"" "&quot;") (str/replace "'" "&#39;")))
 
-(defn enc [s] (js/encodeURIComponent (str s)))
+(def enc
+  "Text as one component of an address: `:` left as it is (co.fwoar.moldable.routes/component)."
+  routes/component)
 
 (defn html! [el s] (when el (set! (.-innerHTML el) s)))
 (defn text! [el s] (when el (set! (.-textContent el) s)))

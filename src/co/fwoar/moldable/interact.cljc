@@ -15,7 +15,8 @@
   lattice under the table's \"value-root\", not under \"root\" (entity), so what
   applies to any entity does not apply to it."
   (:require [clojure.string :as str]
-            [co.fwoar.moldable.platform :as platform]))
+            [co.fwoar.moldable.platform :as platform]
+            [co.fwoar.moldable.routes :as routes]))
 
 (defn chain-from
   "Several types (the first the most specific) and their supertypes, nearest
@@ -940,12 +941,10 @@
     (platform/decode-component s)
     (catch #?(:clj Exception :cljs :default) _ s)))
 
-(defn- encode-query-component
-  "A query's name or value as encodeURIComponent writes it, but with `:` left
-  as it is (a query may hold one as it stands), so a namespaced ref reads
-  `ticket:4c33258d` in the address bar."
-  [s]
-  (str/replace (platform/encode-component s) "%3A" ":"))
+(def ^:private encode-query-component
+  "A query's name or value as an address writes it (`co.fwoar.moldable.routes/component`:
+  `:` left as it is)."
+  routes/component)
 
 (defn parse-query
   "Decode a URL query string (`a=1&b=two+words`, without leading `?`) into
