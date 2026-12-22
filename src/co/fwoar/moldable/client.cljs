@@ -1016,6 +1016,11 @@
                           (.then (fn [_] (pointer-doc! "link copied") false))
                           (.catch (fn [e] (pointer-doc! (str "not copied: " (.-message e))) false))))
       "open-url"  (do (.open js/window (str (plain a)) "_blank" "noopener") (done false))
+      ;; what is shown, as it now is: the application's, where it holds what came
+      ;; underneath (`effect!` "reload"), else the UI drawn again where it stands
+      "reload"    (if-let [f (get @effects "reload")]
+                    (-> (js/Promise.resolve (f [] at)) (.then boolean))
+                    (.then (js/Promise.resolve (redraw! false)) (fn [_] false)))
       ;; what an address shows: a UI by its name (the rest of the route table's
       ;; commands are the application's)
       "show-ui"   (do (show (str (plain a))) (done false))

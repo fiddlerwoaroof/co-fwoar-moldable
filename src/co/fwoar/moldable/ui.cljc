@@ -354,6 +354,10 @@
     [:copy text]        put text on the clipboard
     [:copy-link id]     put the address of a place on the page (its id) on the clipboard
     [:open-url url]     open an address outside the application, beside it
+    [:reload]           show what is shown as it now is: the drawing that has come
+                        underneath it, where one has (co.fwoar.moldable.interact/
+                        underneath: a port keeps what it drew and says it has
+                        changed, facts#8d71877c), else drawn again
   and the one that changes the graph from a view:
     [:change object attribute from to]
                         change one attribute of an object from the value it holds
@@ -419,7 +423,8 @@
    :scroll-to        {:doc "scroll to it" :arity 1}
    :copy             {:doc "copy it to the clipboard" :arity 1}
    :copy-link        {:doc "copy the address of that place on the page" :arity 1}
-   :open-url         {:doc "open the address beside the application" :arity 1}})
+   :open-url         {:doc "open the address beside the application" :arity 1}
+   :reload           {:doc "show what is shown as it now is" :arity 0}})
 
 (defonce ^{:private true :doc "What an application has added to the table: {:effects :commands}."}
   added (atom {:effects {} :commands {}}))
@@ -540,6 +545,11 @@
     ;; … or take the one offered: the last pointed at that can be what is wanted (the
     ;; history of presentations, co.fwoar.moldable.interact/default-object)
     :accept-default {:unlisted true :doc "Use the one last pointed at" :args [] :do [[:accept-default]]}
+    ;; what is shown has changed underneath it (a newer drawing came that nobody asked
+    ;; for): what was drawn stays, and the note that says so (interact/changed-note)
+    ;; names this to show it as it now is. It always applies: with nothing waiting,
+    ;; what is shown is drawn again
+    :reload       {:doc "Show this as it now is" :label "Reload" :args [] :do [[:reload]]}
     ;; every command by name: a sheet that lists those of the table in force, narrowed
     ;; as their names or what they do are typed; the one chosen is run as a gadget
     ;; would run it (its arguments asked for as any command's are). Its own gadgets'

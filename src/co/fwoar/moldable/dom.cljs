@@ -204,6 +204,18 @@
 
 (defn- nodes [el] (vec (array-seq (.-childNodes el))))
 
+(defn drawn-as?
+  "Is `html` what was last drawn in `el` (`draw!`, `remember!`)? Compared node by node
+  with that drawing, not with the page: what a script or the person did to it since
+  is not part of it. False where nothing was drawn there yet."
+  [el html]
+  (if-let [before (some->> el (.get drawings))]
+    (let [was (nodes before)
+          now (nodes (parsed html))]
+      (and (= (count was) (count now))
+           (every? true? (map #(.isEqualNode %1 %2) was now))))
+    false))
+
 (defn- drawn-nodes [el] (into [] (remove ephemeral?) (nodes el)))
 
 (defn- focus-in
