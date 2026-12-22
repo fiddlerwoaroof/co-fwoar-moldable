@@ -1669,7 +1669,7 @@
   (:ui/deps (meta node)))
 
 (def ^:private uncacheable-needs #{:import :schema :facts :history})
-(def ^:private gated-needs #{:page :text :listing :search :models})
+(def ^:private gated-needs #{:page :text :listing :search :models :opens})
 
 (defn cache-key
   "Cache key for an expanded output-record node under `env`, or nil when the
@@ -4080,6 +4080,10 @@
   [env k ref make]
   (once-noted env (:pages env) [k ref] #(make ref)))
 
+(capability! :opens
+  "(fn [address]) -> whether the session can open what an address shows (its route's), or nil where whoever draws does not say — and then every address is offered. It comes from whoever is drawing (`render`'s :opens), under the reader's authority: a reader who may open less than the whole application (a share link's) is offered only what it can open, and told nothing of the rest."
+  (fn [env] (:opens (:given env))))
+
 (capability! :place
   "(fn [name html]) puts a drawing in a named place of whatever shows the UI (`render`'s :regions): the :region component's."
   ;; (what is put elsewhere is no longer inside the elements of the views it was
@@ -5206,17 +5210,21 @@
 
 (register! :links
   {:kind :control
-   :doc "a row of links between screens (a navigation), as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked: of the links the source names, the one its rows name first (the most particular)"
+   :doc "a row of links between screens (a navigation), as the viewer's top links are: each [label address key]. With :follows — a live source keyed as the links are, the :router's :current — the link to what is being shown is marked: of the links the source names, the one its rows name first (the most particular). Only the links to what the session can open are there (:opens): a reader who may open less — a share link's — is not told of the rest"
    :props {:items   {:type :value :required true :doc "the links: [[label address key] ...]; a key is what the followed source calls it (\"route:index\")"}
            :follows {:type :source :doc "a live source of what is being shown: the :router's :current"}}
-   ;; its items are in its props: a port draws each as a link it follows
-   :prepare (fn [_ {:keys [follows]} _]
-              (cond-> {} (:live follows) (assoc "follows" (:live follows))))
-   :html (fn [{:strs [follows]} _ {:keys [items]} _]
+   :needs #{:opens}
+   ;; its items are in its props: a port draws each as a link it follows — those of
+   ;; them the session can open, where whoever draws says (\"items\")
+   :prepare (fn [{:keys [opens]} {:keys [follows items]} _]
+              (cond-> {}
+                (:live follows) (assoc "follows" (:live follows))
+                opens (assoc "items" (vec (filter (fn [[_ address]] (opens address)) items)))))
+   :html (fn [{:strs [follows] :as data} _ {:keys [items]} _]
            ;; the row of links is the follower, each link a row of it: of the links the
            ;; followed source names, only the most particular is marked
            (element "nav" (when follows {"data-follows" follows}) false
-            (apply str (for [[label address k] items]
+            (apply str (for [[label address k] (get data "items" items)]
                         (str "<a href=\"" (esc address) "\""
                              (when k (str " data-key=\"" (esc k) "\"")) ">" (esc label) "</a>")))))})
 
