@@ -116,17 +116,27 @@
 
 (defn path-for
   "The address a command and its arguments ({name value}) are shown at ->
-  {:path :history}, or nil when no route is for them: the first row for the
-  command whose fixed arguments are these and whose pattern they fill."
+  {:path :history}, or nil when no route is for them: of the rows for the
+  command whose fixed arguments are these and whose pattern they fill, the one
+  that fixes the most of them — the first of those. So the table read this way
+  is the inverse of `match`: a row at an address of its own (\"/m/tickets\",
+  fixing {:name \"tickets\"}) is where that screen is shown, though a row that
+  catches any name (\"/ui/{name*}\") comes before it and also shows it
+  (facts#65006850) — and the address reached by following a link to the
+  screen is the one the screen is called by (`own`)."
   [table command args]
-  (some (fn [{:keys [parts fixed history] route-command :command}]
-          (when (and (= command route-command)
-                     (every? (fn [[k v]] (= v (get args k))) fixed)
-                     (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))
-            {:path (apply str (for [part parts]
-                                (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
-             :history history}))
-        table))
+  (let [fitting (keep-indexed
+                 (fn [i {:keys [parts fixed history] route-command :command}]
+                   (when (and (= command route-command)
+                              (every? (fn [[k v]] (= v (get args k))) fixed)
+                              (every? (fn [part] (or (string? part) (seq (str (get args (:param part)))))) parts))
+                     {:order   [(- (count fixed)) i]
+                      :path    (apply str (for [part parts]
+                                            (if (string? part) part (encode (get args (:param part)) (:rest? part)))))
+                      :history history}))
+                 table)]
+    (when (seq fitting)
+      (select-keys (first (sort-by :order fitting)) [:path :history]))))
 
 ;; ------------------------------------------------ the designer's address
 

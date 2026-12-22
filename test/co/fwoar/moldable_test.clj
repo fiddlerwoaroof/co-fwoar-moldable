@@ -2784,6 +2784,22 @@
     (is (= {:path "/ui/a/b%20c" :history nil} ((r 'path-for) table "show-ui" {"name" "a/b c"})))
     (is (= {:path "/about" :history "replace"} ((r 'path-for) table "show-page" {"page" "about-us"})))
     (is (= {:path "/source:x/y" :history nil} ((r 'path-for) table "show-page" {"page" "source:x/y"})) "a namespace's colon is left as it is")
+    (testing "a screen with an address of its own is shown there, though a row that catches any name comes first (facts#65006850)"
+      (let [rows  [["/" "show-home"]
+                   ["/graph" "show-ui" {:name "graph"}]
+                   ["/ui" "show-ui" {:name ""}]
+                   ["/ui/{name*}" "show-ui"]
+                   ["/m/ingest" "show-ui" {:name "ingest"}]
+                   ["/m/tickets" "show-ui" {:name "tickets"}]
+                   ["/{page*}" "show-page"]]
+            t     ((r 'compile-routes) rows)]
+        (is (= "/m/tickets" (:path ((r 'path-for) t "show-ui" {"name" "tickets"}))))
+        (is (= "/ui/browse" (:path ((r 'path-for) t "show-ui" {"name" "browse"}))))
+        (is (= "/ui" (:path ((r 'path-for) t "show-ui" {"name" ""}))))
+        ;; both ways: every row's own address is the one its screen is shown at
+        (doseq [addr ["/" "/graph" "/ui" "/ui/browse" "/m/ingest" "/m/tickets" "/index"]]
+          (let [{:keys [command params]} ((r 'match) t addr)]
+            (is (= addr (:path ((r 'path-for) t command params))) addr)))))
     (is (= [["/" "show-home"]]
            ((r 'of-document) {:ui/layout [:region {:name "shell"} [:main [:router {:as :route :routes [["/" "show-home"]]}]]]})))
     (is (nil? ((r 'of-document) {:ui/layout [:stack [:text "no router"]]})))))
