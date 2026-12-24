@@ -34,13 +34,14 @@
   with no script of its own."
   (:require [cljs.reader :as reader]
             [clojure.string :as str]
-            [co.fwoar.moldable.dom :as dom :refer [$]]
+            [co.fwoar.moldable.dom :as dom :refer [$ $$]]
             [co.fwoar.moldable.live :as live]
             [co.fwoar.moldable.routes :as routes]))
 
 (defonce ^{:doc "(fn [command]) -> a promise: the command loop, given by co.fwoar.moldable.client."} run-command (atom nil))
 (defonce ^{:doc "(fn [name]) -> the names of a command's arguments, in order: given by co.fwoar.moldable.client."} command-args (atom nil))
 (defonce ^{:doc "(fn []) -> true where what the address names is already on the page, set aside under something shown over it, and has been brought back — nothing is then run for the address: given by co.fwoar.moldable.client."} returning (atom nil))
+(defonce ^{:doc "(fn []) -> a promise of the page having drawn what it began (co.fwoar.moldable.client/when-drawn): given by co.fwoar.moldable.client."} drawn (atom nil))
 (defonce ^:private from-address? (atom false)) ; a command being run for the address: it is not then put back there
 
 ;; ---------------------------------------------------------------- the table
@@ -104,10 +105,58 @@
                                          "ref" ref "part" part "kind" (get cur "kind")
                                          "name" (get cur "name") "path" (get cur "path")}))))
 
+;; ------------------------------------------------- while the address is on its way
+;;
+;; The address changes at once; what it names comes when its drawing does. Meanwhile
+;; what is drawn is the last address's, and it must not pass for the new one's
+;; (ticket:3534d2fb: a page asked for and never answered left the Ingest UI standing
+;; under the page's address). So an address whose drawing has not come within a
+;; moment says so: the place it is drawn in is marked as on its way (`aria-busy`,
+;; `data-navigating`: the stylesheet dims it) and a line before it says what is being
+;; opened, until what the address asked for has been drawn — or another address is
+;; asked for, which says so in its turn.
+
+(def ^:private navigating-after "How long an address may take before it says it is on its way, ms." 250)
+
+(defonce ^{:private true :doc "The address on its way: a token of its own, or nil."} navigating (atom nil))
+
+(defn- arrived!
+  "The address that `token` was given for has been drawn (or another was asked for): its
+  marks go."
+  [token]
+  (when (and token (identical? token @navigating))
+    (reset! navigating nil)
+    (when-let [m (dom/mount)]
+      (.removeAttribute m "aria-busy")
+      (.removeAttribute m "data-navigating"))
+    (doseq [note ($$ js/document ".ui-navigating")] (.remove note))))
+
+(defn- navigating!
+  "The address `p` has been asked for, and `pending` is a promise of its drawing: if it
+  has not come in a moment, what is drawn says that it is the last address's."
+  [p pending]
+  (arrived! @navigating)
+  (let [token (js-obj)]
+    (reset! navigating token)
+    (js/setTimeout
+     (fn []
+       (when (identical? token @navigating)
+         (when-let [m (dom/mount)]
+           (.setAttribute m "aria-busy" "true")
+           (.setAttribute m "data-navigating" p)
+           (let [note (.createElement js/document "p")]
+             (set! (.-className note) "ui-navigating")
+             (.setAttribute note "role" "status")
+             (set! (.-textContent note) (str "Opening " p "…"))
+             (.insertAdjacentElement m "beforebegin" note)))))
+     navigating-after)
+    (.then (js/Promise.resolve pending) (fn [_] (arrived! token)) (fn [_] (arrived! token)))))
+
 (defn dispatch!
   "Show what the address names: the route it fits says which command, and the
   command is run. (`window.route`: what the rest of the viewer calls when the
-  address has changed.)"
+  address has changed.) Until what it shows has been drawn, what was drawn before
+  says it is not what the address names (`navigating!`)."
   []
   ;; the application tidies before another view shows
   (dom/leaving!)
@@ -115,9 +164,12 @@
     (let [p (path)]
       (if-let [{:keys [command params]} (match (table) p)]
         (do (reset! from-address? true)
-            (-> (@run-command (into [command] (map #(get params %) (@command-args command))))
-                (.finally (fn [] (reset! from-address? false)))))
-        (dom/lost! (subs p 1))))))
+            (let [ran (-> (@run-command (into [command] (map #(get params %) (@command-args command))))
+                          (.finally (fn [] (reset! from-address? false))))]
+              (navigating! p (.then ran (fn [_] (if-let [f @drawn] (f) nil))))
+              ran))
+        (do (arrived! @navigating)
+            (dom/lost! (subs p 1)))))))
 
 (defn go!
   "Go to an address inside the viewer."

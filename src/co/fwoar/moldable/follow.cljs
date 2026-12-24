@@ -8,7 +8,8 @@
   the stream is asked for again when the sources followed change — and each view that draws it has
   its body drawn again from what came, by the drawer of its kind (`drawer!`): by its
   difference from the last drawing (co.fwoar.moldable.dom/draw!), so nothing else of
-  the UI is drawn again. A source no drawing follows any longer is let go.
+  the UI is drawn again. A source no drawing follows any longer is let go, and what a
+  drawing followed ends as another address is about to be shown (`leave!`).
 
   A host that has no such stream (it answers 404), or one that fails, leaves the view
   as it was drawn and says so beside its body — not followed, and why — rather than
@@ -139,4 +140,15 @@
       (when last (draw-from! key last))
       (when off (unfollowed! key off)))))
 
+(defn leave!
+  "Another address is about to be shown: what the drawing being left followed is let
+  go of. A stream belongs to the drawing that opened it and ends with it — a page
+  shown next follows nothing, and is not always drawn as a UI is (so `sync!` would
+  not be asked) — and the next drawing follows what it shows (ticket:3534d2fb)."
+  []
+  (some-> @stream :stream :abort (apply []))
+  (reset! stream nil)
+  (reset! followed {}))
+
+(dom/on-leaving! ::follow leave!)
 (client/on-draw! ::follow (fn [_] (sync!)))

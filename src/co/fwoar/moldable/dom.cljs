@@ -652,7 +652,20 @@
 (defn path "An address's path as the route table reads it." [pathname] ((:path @host) pathname))
 (defn title! [title] ((:title! @host) title))
 (defn showing! [what] ((:showing! @host) what))
-(defn leaving! [] ((:leaving! @host)))
+(defonce ^{:private true :doc "What the framework's own parts do as another address is about to be shown: key -> (fn [])."}
+  leaving-hooks (atom {}))
+
+(defn on-leaving!
+  "Say what a part of the framework does as another address is about to be shown (a
+  followed source's stream let go of, co.fwoar.moldable.follow), beside the host's own
+  `:leaving!`."
+  [k f]
+  (swap! leaving-hooks assoc k f)
+  nil)
+
+(defn leaving! []
+  ((:leaving! @host))
+  (doseq [[_ f] @leaving-hooks] (f)))
 (defn wrote!
   "A command of this session's own has written: what is shown (or the object `ref`,
   about to be)."

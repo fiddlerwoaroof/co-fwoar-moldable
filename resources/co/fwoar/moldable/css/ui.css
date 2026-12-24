@@ -90,6 +90,17 @@ ul.g-tree.ui-tree-views li {
   font-size: 0.8rem;
   color: var(--ink-faint);
 }
+/* an address on its way (co.fwoar.moldable.route/navigating!): what is drawn is the last
+   address's, and says so — dimmed, a line before it naming what is being opened */
+[data-navigating] {
+  opacity: 0.4;
+  transition: opacity 0.2s;
+}
+.ui-navigating {
+  font-size: 0.8rem;
+  color: var(--ink-faint);
+  margin: 0 0 0.6rem;
+}
 .ui-problems {
   border-left: 3px solid var(--oxblood);
   padding: 0.2rem 0 0.2rem 1rem;

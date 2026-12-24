@@ -3098,6 +3098,8 @@
 ;; the router issues its command, for what the address names, through the one command loop
 (reset! route/run-command (fn [command] (run-command! command {} nil)))
 (reset! route/command-args (fn [name] (mapv first (get (command-named name) "args"))))
+;; … and asks when what it ran has been drawn
+(reset! route/drawn when-drawn)
 
 ;; what the hand-written viewer and the end-to-end test reach by name
 ;; a command run by name: what a script outside the command loop asks of it (and the test)
