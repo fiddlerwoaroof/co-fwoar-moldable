@@ -26,7 +26,14 @@
                             written as refs are, with no space in it) is one of the
                             owns or under one (own/…): what is kept apart from its
                             holder — others' work of a kind — and the part of it
-                            that is its own
+                            that is its own. A request that reads nothing (its
+                            context says :reads-nothing: it serves nothing of what
+                            the caveat keeps apart, as the embedding of a query's
+                            text serves nothing) is not what it is about, and it
+                            holds there; the application says so of a request it
+                            knows to read nothing, never from what a client sent,
+                            and what such a request leads to reading (the hits of
+                            a search it ranks) is asked of the token page by page
     act <act>=<ref>[,<act>=<ref>...]
                             the request is to do one of these things to one of
                             these objects: its context names what it does (:act, a
@@ -198,14 +205,16 @@
 
 (defn- holds?
   "Does one caveat hold for a request context {:op :ns :model :ref :now :endpoint
-  :spend}? A
+  :spend :reads-nothing}? A
   caveat about something the request does not involve (an ns caveat on a read)
   holds — except `ref`, which holds only for a request that names a page it
   lists, `confine`, only for one that names an object, and `act`, only for one
   that names what it does and to what: a page-limited token, one kept from part of
   the graph, or one made of a plan, must not open the routes that serve
-  everything."
-  [caveat {:keys [op ns model ref act now endpoint spend]}]
+  everything. A request that reads nothing (:reads-nothing, which names no object)
+  serves nothing `confine` keeps apart, so `confine` holds for it; `ref` and `act`
+  still do not, since a token carrying them does exactly what they list."
+  [caveat {:keys [op ns model ref act now endpoint spend reads-nothing]}]
   (let [[kind arg] (str/split caveat #"\s+" 2)
         arg (or arg "")]
     (case kind
@@ -213,7 +222,7 @@
       "ns"     (or (nil? ns) (contains? (list-of arg) ns))
       "model"  (or (nil? model) (contains? (list-of arg) model))
       "ref"    (boolean (and ref (contains? (list-of arg) (ref-item ref))))
-      "confine" (boolean (and ref (confined? arg (ref-item ref))))
+      "confine" (if ref (confined? arg (ref-item ref)) (boolean reads-nothing))
       "act"    (boolean (and act ref (contains? (list-of arg) (act-item act ref))))
       "before" (try (.isBefore ^Instant (or now (Instant/now)) (Instant/parse (str/trim arg)))
                     (catch Exception _ false))

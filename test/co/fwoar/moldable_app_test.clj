@@ -400,6 +400,34 @@
       (is (cap/permits? narrower {:op "edit" :act "write" :ref "wiki/a.md"}))
       (is (not (cap/permits? narrower {:op "edit" :act "stage" :ref "x,y"})) "narrowed again, by its holder"))))
 
+(deftest a-confined-token-embeds-but-reads-only-its-own
+  ;; `confine` holds only for a request that names an object — and for one that reads
+  ;; nothing (:reads-nothing: the embedding of a query's text), which serves nothing
+  ;; it keeps apart; never for a request that serves everything (ticket:9d4f0dfd)
+  (let [root   (temp-dir)
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        world  (cap/decode keeper (cap/attenuate keeper full ["allow read,embed" "confine w:,t: w:a/1,t:a"]))
+        may?   (fn [ctx] (and (cap/authentic? keeper world) (cap/permits? world ctx)))]
+    (testing "it embeds a query"
+      (is (may? {:op "embed" :reads-nothing true})))
+    (testing "it still reads no page outside its confinement"
+      (is (may? {:op "read" :ref "w:a/1/s"}))
+      (is (may? {:op "read" :ref "alpha"}))
+      (is (not (may? {:op "read" :ref "w:b"})))
+      (is (not (may? {:op "read" :ref "w:b" :reads-nothing true})) "what names an object is asked of it"))
+    (testing "and reaches nothing that serves everything"
+      (is (not (may? {:op "read" :ns "*"})))
+      (is (not (may? {:op "read"})))
+      (is (not (may? {:op "embed"})) "an embed not said to read nothing"))
+    (testing "its operations are still its own"
+      (is (not (may? {:op "ask" :reads-nothing true}))))
+    (testing "a `ref` or `act` token is not opened by it"
+      (let [page (cap/decode keeper (cap/attenuate keeper full ["allow read,embed" "ref alpha"]))
+            plan (cap/decode keeper (cap/attenuate keeper full ["allow embed" (str "act " (cap/act-item "write" "a"))]))]
+        (is (not (cap/permits? page {:op "embed" :reads-nothing true})))
+        (is (not (cap/permits? plan {:op "embed" :reads-nothing true})))))))
+
 (deftest a-project-is-given-what-it-takes-to-run-it
   (let [root (temp-dir)]
     (is (= ["deps.edn" ".gitignore"] (run/init-project! root)))
