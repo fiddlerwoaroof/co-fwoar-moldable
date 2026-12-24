@@ -1,9 +1,11 @@
 (ns co.fwoar.moldable.follow
   "The browser's side of a followed source (co.fwoar.moldable.progress): a view drawn
   from a source that says :follow carries data-follow — its query, and its inputs as
-  refs — and is kept current while it is shown. For each source followed once in a
-  drawing, the application's stream of it is asked for (POST <api>/follow: the rows
-  as they are, then again each time they change), and each view that draws it has
+  refs — and is kept current while it is shown. The sources a drawing follows are
+  asked for together, on one stream (POST <api>/follow {sources […]}: each one's rows
+  as they are, then again each time they change, with its key) — a browser has few
+  connections to a host, and a stream a source would hold them all (ticket:33e6c7ef);
+  the stream is asked for again when the sources followed change — and each view that draws it has
   its body drawn again from what came, by the drawer of its kind (`drawer!`): by its
   difference from the last drawing (co.fwoar.moldable.dom/draw!), so nothing else of
   the UI is drawn again. A source no drawing follows any longer is let go.
@@ -40,8 +42,11 @@
 (drawer! "table" (fn [{:strs [html]} _] html))
 (drawer! "workflow" (fn [{:strs [rows]} fig] (progress/workflow-html (dom/data fig "of") rows)))
 
-(defonce ^{:private true :doc "The sources followed: data-follow text -> {:stream :last :off}."}
+(defonce ^{:private true :doc "The sources followed: data-follow text -> {:spec (what is asked for it) :last :off}."}
   followed (atom {}))
+
+(defonce ^{:private true :doc "The one stream the sources followed come on: {:keys (the set it was asked for) :stream}."}
+  stream (atom nil))
 
 (defn- draw-from!
   "Each view drawing the followed source `key` drawn again from `payload`."
@@ -79,40 +84,55 @@
 (defn- json-attr [fig k]
   (try (js->clj (js/JSON.parse (or (dom/data fig k) "null"))) (catch :default _ nil)))
 
-(defn- follow!
-  "Ask for the stream of the source `key` (a figure's data-follow), as `fig` draws it."
+(defn- spec
+  "What is asked for the source `key` (a figure's data-follow), as `fig` draws it."
   [key fig]
-  (let [{:strs [q in]} (json-attr fig "follow")
-        mine #(contains? @followed key)
-        open (fn open []
-               (sse/follow! (dom/api "follow")
-                            {:query q :inputs in :view (dom/data fig "view")
-                             :types (json-attr fig "types") :headings (json-attr fig "headings")}
-                            (fn [ev]
-                              (when (and (mine) (contains? ev "rows"))
-                                (swap! followed assoc-in [key :last] ev)
-                                (draw-from! key ev)))
-                            ;; (a stream the server ends is asked for again while it is followed;
-                            ;; one it refuses, or that fails, is not, and the view says so)
-                            {:on-end #(when (mine) (swap! followed assoc-in [key :stream] (open)))
-                             :on-error (fn [message]
-                                         (when (mine)
-                                           (swap! followed assoc-in [key :off] message)
-                                           (unfollowed! key message)))}))]
-    (swap! followed assoc key {:stream (open)})))
+  (let [{:strs [q in]} (json-attr fig "follow")]
+    {:key key :query q :inputs in :view (dom/data fig "view")
+     :types (json-attr fig "types") :headings (json-attr fig "headings")}))
+
+(defn- open!
+  "Ask for the one stream of every source followed now, in place of the last; none
+  where nothing is followed."
+  []
+  (some-> @stream :stream :abort (apply []))
+  (let [keys* (set (keys @followed))]
+    (if (empty? keys*)
+      (reset! stream nil)
+      (let [mine? #(identical? % (:token @stream))
+            token (js-obj)]
+        (reset! stream
+                {:keys keys* :token token
+                 :stream (sse/follow! (dom/api "follow")
+                                      {:sources (vec (for [k (sort keys*)] (get-in @followed [k :spec])))}
+                                      (fn [ev]
+                                        (let [key (get ev "key")]
+                                          (when (and (mine? token) (contains? @followed key) (contains? ev "rows"))
+                                            (swap! followed assoc-in [key :last] ev)
+                                            (draw-from! key ev))))
+                                      ;; (a stream the server ends is asked for again while it is the one;
+                                      ;; one it refuses, or that fails, is not, and the views say so)
+                                      {:on-end #(when (mine? token) (open!))
+                                       :on-error (fn [message]
+                                                   (when (mine? token)
+                                                     (doseq [key keys* :when (contains? @followed key)]
+                                                       (swap! followed assoc-in [key :off] message)
+                                                       (unfollowed! key message))))})})))))
 
 (defn sync!
-  "Follow each source a view drawn now follows, and let go of the rest."
+  "Follow each source a view drawn now follows, and let go of the rest: the one
+  stream asked for again where that changes what is followed."
   []
   (let [figs ($$ js/document "[data-follow]")
         now  (set (keep #(dom/data % "follow") figs))]
-    (doseq [[key {:keys [stream]}] @followed :when (not (contains? now key))]
-      (swap! followed dissoc key)
-      (some-> stream :abort (apply [])))
+    (doseq [key (keys @followed) :when (not (contains? now key))]
+      (swap! followed dissoc key))
     (doseq [fig figs
             :let [key (dom/data fig "follow")]
             :when (and key (not (contains? @followed key)))]
-      (follow! key fig))
+      (swap! followed assoc key {:spec (spec key fig)}))
+    (when (not= (set (keys @followed)) (or (:keys @stream) #{}))
+      (open!))
     ;; a view drawn again after its source came is drawn from what came; one whose
     ;; stream was refused says so again
     (doseq [[key {:keys [last off]}] @followed]

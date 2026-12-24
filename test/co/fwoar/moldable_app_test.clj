@@ -940,4 +940,17 @@
             out (java.io.ByteArrayOutputStream.)
             run (future ((:co.fwoar.moldable/stream r) out))]
         (is (string? (until #(get (first (frames out)) "error"))))
+        (future-cancel run)))
+    (testing "every source a page follows on one stream, each payload with its key, sent again only where it changed (ticket:33e6c7ef)"
+      (let [r   (call "/api/follow" {"sources" [(assoc asked "key" "notes")
+                                                 {"key" "count" "query" "[:find (count ?e) . :where [?e :object/type \"task\"]]" "inputs" [] "view" "stat"}
+                                                 (assoc asked "key" "bad" "query" "[:find")]})
+            out (java.io.ByteArrayOutputStream.)
+            run (future ((:co.fwoar.moldable/stream r) out))]
+        (is (= #{"notes" "count" "bad"} (until #(let [ks (set (keep (fn [f] (get f "key")) (frames out)))] (when (= 3 (count ks)) ks)))))
+        (is (string? (get (some #(when (= "bad" (get % "key")) %) (frames out)) "error")) "a bad query is that source's error, and the others go on")
+        (call "/api/facts" {"assert" {"ref" "task:c" "attr" ":object/type" "value" "task"}} full)
+        (is (= [["count" 3]] (until #(let [later (filter (fn [f] (= "count" (get f "key"))) (frames out))]
+                                        (when (= 2 (count later)) [["count" (ffirst (get (peek (vec later)) "rows"))]])))))
+        (is (= 1 (count (filter #(= "bad" (get % "key")) (frames out)))) "what did not change is not sent again")
         (future-cancel run)))))
