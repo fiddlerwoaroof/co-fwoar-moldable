@@ -3945,6 +3945,9 @@
                              (cond-> {"slot" (name slot) "value" (plain v)}
                                (not-empty title) (assoc "title" title))))}
       waiting       (assoc "waiting" (mapv name waiting))
+      ;; a source followed (co.fwoar.moldable.progress): what a port asks again for it
+      ;; as it changes, as the HTML's data-follow says it
+      (:follow source) (assoc "follow" (:follow source))
       (not waiting) (merge (try (body source)
                                 (catch #?(:clj Exception :cljs :default) e
                                   {"error" (or (ex-message e) (str e))}))))))
@@ -6248,7 +6251,7 @@
   [tag props ctx]
   ((:render (@registry tag)) (assoc ctx :tag tag) props nil))
 
-(def ^:private view-rows
+(def view-rows
   "How many rows a table whose cells are views draws at a time: a view is a
   drawing with queries of its own, where a link is a word."
   100)

@@ -22,7 +22,8 @@
   source. What it shows of the action is then watched, not read, and is drawn again
   as the action goes on; what is read is never (co.fwoar.moldable.interact/underneath;
   facts#7ac442e1, facts#e90bbcd2)."
-  (:require [clojure.string :as str]
+  (:require [clojure.set]
+            [clojure.string :as str]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.ui :as ui :refer [esc register! rows-of]]
             [co.fwoar.moldable.views :as views]))
@@ -163,3 +164,83 @@
          (apply str (for [[head & more] cells]
                       (str "<li>" head (when (seq more) (str " <span class=\"ui-note\">" (str/join " · " more) "</span>")) "</li>")))
          "</ul>")))
+
+;; ------------------------------------------------------------------ a port's pane, followed
+;;
+;; A native port draws a pane, not HTML: a view's pane that says "follow" (`ui/view-pane`,
+;; the workflow's own) is kept current as the browser keeps its figure (co.fwoar.moldable.follow),
+;; and the same views are: a table, a list, a stat, a workflow — those whose body is drawn
+;; from the rows alone. What to ask for it and what each payload makes of the pane is
+;; said here, once, for every port; a port opens the stream and draws the pane it is given.
+
+(def ^:private followed-views #{"table" "list" "stat" "workflow"})
+
+(defn- by-views?
+  "Whether a pane draws its rows' objects by views of theirs (a table's :views, a list's
+  :view): those are drawings the rows do not make, so the pane is not made again from
+  them (nor is the browser's figure)."
+  [{:strs [props rows items]}]
+  (boolean (or (get props "views") (get props "view")
+               (some #(and (map? %) (contains? % "view")) (concat (mapcat #(when (sequential? %) %) rows) items)))))
+
+(defn- type-names [xs] (when (sequential? xs) (mapv #(when % (name %)) xs)))
+
+(defn follow-request
+  "What a port asks for a pane that follows its source -> {\"path\" \"body\"}: POSTed
+  to the application (its <api>/follow), answered by Server-Sent Events, each a
+  `payload` — or nil where the pane follows nothing, or is no view drawn from its rows
+  alone (a page is never followed: nothing it draws says \"follow\")."
+  [{:strs [tag props follow] :as pane}]
+  (when (and (map? follow) (contains? followed-views tag) (not (by-views? pane)))
+    (let [{:strs [q in]} follow
+          types (case tag
+                  "table" (type-names (get props "presents"))
+                  "list"  (when-let [p (get props "presents")] [(name p)])
+                  nil)
+          heads (when (= "table" tag) (when (sequential? (get props "columns")) (mapv #(when % (str %)) (get props "columns"))))]
+      {"path" "/api/follow"
+       "body" (cond-> {"query" q "inputs" (vec in) "view" tag}
+                types (assoc "types" types)
+                heads (assoc "headings" heads))})))
+
+(defn- chosen-again
+  "Which of `rows` hold what the rows `was` held at `chosen` did: the objects every
+  chosen row named (what its :chosen slot holds is one of them)."
+  [was chosen rows]
+  (let [names (fn [row] (set (keep #(when (map? %) [(get % "object") (boolean (get % "value"))]) row)))
+        held  (some->> (seq (keep #(get was %) chosen)) (map names) (reduce clojure.set/intersection))]
+    (if (empty? held)
+      []
+      (vec (keep-indexed (fn [i row] (when (some held (names row)) i)) rows)))))
+
+(defn followed-pane
+  "The pane `pane` made again from a payload of the source it follows (`payload`), as
+  the server would have made it over the graph the payload was read from -> the pane,
+  or nil where it is not made from rows (see `follow-request`) or the payload says
+  what went wrong (\"error\": what is drawn stays)."
+  [{:strs [tag props] :as pane} {:strs [rows error] :as payload}]
+  (when (and (map? payload) (nil? error) (contains? payload "rows") (follow-request pane))
+    (let [rows (vec rows)]
+      (case tag
+        ;; (its columns are its query's, as the pane has them: they do not change)
+        "table" (cond-> (assoc (dissoc pane "error") "rows" rows)
+                  (contains? pane "chosen") (assoc "chosen" (chosen-again (vec (get pane "rows")) (get pane "chosen") rows)))
+        "list"  (let [{:strs [order items]} pane
+                      limit (get props "limit")
+                      step  (if (and (number? limit) (pos? limit)) (long limit) ui/view-rows)
+                      ;; how many it shows stays as it was: its order says, or all it showed
+                      n     (if order (get order "shown") (max step (count items)))
+                      total (count rows)
+                      more  (or (get order "more")
+                                (when-let [slot (get props "shown")]
+                                  (ui/gadget "push-button" :label "more" :activate ["set-slot" (name slot) (str ui/value-mark (+ n step))])))]
+                  (cond-> (assoc (dissoc pane "error" "order")
+                                 "items" (mapv (fn [[head & more]] (cond-> {"item" head} (seq more) (assoc "note" (vec more))))
+                                               (take n rows)))
+                    (> total n) (assoc "order" (cond-> {"shown" n "total" total} more (assoc "more" more)))))
+        "stat"  (assoc (dissoc pane "error") "value" (ffirst rows))
+        "workflow" (if-let [wf (workflow (get pane "of"))]
+                     (assoc pane "steps" (vec (for [[n step label state awaits] (progress wf rows)]
+                                                {"n" n "step" step "label" label "state" state "awaits" awaits})))
+                     pane)
+        nil))))
