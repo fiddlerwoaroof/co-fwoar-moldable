@@ -151,6 +151,44 @@
             (is (str/includes? html "two"))))))
     (is (nil? (find-ns 'wiki.ui)))))
 
+(deftest a-list-detail-marks-what-is-chosen
+  ;; ticket 2d176c9e (facts#45b75575): the collection marks the row its detail shows
+  (adapt!)
+  (let [doc {:ui/title "People"
+             :ui/state {:who nil}
+             :ui/slots {:who {:type :person}}
+             :ui/sources {:people {:query '[:find ?p ?n :where [?p :person/name ?n]]}}
+             :ui/commands {:pick {:doc "Read about them" :args [[:who :person]] :do [[:set :who :who]]}}
+             :ui/translators [{:from :person :gesture :select :command [:pick :object]}]
+             :ui/layout [:list-detail
+                         [:stack [:table {:source :people :title "People"}]]
+                         [:inspector {:slot :who}]]}
+        html  (fn [state] (:html (ui/render {:db db :schema {}} doc {:state state})))
+        table (fn [state] (get-in (ui/panes {:db db :schema {}} doc {:state state})
+                                  ["root" "children" 0 "children" 0]))
+        named (fn [p i] (get-in p ["rows" i 0 "object"]))]
+    (testing "nothing chosen: no row is marked"
+      (is (not (str/includes? (html {}) "aria-current")))
+      (is (= [] (get (table {}) "chosen"))))
+    (testing "the row the detail shows is marked, in the HTML and in the pane"
+      (let [h (html {:who "grace"})
+            p (table {:who "grace"})]
+        (is (= 1 (count (re-seq #"aria-current=\"true\"" h))))
+        (is (re-find #"<tr aria-current=\"true\"><td><a [^>]*href=\"/people/grace\"" h))
+        (is (= ["grace"] (map #(named p %) (get p "chosen"))))
+        (is (= "who" (get-in p ["props" "chosen"])) "the table is given the detail's slot")))
+    (testing "a table that names its own slot keeps it"
+      (let [doc (assoc doc :ui/state {:who nil :other nil}
+                       :ui/layout [:list-detail
+                                   [:table {:source :people :chosen :other}]
+                                   [:inspector {:slot :who}]])
+            p   (get-in (ui/panes {:db db :schema {}} doc {:state {:who "grace" :other "ada"}}) ["root" "children" 0])]
+        (is (= ["ada"] (map #(named p %) (get p "chosen"))))))
+    (testing "a table outside a list-detail says nothing of it"
+      (let [p (get-in (ui/panes {:db db :schema {}} (assoc doc :ui/layout [:table {:source :people}]) {:state {:who "grace"}})
+                      ["root"])]
+        (is (not (contains? p "chosen")))))))
+
 (deftest rows-become-entities-by-a-mapping
   (let [imp (fn [sym] @(requiring-resolve (symbol "co.fwoar.moldable.import" (name sym))))
         csv "Name,Maker,Year,Note\n\"Cask, 23\",Stag's Leap,1985,\"said \"\"fine\"\"\"\nUnknown,Ridge,n/a,\n"

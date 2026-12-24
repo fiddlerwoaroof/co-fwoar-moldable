@@ -1886,6 +1886,35 @@
                                  (= (name command) (some-> (first (:command props)) name))))))
                    (tree-seq vector? (fn [n] (nth (node-parts n) 2)) (:layout d))))))
 
+(defn- detail-slot
+  "The slot a list-detail's detail shows what is chosen by: its first inspector's
+  (not one of a list-detail nested in it), or nil."
+  [nodes]
+  (some (fn find [node]
+          (when (and (vector? node) (keyword? (first node)))
+            (let [[tag props kids] (node-parts node)]
+              (cond (= :inspector tag)   (when (keyword? (:slot props)) (:slot props))
+                    (= :list-detail tag) nil
+                    :else                (some find kids)))))
+        nodes))
+
+(defn- choosing
+  "A list-detail's collection, each table in it (not in a list-detail nested in
+  it) given `slot` as the one that holds what is chosen from it, where it names
+  none: its row is then marked. Each node keeps what it is (its metadata)."
+  [node slot]
+  (if-not (and slot (vector? node) (keyword? (first node)))
+    node
+    (let [[tag props kids] (node-parts node)]
+      (cond
+        (= :list-detail tag) node
+        (= :table tag)       (if (contains? props :chosen)
+                               node
+                               (with-meta (into [tag (assoc props :chosen slot)] kids) (meta node)))
+        (empty? kids)        node
+        :else                (with-meta (into (if (seq props) [tag props] [tag]) (map #(choosing % slot) kids))
+                               (meta node))))))
+
 (defn expand
   "Replace every composite instance in a document's layout with what it is made
   of -> {:doc (only code components left; the instances' sources added to
@@ -1996,6 +2025,10 @@
                               (problem! (conj path :type) (no-acceptor-message (:type props))))
                       kids' (vec (map-indexed (fn [i k] (walk k (conj path i) depth (when at (conj at i)) (conj epath i)))
                                               kids))
+                      ;; a list-detail: its collection marks what its detail shows
+                      kids' (if (and (= :list-detail tag) (seq kids'))
+                              (assoc kids' 0 (choosing (first kids') (detail-slot (rest kids'))))
+                              kids')
                       uid   (if (empty? epath) "root" (str/join "." epath))]
                   (-> (into (if (seq props) [tag props] [tag]) kids')
                       (vary-meta assoc :ui/uid uid)
@@ -6228,6 +6261,32 @@
   [col desc rows]
   (str value-mark col " " (if desc "desc" "asc") (when rows (str " " rows))))
 
+(defn- chosen-of
+  "What a table's :chosen slot holds, as a test of what a row names -> (fn [cell])
+  as `co.fwoar.moldable.views` asks it ({:ref} an entity, {:value} a plain
+  value), or nil where it holds nothing (or the table has no such slot)."
+  [slot]
+  (let [held (:value slot)]
+    (when (and (string? held) (seq held))
+      (fn [{:keys [ref value]}]
+        (if (some? ref) (= ref held) (= (value-ref value) held))))))
+
+(defn- chosen-rows
+  "Which of a table pane's rows hold what its :chosen slot does -> [index ...]: a
+  cell that is that entity's presentation, or that plain value's."
+  [slot rows]
+  (if-let [chosen? (chosen-of slot)]
+    (vec (keep-indexed (fn [i row]
+                         (when (some (fn [cell]
+                                       (when (map? cell)
+                                         (let [object (get cell "object")]
+                                           (cond (get cell "value") (chosen? {:value object})
+                                                 (some? object)     (chosen? {:ref object})))))
+                                     row)
+                           i))
+                       rows))
+    []))
+
 (register! :table
   {:kind :view :doc "the result as a sortable table" :main "table"
    :needs #{:inspect}
@@ -6239,8 +6298,10 @@
                  :views    {:type :value
                             :doc "a view per column to show its objects by, in place of their links: [nil \"wine-brief-view\"] — the name of a component that presents the object's type, or several ([\"wine-brief-view\" \"review-brief\"]) where a column holds more than one kind; nil leaves the column as it is. An object none of a column's views presents is its link. A column of plain values that says their type (:presents) is shown the same way, by a view that presents that type. A table with views is drawn through the document, so it is sorted and shown further only where it is given a :sort slot: without one it shows its first hundred rows and no more"}
                  :sort     {:type :slot
-                            :doc "with :views, the slot that holds how the table is sorted and how far it is shown (\"1 desc\", \"1 desc 200\"): a column's heading and the line under a long table are then commands that put that there, and the order is in the address"})
-   :render (fn [ctx {:keys [source title presents columns views sort]} _]
+                            :doc "with :views, the slot that holds how the table is sorted and how far it is shown (\"1 desc\", \"1 desc 200\"): a column's heading and the line under a long table are then commands that put that there, and the order is in the address"}
+                 :chosen   {:type :slot
+                            :doc "the slot that holds what is chosen from the table: the row that holds it is marked, as a platform marks a list's selection. A table in a :list-detail's collection is given the slot of the first inspector of its detail, unless it names one"})
+   :render (fn [ctx {:keys [source title presents columns views sort chosen]} _]
              (let [types (when presents (mapv #(when % (name %)) presents))
                    heads (when (sequential? columns) (mapv #(when % (str %)) columns))
                    per   (column-views views)
@@ -6249,7 +6310,7 @@
                                         :attrs (str (when types (str " data-types=\"" (attr-json types) "\""))
                                                     (when heads (str " data-headings=\"" (attr-json heads) "\"")))}
                             (fn [source]
-                              (let [opts (cond-> {:types types :headings heads}
+                              (let [opts (cond-> {:types types :headings heads :chosen (chosen-of chosen)}
                                            ;; cells that are views: the document draws the table each time,
                                            ;; so how it is sorted is the document's state and not the browser's
                                            per (merge {:limit view-rows}
@@ -6274,7 +6335,7 @@
                                                                               "</p>"))})}))
                                     {:keys [html rows]} (render-view source "table" opts)]
                                 (if (zero? rows) no-results html))))))
-   :pane (fn [ctx {:keys [source title presents columns views sort]} _]
+   :pane (fn [ctx {:keys [source title presents columns views sort chosen]} _]
            (let [types (when presents (mapv #(when % (name %)) presents))
                  per   (column-views views)
                  ;; a table with views is the document's to draw: the pane carries the
@@ -6308,6 +6369,10 @@
                                                                          found (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
                                                                    row)))
                                                            rows))}
+                                            ;; which rows hold what is chosen from it (indexes into "rows"):
+                                            ;; a port marks them as its platform marks a list's selection
+                                            chosen
+                                            (assoc "chosen" (chosen-rows chosen rows))
                                             ;; (a component's own data answers no order: it is as it was)
                                             (and per order)
                                             (assoc "order" (cond-> {"column" col "desc" desc "shown" shown "total" total}

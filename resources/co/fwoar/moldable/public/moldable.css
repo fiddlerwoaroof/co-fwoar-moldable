@@ -1329,6 +1329,14 @@ img.ui-toolbar-icon {
 .ui-root table.g-table {
   max-width: 100%;
 }
+/* the row that holds what is chosen from a table (a list-detail's detail shows it),
+   marked as a list marks its selection */
+.ui-root table.g-table tr[aria-current="true"] > td {
+  background: color-mix(in srgb, var(--oxblood, #7a2a1e) 10%, transparent);
+}
+.ui-root table.g-table tr[aria-current="true"] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--oxblood, #7a2a1e);
+}
 
 /* ---------------- components adapt to their context ----------------
 

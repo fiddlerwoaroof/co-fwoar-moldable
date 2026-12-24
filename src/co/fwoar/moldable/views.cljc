@@ -251,8 +251,13 @@
   column's heading (already escaped; nil for none), and `:more`, the line under
   a table that has more rows than it shows. With `:order` the headings carry no
   data-col and the line no data-total: nothing asks the graph API to draw the
-  table again, since it could not draw the cells."
-  [ctx info rows {:keys [sort desc types offset headings cell value-cell limit order]}]
+  table again, since it could not draw the cells.
+
+  `:chosen` (fn [cell]) -> whether a row holds what is chosen from the table (a
+  list-detail's detail shows it): asked of each cell, {:ref ref} for an entity,
+  {:value v} for a plain value in a column given a presentation type; such a row
+  is drawn aria-current=\"true\"."
+  [ctx info rows {:keys [sort desc types offset headings cell value-cell limit order chosen]}]
   (let [kinds (node-columns ctx info rows)
         cols  (if info (mapv :name (:columns info)) (mapv #(str "col " (inc %)) (range (count (first rows)))))
         ;; what a column is headed: what the view was told (`headings`), else its
@@ -276,8 +281,20 @@
                         (and value-cell type (some? v) (not (coll? v)))
                         (value-cell i (json-value v) type))
                       (typed-cell ctx v kind type))))
+        ;; a row that holds what is chosen from the table
+        chosen? (fn [r]
+                  (and chosen
+                       (some (fn [[i v]]
+                               (let [kind (nth kinds i nil)
+                                     type (nth types i nil)
+                                     eid  (when kind (as-eid ctx v kind))]
+                                 (cond
+                                   eid (when-let [ref (:ref ((:info ctx) eid))] (chosen {:ref ref}))
+                                   (and type (some? v) (not (coll? v))) (chosen {:value (json-value v)}))))
+                             (map-indexed vector r))))
         body  (apply str (for [r shown]
-                           (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (drawn i v) "</td>")) r))
+                           (str "<tr" (when (chosen? r) " aria-current=\"true\"") ">"
+                                (apply str (map-indexed (fn [i v] (str "<td>" (drawn i v) "</td>")) r))
                                 "</tr>")))
         {:keys [head-attrs more]}
         (when order
