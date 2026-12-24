@@ -23,6 +23,7 @@
             [co.fwoar.moldable.dom :as dom]
             [co.fwoar.moldable.files]
             [co.fwoar.moldable.layout]
+            [co.fwoar.moldable.progress]
             [co.fwoar.moldable.snapshot :as sent]
             [co.fwoar.moldable.ui :as ui]
             [shadow.cljs.modern :refer [js-await]]))

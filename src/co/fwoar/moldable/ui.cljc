@@ -217,7 +217,7 @@
   #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
     :ui/commands :ui/translators :ui/view :ui/as-of :ui/tables})
 
-(def ^:private source-keys #{:query :inputs :doc :from :relation})
+(def ^:private source-keys #{:query :inputs :doc :from :relation :follow})
 
 (def ^:private composite-keys #{:doc :props :sources :layout :presents :when :title :order :example :accepts :args
                                 :edits :value :commands :translators})
@@ -2716,6 +2716,8 @@
                                     (for [i ins :when (and (not (optional? i)) (or (state-ref? i) (object-ref? i)) (nil? (value i)))]
                                       (slot i))))]]
             [k (cond-> (assoc src :inputs (mapv value ins)
+                              ;; a rule set by its name, for whoever asks the source again (:follow)
+                              :given (mapv (fn [i] (if (rules-ref? i) {"rules" (name (second i))} ::bound)) ins)
                               ;; the slots it reads and what each holds: a view says so in its heading
                               :slots (vec (for [i ins
                                                 :let [i (bare i)]
@@ -2776,13 +2778,22 @@
   "The capability to read one data source: its name and query (for showing), and
   functions that run it — never the graph it runs over. A source that is a
   component's data (:from) is read the same way (`component-source`)."
-  [{:keys [snapshot] :as env} source-name {:keys [query inputs waiting from] :as src}]
+  [{:keys [snapshot] :as env} source-name {:keys [query inputs waiting from follow given] :as src}]
   (if from
     (component-source env source-name src)
   (let [text   (g/print-form query)
         inputs (vec inputs)
         col    (delay (views/first-column snapshot text inputs))]
     {:name      source-name
+     ;; followed (co.fwoar.moldable.progress): the query and its inputs as a stream is
+     ;; asked for them — an object by its ref, a rule set by its name
+     :follow    (when (and follow (not waiting))
+                  {"q"  text
+                   "in" (vec (map (fn [x g]
+                                    (cond (map? g) g
+                                          (and (integer? x) (g/node? (:db snapshot) x)) (:ref (g/describe (:db snapshot) x))
+                                          :else x))
+                                  inputs (concat given (repeat ::bound))))})
      :query     query
      :text      text
      :inputs    inputs
@@ -2876,7 +2887,10 @@
                     (catch #?(:clj Exception :cljs :default) e
                       (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))]
     (str "<figure class=\"dl-block ui-view ui-" (name tag) "\" data-view=\"" (name tag) "\" data-source=\"" (esc (name (:name source))) "\""
-         " data-q=\"" (esc text) "\" data-in=\"" (attr-json inputs) "\"" (when waiting " data-waiting=\"1\"") attrs ">"
+         " data-q=\"" (esc text) "\" data-in=\"" (attr-json inputs) "\"" (when waiting " data-waiting=\"1\"")
+         ;; a source followed: what a port asks again for it as it changes (co.fwoar.moldable.progress)
+         (when-let [f (:follow source)] (str " data-follow=\"" (attr-json f) "\""))
+         attrs ">"
          (when (or title (seq slots))
            (str "<header class=\"ui-view-head\">"
                 (when title (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
@@ -4169,10 +4183,17 @@
 
 (defn- applies?
   "Whether a view that says :when it applies does, to `x` (an entity's id, or a
-  plain value): its query with `x` bound, true if it finds anything."
+  plain value): its query with `x` bound, true if it finds anything. Written
+  `{:query q :rules name}`, the query takes a rule set an application registered
+  (g/rules!) before the object — `:in $ % ?x` — as a source's `[:rules name]` does."
   [db d x]
   (or (nil? (:when d))
-      (try (let [r (g/run-query db (pr-str (:when d)) x)]
+      (try (let [w (:when d)
+                 r (if (and (map? w) (contains? w :query))
+                     (if (:rules w)
+                       (g/run-query db (pr-str (:query w)) (g/rule-set (:rules w)) x)
+                       (g/run-query db (pr-str (:query w)) x))
+                     (g/run-query db (pr-str w) x))]
              (some? (if (coll? r) (first (flatten (seq r))) r)))
            (catch #?(:clj Exception :cljs :default) _ false))))
 
@@ -6551,19 +6572,45 @@
            (cond-> (view-pane source (fn [source] (view-data source "graph" {:height (long (or height 380))})))
              title (assoc "title" title)))})
 
+(defn- list-shown
+  "How many rows a list shows: what its :shown slot holds (a count, a plain value:
+  \"=200\"), else its :limit, else a hundred (`view-rows`)."
+  [shown limit]
+  (let [held (:value shown)
+        text (when (string? held) (if (value? held) (subs held (count value-mark)) held))
+        n    (when (and text (re-matches #"\d+" text)) (parse-long text))]
+    (or n (when (and (number? limit) (pos? limit)) (long limit)) view-rows)))
+
+(defn- list-more
+  "Of a list's rows, those it shows and how it stands -> {:rows :shown :total :more}:
+  :more the command that shows `step` more (where the list has a :shown slot and
+  rows it does not show), else nil."
+  [rows shown limit]
+  (let [n     (list-shown shown limit)
+        total (count rows)
+        step  (if (and (number? limit) (pos? limit)) (long limit) view-rows)]
+    {:rows  (vec (take n rows))
+     :shown (min n total)
+     :total total
+     :more  (when (and shown (> total n))
+              ["set-slot" (name (:name shown)) (str value-mark (+ n step))])}))
+
 (register! :list
-  {:kind :view :doc "one item per row: the first column, with any further columns as a note"
+  {:kind :view :doc "one item per row: the first column, with any further columns as a note. A long list shows its first rows (a hundred, or :limit) and says how many there are; given a :shown slot, a gadget shows more — the rest are never shipped until asked for"
    :needs #{:inspect}
    :props (assoc view-props
                  :presents {:type :type
                             :doc "the presentation type of each row's first value when it is not an entity (an ingredient, a year), which makes it clickable"}
-                 :view item-view-prop)
-   :render (fn [ctx {:keys [source title presents view]} _]
+                 :view item-view-prop
+                 :limit {:type :number :doc "how many rows it shows at first, and how many more each time it is asked (default 100)"}
+                 :shown {:type :slot :doc "the slot that holds how many rows it shows: the line under a long list then has a gadget that shows more (the count is the document's state, so it is in the address)"})
+   :render (fn [ctx {:keys [source title presents view limit shown]} _]
              (let [names (view-names view)]
                (view-figure ctx source {:title title :explorer "table"}
                             (fn [source]
-                              (let [{:keys [rows]} (cells source (when presents [presents]))
-                                    refs (if names (row-refs source (type-key presents)) (repeat nil))]
+                              (let [{all :rows} (cells source (when presents [presents]))
+                                    refs (if names (row-refs source (type-key presents)) (repeat nil))
+                                    {:keys [rows total more] n :shown} (list-more all shown limit)]
                                 (if (empty? rows)
                                   no-results
                                   (str "<ul class=\"ui-list" (when names " ui-list-views") "\">"
@@ -6574,18 +6621,26 @@
                                                                   (str " <span class=\"ui-note\">" (str/join " · " more) "</span>"))
                                                                 "</li>")))
                                                        rows refs))
-                                       "</ul>")))))))
-   :pane (fn [ctx {:keys [source title presents view]} _]
+                                       "</ul>"
+                                       (when (> total n)
+                                         (str "<p class=\"g-more mono\">showing " n " of " total " rows"
+                                              (when more (str " <button class=\"ui-button\"" (command-attr more) ">more</button>"))
+                                              "</p>")))))))))
+   :pane (fn [ctx {:keys [source title presents view limit shown]} _]
            (let [names (view-names view)]
              (cond-> (view-pane source (fn [source]
-                                         (let [{:keys [rows]} (data-cells source (when presents [presents]))
-                                               refs (if names (row-refs source (type-key presents)) (repeat nil))]
-                                           {"items" (vec (map (fn [[head & more] ref]
-                                                                (let [found (item-view ctx names ref (when (value? ref) (type-key presents)))]
-                                                                  (cond-> {"item" head}
-                                                                    (seq more) (assoc "note" (vec more))
-                                                                    found      (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
-                                                              rows refs))})))
+                                         (let [{all :rows} (data-cells source (when presents [presents]))
+                                               refs (if names (row-refs source (type-key presents)) (repeat nil))
+                                               {:keys [rows total more] n :shown} (list-more all shown limit)]
+                                           (cond-> {"items" (vec (map (fn [[head & more] ref]
+                                                                        (let [found (item-view ctx names ref (when (value? ref) (type-key presents)))]
+                                                                          (cond-> {"item" head}
+                                                                            (seq more) (assoc "note" (vec more))
+                                                                            found      (assoc "view" (name (:tag found)) "pane" ((:pane found))))))
+                                                                      rows refs))}
+                                             ;; how far it is shown, as a table's order says it, and the gadget for more
+                                             (> total n) (assoc "order" (cond-> {"shown" n "total" total}
+                                                                          more (assoc "more" (gadget "push-button" :label "more" :activate more))))))))
                title (assoc "title" title))))})
 
 (register! :stat

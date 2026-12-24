@@ -9,6 +9,7 @@
   (:require [co.fwoar.moldable.client :as client]
             [co.fwoar.moldable.designer]
             [co.fwoar.moldable.dom :as dom]
+            [co.fwoar.moldable.follow]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.local :as local]
             [co.fwoar.moldable.objects :as objects]

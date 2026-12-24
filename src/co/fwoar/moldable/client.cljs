@@ -25,6 +25,7 @@
             [co.fwoar.moldable.dom :as dom :refer [$ $$ esc enc]]
             [co.fwoar.moldable.files :as files]
             [co.fwoar.moldable.layout]
+            [co.fwoar.moldable.progress]
             [co.fwoar.moldable.force :as force]
             [co.fwoar.moldable.json :as mjson]
             [co.fwoar.moldable.interact :as interact]
@@ -721,7 +722,13 @@
                         (.delete panel-drawn panel)
                         (if (dom/aborted? e)
                           (draw-panel! inspector panel)
-                          (dom/draw! panel (str "<span class=\"g-err mono\">" (esc (or (.-message e) (str e))) "</span>")))))))))))
+                          ;; (what went wrong said, and a way to ask again: the tab's own
+                          ;; command, which asks for what failed — as a native port's
+                          ;; pending view offers Try Again)
+                          (dom/draw! panel (str "<div class=\"ui-view-failed\" role=\"alert\"><p class=\"g-err\">This view could not be drawn: "
+                                                "<span class=\"mono\">" (esc (or (not-empty (.-message e)) (str e))) "</span></p>"
+                                                "<button class=\"ui-button\" data-command=\""
+                                                (esc (js/JSON.stringify (clj->js ["show-tab" view]))) "\">Try again</button></div>")))))))))))
 
 (defn- scrolled
   "Where the window and everything around `el` that scrolls stand: [[scroller top]]."

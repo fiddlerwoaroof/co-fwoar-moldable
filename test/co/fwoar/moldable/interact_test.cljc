@@ -27,6 +27,9 @@
     (is (= "note" (interact/underneath {"shown" true "whole" true "same" false})))
     (is (= "keep" (interact/underneath {"shown" true "whole" true "same" true "own" true}))
         "the same drawing is still kept"))
+  (testing "a UI that follows a source shows work going on: watched, not read, it is drawn (facts#7ac442e1)"
+    (is (= "draw" (interact/underneath {"shown" true "whole" true "same" false "follows" true})))
+    (is (= "keep" (interact/underneath {"shown" true "whole" true "same" true "follows" true}))))
   (testing "a write is held by what was shown, once, until a rebuild has ended"
     (let [held (-> [] (interact/wrote ["page" "a"]) (interact/wrote ["ui" "tickets"]) (interact/wrote ["page" "a"]))]
       (is (= [["page" "a"] ["ui" "tickets"]] held))

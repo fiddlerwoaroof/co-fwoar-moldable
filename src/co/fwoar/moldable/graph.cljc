@@ -374,6 +374,14 @@
   [f]
   (and (seq? f) (= 'field (first f)) (= 3 (count f)) (variable? (second f)) (string? (nth f 2))))
 
+(defn- entries-form?
+  "Is a :find element `(entries ?v \"key\"…)`: each key of the JSON object ?v holds
+  as a row of its own, two columns — the key and what it holds — less the keys named?"
+  [f]
+  (and (seq? f) (= 'entries (first f)) (>= (count f) 2) (variable? (second f)) (every? string? (drop 2 f))))
+
+(defn- json-form? [f] (or (field-form? f) (entries-form? f)))
+
 (defn field-of
   "What `(field ?v k)` reads of a value: the key `k` of the JSON object the text `v`
   is — text, a number or a boolean as itself, an object or a list as its JSON text —
@@ -388,7 +396,7 @@
   "The query as datascript runs it: each `(field ?v k)` of its :find read as ?v (the
   key is read of each row afterwards, `execute`)."
   [q]
-  (let [plain (fn [f] (if (field-form? f) (second f) f))
+  (let [plain (fn [f] (if (json-form? f) (second f) f))
         fix   (fn [find] (mapv (fn [f] (if (vector? f) (mapv plain f) (plain f))) find))]
     (if (vector? q)
       (let [c (clauses q)]
@@ -400,7 +408,7 @@
   "A query written as a map that reads a field, in its vector form, which
   `find-columns` reads (it says nothing of a map). Any other query as it is."
   [q]
-  (if (and (map? q) (some field-form? (tree-seq vector? seq (vec (:find q)))))
+  (if (and (map? q) (some json-form? (tree-seq vector? seq (vec (:find q)))))
     (into [] (mapcat (fn [[k v]] (cons k v))) q)
     q))
 
@@ -427,9 +435,13 @@
           ks (when (:keys c) (mapv str (:keys c)))]
       {:shape   shape
        :keys    ks
-       :columns (vec (map-indexed
+       :columns (vec (mapcat
                       (fn [i f]
-                        {:name       (if ks (get ks i) (pr-str f))
+                        (if (entries-form? f)
+                          ;; (entries ?v "except"…): two columns, a row for each key
+                          [{:name "key" :said "key" :entries :key :except (vec (drop 2 f))}
+                           {:name "value" :said "value" :entries :value}]
+                          [{:name       (if ks (get ks i) (pr-str f))
                          ;; (field ?v "key"): one key of the JSON object ?v holds
                          :field      (when (field-form? f) (nth f 2))
                          ;; what the query says the variable is (see `said-of`)
@@ -437,8 +449,41 @@
                          :entity     (boolean (and (variable? f) (contains? vars f)))
                          :maybe      (boolean (and (variable? f) (contains? maybe f)))
                          :maybe-attr (when (variable? f) (some-> (get maybe f) str))
-                         :pull       (boolean (and (seq? f) (= 'pull (first f))))})
-                      find))})))
+                         :pull       (boolean (and (seq? f) (= 'pull (first f))))}]))
+                      (range) find))})))
+
+(declare compare-values)
+
+(defn- expand-entries
+  "Rows as the query gives them, one value at each :find element, as rows of the
+  columns `find-columns` makes: an `(entries ?v …)` element's value read as a row for
+  each key of the JSON object it is (in key order: the key, then what it holds — a
+  list or an object as its JSON text), less the keys it names; a row whose value is no
+  such object, or has no other key, gives none."
+  [rows columns]
+  (if-not (some :entries columns)
+    rows
+    (let [;; each :find position: nil, or the keys left out
+          per (loop [cs columns out []]
+                (if-let [c (first cs)]
+                  (if (= :key (:entries c))
+                    (recur (nnext cs) (conj out (set (:except c))))
+                    (recur (next cs) (conj out nil)))
+                  out))]
+      (vec (for [r rows
+                 expanded (reduce (fn [acc [i except]]
+                                    (let [v (nth r i nil)]
+                                      (if (nil? except)
+                                        (mapv #(conj % v) acc)
+                                        (let [o (when (string? v)
+                                                  (try (platform/read-json v) (catch #?(:clj Exception :cljs :default) _ nil)))
+                                              kvs (when (map? o)
+                                                    (sort-by first compare-values
+                                                             (for [[k x] o :when (not (contains? except (str k)))]
+                                                               [(str k) (if (coll? x) (json/write x) x)])))]
+                                          (vec (for [row acc [k x] kvs] (conj row k x)))))))
+                                  [[]] (map-indexed vector per))]
+             expanded)))))
 
 (defn- value-rank [v]
   (cond (nil? v) 0 (boolean? v) 1 (number? v) 2 (string? v) 3 (keyword? v) 4 :else 5))
@@ -551,7 +596,7 @@
          refs  (ref-attrs db)
          info  (find-columns q refs)
          keys  (mapv :field (:columns info))
-         rows  (cond->> (to-rows res info)
+         rows  (cond->> (expand-entries (to-rows res info) (:columns info))
                  (some some? keys) (mapv (fn [r] (vec (map-indexed (fn [i v] (if-let [k (nth keys i nil)] (field-of v k) v)) r)))))]
      {:res res :rows rows :info (resolve-maybe info rows #(node? db %) refs)})))
 
