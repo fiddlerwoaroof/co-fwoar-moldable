@@ -102,6 +102,35 @@
       (is (= [["glad"]] (:rows (g/execute db (pr-str '{:find [(field ?n "mood")] :where [[?p :person/id "ada"] [?p :person/note ?n]]})))))
       (is (= [["glad"]] (:rows (g/execute db "[:find (field ?n \"mood\") . :where [?p :person/id \"ada\"] [?p :person/note ?n]]")))))))
 
+(deftest a-json-object-may-be-read-as-rows-of-its-keys
+  (adapt!)
+  (let [db (d/db-with (d/empty-db {:person/id {:db/unique :db.unique/identity}})
+                      [{:person/id "ada" :person/note "{\"ref\":\"ada\",\"mood\":\"glad\",\"age\":36,\"likes\":[\"sums\"]}"}
+                       {:person/id "grace" :person/note "not json"}])
+        {:keys [rows info]} (g/execute db "[:find ?id (entries ?n \"ref\") :where [?p :person/id ?id] [?p :person/note ?n]]")]
+    (testing "(entries ?v k…) is a row for each key of the JSON object ?v holds, but those named, in key order; none where ?v is no object"
+      (is (= [["ada" "age" 36] ["ada" "likes" "[\"sums\"]"] ["ada" "mood" "glad"]] rows)))
+    (testing "its two columns are headed key and value"
+      (is (= ["id" "key" "value"] (views/column-headings info rows))))))
+
+(deftest a-long-list-shows-its-first-rows-and-asks-for-more
+  (adapt!)
+  (let [doc  {:ui/title "People"
+              :ui/state {:shown nil}
+              :ui/sources {:people {:query '[:find ?n :where [?p :person/name ?n]]}}
+              :ui/layout [:stack {} [:list {:source :people :limit 1 :shown :shown}]]}
+        html (fn [state] (:html (ui/render {:db db :schema {}} doc {:state state})))]
+    (testing "a list shows :limit rows, says how many there are, and has a gadget that shows more"
+      (is (empty? (ui/check doc nil)))
+      (let [h (html {})]
+        (is (= 1 (count (re-seq #"<li>" h))))
+        (is (str/includes? h "showing 1 of 2 rows"))
+        (is (str/includes? h (str "[&quot;set-slot&quot;,&quot;shown&quot;,&quot;=2&quot;]")))))
+    (testing "what the slot holds is how many it shows"
+      (let [h (html {:shown "=2"})]
+        (is (= 2 (count (re-seq #"<li>" h))))
+        (is (not (str/includes? h "showing")))))))
+
 (deftest another-application
   (adapt!)
   (let [doc {:ui/title "People"
