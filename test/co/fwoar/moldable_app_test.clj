@@ -904,53 +904,71 @@
         (is (nil? (get bad "root")))))))
 
 (deftest a-followed-source-is-streamed-as-it-changes
-  ;; POST /api/follow (co.fwoar.moldable.follow): the source's rows now, then again when
-  ;; the graph changes — here, a fact asserted while the stream is open — under `read`
+  ;; POST /api/follow (co.fwoar.moldable.follow): the client's one stream, its sources
+  ;; changed by /api/follow/subscribe and /unsubscribe against it, each source's rows sent
+  ;; with its key now and again when the graph changes — here, a fact asserted while the
+  ;; stream is open — under `read` (facts#e0a96377, ticket:acf33e88)
   (let [root   (temp-dir)
         h      (app/handler root {:follow {:every 50 :for 5000}})
         keeper (app/keeper root {})
         full   (cap/mint keeper [])
+        other  (cap/mint keeper ["allow read"])
         call   (fn [uri body & [token]]
                  (h (cond-> {:request-method :post :uri uri :headers {} :body (json/write-str body)}
                       token (assoc-in [:headers "authorization"] (str "Bearer " token)))))
+        answer (fn [r] [(:status r) (json/read-str (:body r))])
         q      "[:find ?n :where [?e :object/type \"task\"] [?e :task/note ?n]]"
-        asked  {"query" q "inputs" [] "view" "list"}
+        notes  {"key" "notes" "query" q "inputs" [] "view" "list"}
+        count* {"key" "count" "query" "[:find (count ?e) . :where [?e :object/type \"task\"]]" "inputs" [] "view" "stat"}
         frames (fn [^java.io.ByteArrayOutputStream out]
                  (vec (for [part (str/split (.toString out "UTF-8") #"\n\n") :when (str/starts-with? part "data: ")]
                         (json/read-str (subs part 6)))))
-        until  (fn [f] (loop [n 0] (or (f) (when (< n 100) (Thread/sleep 50) (recur (inc n))))))]
+        of     (fn [out k] (filterv #(= k (get % "key")) (frames out)))
+        until  (fn [f] (loop [n 0] (or (f) (when (< n 100) (Thread/sleep 50) (recur (inc n))))))
+        open   (fn [body & [token]]
+                 (let [r   (call "/api/follow" body token)
+                       out (java.io.ByteArrayOutputStream.)
+                       run (future ((:co.fwoar.moldable/stream r) out))]
+                   {:r r :out out :run run
+                    :id (until #(get (first (frames out)) "stream"))}))]
     (call "/api/schema" {"set" {"ident" ":task/note"}} full)
     (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":object/type" "value" "task"}} full)
     (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":task/note" "value" "first"}} full)
     (testing "it needs `read`, which a visitor with no token has here"
-      (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :post :uri "/api/follow" :headers {} :body (json/write-str asked)})))))
-    (testing "a stream of events, the rows now and again as a fact changes them"
-      (let [r   (call "/api/follow" asked)
-            out (java.io.ByteArrayOutputStream.)
-            run (future ((:co.fwoar.moldable/stream r) out))]
+      (let [closed (app/handler root {:anonymous #{}})]
+        (doseq [uri ["/api/follow" "/api/follow/subscribe" "/api/follow/unsubscribe"]]
+          (is (= 403 (:status (closed {:request-method :post :uri uri :headers {} :body "{}"}))) uri))))
+    (testing "one stream: opened with nothing, two sources subscribed, only the one that changed is sent again; unsubscribed, nothing"
+      (let [{:keys [r out run id]} (open {} full)]
         (is (= 200 (:status r)))
         (is (= "text/event-stream; charset=utf-8" (get-in r [:headers "Content-Type"])))
-        (is (= [["first"]] (until #(get (first (frames out)) "rows"))))
-        (call "/api/facts" {"assert" {"ref" "task:b" "attr" ":object/type" "value" "task"}} full)
-        (call "/api/facts" {"assert" {"ref" "task:b" "attr" ":task/note" "value" "second"}} full)
-        (is (= [["first"] ["second"]] (until #(let [rows (get (peek (frames out)) "rows")] (when (= 2 (count rows)) (sort-by first rows))))))
+        (is (= "open" (get (first (frames out)) "type")) "the stream says its id first")
+        (is (string? id))
+        (is (= [200 {"stream" id "keys" ["count" "notes"]}] (answer (call "/api/follow/subscribe" {"stream" id "sources" [notes count*]} full))))
+        (is (= [["first"]] (until #(get (first (of out "notes")) "rows"))))
+        (is (= [[1]] (until #(get (first (of out "count")) "rows"))))
+        ;; a new note's text changes the notes, never the count
+        (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":task/note" "value" "changed"}} full)
+        (is (= [["changed"]] (until #(when (= 2 (count (of out "notes"))) (get (peek (of out "notes")) "rows")))))
+        (Thread/sleep 300)
+        (is (= 1 (count (of out "count"))) "what did not change is not sent again")
+        (is (= [200 {"stream" id "keys" ["count"]}] (answer (call "/api/follow/unsubscribe" {"stream" id "keys" ["notes"]} full))))
+        (let [before (count (of out "notes"))]
+          (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":task/note" "value" "again"}} full)
+          (Thread/sleep 400)
+          (is (= before (count (of out "notes"))) "a source let go of is sent no more"))
+        (testing "a subscription from another token is refused: it cannot read through this stream"
+          (is (= 403 (first (answer (call "/api/follow/subscribe" {"stream" id "sources" [notes]} other)))))
+          (is (= 403 (first (answer (call "/api/follow/unsubscribe" {"stream" id "keys" ["count"]} other)))))
+          (is (= 403 (first (answer (call "/api/follow/subscribe" {"stream" id "sources" [notes]})))) "nor from one with none"))
+        (testing "a bad query is that source's error, and the others go on"
+          (call "/api/follow/subscribe" {"stream" id "sources" [(assoc notes "key" "bad" "query" "[:find")]} full)
+          (is (string? (until #(get (first (of out "bad")) "error")))))
         (future-cancel run)))
-    (testing "a bad query is said as an error in the stream, not a failure of it"
-      (let [r   (call "/api/follow" (assoc asked "query" "[:find"))
-            out (java.io.ByteArrayOutputStream.)
-            run (future ((:co.fwoar.moldable/stream r) out))]
-        (is (string? (until #(get (first (frames out)) "error"))))
-        (future-cancel run)))
-    (testing "every source a page follows on one stream, each payload with its key, sent again only where it changed (ticket:33e6c7ef)"
-      (let [r   (call "/api/follow" {"sources" [(assoc asked "key" "notes")
-                                                 {"key" "count" "query" "[:find (count ?e) . :where [?e :object/type \"task\"]]" "inputs" [] "view" "stat"}
-                                                 (assoc asked "key" "bad" "query" "[:find")]})
-            out (java.io.ByteArrayOutputStream.)
-            run (future ((:co.fwoar.moldable/stream r) out))]
-        (is (= #{"notes" "count" "bad"} (until #(let [ks (set (keep (fn [f] (get f "key")) (frames out)))] (when (= 3 (count ks)) ks)))))
-        (is (string? (get (some #(when (= "bad" (get % "key")) %) (frames out)) "error")) "a bad query is that source's error, and the others go on")
-        (call "/api/facts" {"assert" {"ref" "task:c" "attr" ":object/type" "value" "task"}} full)
-        (is (= [["count" 3]] (until #(let [later (filter (fn [f] (= "count" (get f "key"))) (frames out))]
-                                        (when (= 2 (count later)) [["count" (ffirst (get (peek (vec later)) "rows"))]])))))
-        (is (= 1 (count (filter #(= "bad" (get % "key")) (frames out)))) "what did not change is not sent again")
-        (future-cancel run)))))
+    (testing "a stream opened with its sources sends them at once; one that has ended is gone (410), its subscriptions forgotten"
+      (let [{:keys [out run id]} (open {"sources" [notes]} full)]
+        (is (= [["again"]] (until #(get (first (of out "notes")) "rows"))))
+        (future-cancel run)
+        (is (= 410 (until #(let [s (first (answer (call "/api/follow/subscribe" {"stream" id "sources" [count*]} full)))] (when (= 410 s) s)))))
+        (is (= 410 (first (answer (call "/api/follow/subscribe" {"stream" "nonesuch" "sources" [count*]} full)))))))))
+

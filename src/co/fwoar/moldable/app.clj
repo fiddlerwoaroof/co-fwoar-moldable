@@ -555,8 +555,9 @@
     :post (case uri
             "/api/session" nil
             ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes" "/api/ui-view") ["read" nil]
-            ;; a source a view follows, as it changes: read as any reading is
-            "/api/follow" ["read" nil]
+            ;; the client's stream of the sources its views follow, and what it carries
+            ;; changed: read as any reading is (co.fwoar.moldable.follow)
+            ("/api/follow" "/api/follow/subscribe" "/api/follow/unsubscribe") ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ;; a view's change to its object: `edit`, asked of the token narrowed to
@@ -620,7 +621,8 @@
   environment, a map: an entry point's) and :follow (how a followed source is
   asked again: co.fwoar.moldable.follow/timing's keys, over its).
 
-  A response that streams (POST /api/follow) is `:co.fwoar.moldable/stream`, a
+  A response that streams (POST /api/follow: the client's one stream, whose sources
+  POST /api/follow/subscribe and /unsubscribe change) is `:co.fwoar.moldable/stream`, a
   function of the OutputStream it is written to (co.fwoar.moldable.sse): a server
   that runs the handler writes it as it is made (co.fwoar.moldable.sse/http-kit)."
   ([root] (handler root nil))
@@ -763,11 +765,15 @@
                                                                      (when-let [k (try (edn/read-string attr) (catch Exception _ nil))]
                                                                        (when (d/entid db [:attr/ident k])
                                                                          (or (d/q '[:find ?doc . :in $ ?a :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db k) ""))))})}))
-            ;; a source a view follows (co.fwoar.moldable.progress), as it changes: its
-            ;; rows now, then again each time the project's files say otherwise — the
-            ;; snapshot is built again when one of them changes, whoever changed it
-            "/api/follow"
-            (follow/response #(snapshot root) @req follow-timing)
+            ;; the client's one stream of the sources its views follow (co.fwoar.moldable.progress),
+            ;; each as it changes: its rows now, then again each time the project's files say
+            ;; otherwise — the snapshot is built again when one of them changes, whoever
+            ;; changed it — and the sources it carries changed against it (co.fwoar.moldable.follow)
+            ("/api/follow" "/api/follow/subscribe" "/api/follow/unsubscribe")
+            (let [out (follow/route (subs uri (count "/api/follow")) #(snapshot root)
+                                    (follow/owner (or (presented-token (:keeper access) request) :anonymous))
+                                    @req follow-timing)]
+              (if (:co.fwoar.moldable/stream out) out (respond-json (:status out) (:body out))))
             "/api/ui-save"
             (respond-json 200 (store/save! (str (get @req "name" "")) (str (get @req "source" ""))))
             ;; a file to import, kept as it was given (data/<name>): what was there by

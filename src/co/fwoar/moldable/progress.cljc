@@ -244,3 +244,68 @@
                                                 {"n" n "step" step "label" label "state" state "awaits" awaits})))
                      pane)
         nil))))
+
+;; ------------------------------------------------------------------ one stream per client
+;;
+;; A client follows every source it shows on one stream of the application's
+;; (co.fwoar.moldable.follow; facts#e0a96377, ticket:acf33e88): opened once (POST
+;; <api>/follow, the sources it follows then in its body), kept, and changed by small
+;; requests against it — <api>/follow/subscribe and /unsubscribe — as what is shown
+;; changes; each event says the key of the source it is of, and the client hands it to
+;; what follows that key. What to ask, and what an event is, is said here once for every
+;; port (the browser's co.fwoar.moldable.follow, a native port's loop): a port sends the
+;; requests and keeps the state it is given.
+
+(defn stream-requests
+  "What a client asks to make its stream carry what it follows -> {\"requests\" [{\"route\"
+  \"body\"} …], \"held\" the keys the server carries after them, \"opening\"}. `said`:
+  \"followed\" (key -> the source's body), \"held\" (the keys the server carries now),
+  \"stream\" (its id, once it has said it; nil where there is none), \"opening\" (one is
+  asked for and has not said its id yet). With no stream, one is opened with every
+  source followed (none where nothing is followed); while one is opening nothing is
+  asked; with one, what is followed and not carried is subscribed and what is carried
+  and no longer followed is let go. A route is under the application's <api>/."
+  [{:strs [followed held stream opening]}]
+  (let [followed (or followed {})
+        wanted   (set (keys followed))
+        held     (set held)
+        sources  (fn [ks] (vec (for [k (sort ks)] (assoc (get followed k) "key" k))))]
+    (cond
+      opening {"requests" [] "held" (vec (sort held)) "opening" true}
+      (nil? stream)
+      (if (empty? wanted)
+        {"requests" [] "held" [] "opening" false}
+        {"requests" [{"route" "follow" "body" {"sources" (sources wanted)}}]
+         "held" (vec (sort wanted)) "opening" true})
+      :else
+      (let [add  (clojure.set/difference wanted held)
+            gone (clojure.set/difference held wanted)]
+        {"requests" (cond-> []
+                      (seq add)  (conj {"route" "follow/subscribe" "body" {"stream" stream "sources" (sources add)}})
+                      (seq gone) (conj {"route" "follow/unsubscribe" "body" {"stream" stream "keys" (vec (sort gone))}}))
+         "held" (vec (sort wanted)) "opening" false}))))
+
+(defn stream-event
+  "An event of a client's stream -> {\"do\" \"opened\" \"stream\" id} (the stream says its
+  id: what it carries may be changed now), {\"do\" \"route\" \"key\" k} (a payload of the
+  source followed as `k`: hand it to what follows that), or {\"do\" \"keep\" \"why\"} (a
+  keep-alive, an error of the stream's own, what is not one of these)."
+  [ev]
+  (cond
+    (not (map? ev)) {"do" "keep" "why" "not an event"}
+    (and (= "open" (get ev "type")) (string? (get ev "stream"))) {"do" "opened" "stream" (get ev "stream")}
+    (string? (get ev "key")) {"do" "route" "key" (get ev "key")}
+    (= "alive" (get ev "type")) {"do" "keep" "why" "alive"}
+    :else {"do" "keep" "why" (or (get ev "message") (get ev "error") "not a source's")}))
+
+(defn stream-refused
+  "What a client does when a request against its stream (`route`) was answered `status`
+  -> \"reopen\" (the stream is gone: open another, with all that is followed),
+  \"unfollow\" (the server will not keep these sources: say so, and let them go), or
+  \"again\" (it failed on the way, or the server could not answer: ask again later). A
+  stream refused as it is opened is never \"reopen\": it is not there to be gone."
+  [route status]
+  (cond
+    (and (= 410 status) (not= "follow" route)) "reopen"
+    (contains? #{400 401 403 404 410} status) "unfollow"
+    :else "again"))
