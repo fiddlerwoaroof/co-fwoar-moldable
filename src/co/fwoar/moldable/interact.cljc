@@ -1089,17 +1089,23 @@
             text, waiting on the server) — so it is drawn: that is no reload; or
             it is the session's own doing (`own` true: the rebuild a command of
             this session's that wrote began, `rebuilt`), drawn again whole as it now
-            is (facts#fb0046ce);
+            is (facts#fb0046ce); or what is shown follows a source (`follows`
+            true: a UI showing work that goes on in the background, which says so by
+            a source it follows, `:follow` — co.fwoar.moldable.progress), which is
+            watched, not read, and so is drawn as it goes on (facts#7ac442e1,
+            facts#e90bbcd2);
     \"note\"  what is drawn stays — and with it what is being typed or has been
             selected — and a discreet note says it has changed (`changed-note`),
             beside a gadget for the command that shows it: a change from another
-            session, an agent, a file edited on disk.
+            session, an agent, a file edited on disk. What is read (a page) keeps
+            its place: the reader is told, not moved.
 
   `same` nil is not known (no newer drawing was asked for to compare): it is taken to
   differ. Every port asks this and does what it says, never deciding itself."
-  [{:strs [shown whole same own]}]
+  [{:strs [shown whole same own follows]}]
   (cond (true? same)             "keep"
         (true? own)              "draw"
+        (true? follows)          "draw"
         (not (and shown whole))  "draw"
         :else                    "note"))
 

@@ -17,6 +17,7 @@
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.objects]
             [co.fwoar.moldable.plugin :as plugin]
+            [co.fwoar.moldable.progress :as progress]
             [co.fwoar.moldable.prompt :as prompt]
             [co.fwoar.moldable.recording :as recording]
             [co.fwoar.moldable.designing :as designing]
@@ -130,6 +131,39 @@
       (let [h (html {:shown "=2"})]
         (is (= 2 (count (re-seq #"<li>" h))))
         (is (not (str/includes? h "showing")))))))
+
+(deftest a-workflow-says-how-far-it-has-come
+  (adapt!)
+  (progress/workflow! :errand {:doc "an errand (invented)"
+                               :steps [{:step "ask" :label "Asked"}
+                                       {:step "fetch" :label "Fetched" :awaits "someone to go"}
+                                       {:step "bring" :label "Brought"}]})
+  (let [wf (progress/workflow :errand)]
+    (testing "a step not known is settled by the order: the first awaits its action or is due, the rest pending"
+      (is (= [[1 "ask" "Asked" "due" ""] [2 "fetch" "Fetched" "pending" "someone to go"] [3 "bring" "Brought" "pending" ""]]
+             (progress/progress wf [])))
+      (is (= ["done" "awaiting" "pending"] (map #(nth % 3) (progress/progress wf [["ask" "done"]]))))
+      (is (= ["done" "running" "pending"] (map #(nth % 3) (progress/progress wf [["ask" "done"] ["fetch" "running"]]))))
+      (is (= ["done" "skipped" "due"] (map #(nth % 3) (progress/progress wf [["ask" "done"] ["fetch" "skipped"]]))))
+      (is (= ["done" "done" "due"] (map #(nth % 3) (progress/progress wf [["ask" "done"] ["fetch" "done"] ["fetch" "running"]]))
+             (map #(nth % 3) (progress/progress wf [["ask" "done"] ["fetch" "running"] ["fetch" "done"]])))
+          "two rows of a step: the most it is known to have come to, whatever their order"))
+    (testing "the view draws it from a source of [step state], and a source followed says what to ask again"
+      (let [doc {:ui/title "Errand"
+                 :ui/sources {:known {:query '[:find ?step ?state :where [?p :person/id "ada"] [(ground "ask") ?step] [(ground "done") ?state]]
+                                      :follow true}}
+                 :ui/layout [:workflow {:of "errand" :source :known :title "The errand"}]}
+            html (:html (ui/render {:db db :schema {}} doc {}))]
+        (is (empty? (ui/check doc nil)))
+        (is (str/includes? html "data-key=\"fetch\" data-state=\"awaiting\""))
+        (is (str/includes? html "<span class=\"ui-step-awaits\">someone to go</span>"))
+        (is (str/includes? html "data-follow=\""))
+        (is (= "awaiting" (get-in (ui/panes {:db db :schema {}} doc {}) ["root" "steps" 1 "state"])))))
+    (testing "what a stream of a followed source sends: data, cells, and a table's body"
+      (let [p (progress/payload {:db db :schema {}} "[:find ?n :where [?p :person/id \"ada\"] [?p :person/name ?n]]" [] "table" {})]
+        (is (= [["Ada"]] (get p "rows")))
+        (is (= [["Ada"]] (get p "cells")))
+        (is (str/includes? (get p "html") "Ada"))))))
 
 (deftest another-application
   (adapt!)

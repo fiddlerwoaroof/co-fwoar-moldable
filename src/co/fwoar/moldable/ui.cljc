@@ -217,7 +217,7 @@
   #{:ui/title :ui/doc :ui/internal :ui/exemplifies :ui/sources :ui/state :ui/slots :ui/layout :ui/components :ui/types
     :ui/commands :ui/translators :ui/view :ui/as-of :ui/tables})
 
-(def ^:private source-keys #{:query :inputs :doc :from :relation})
+(def ^:private source-keys #{:query :inputs :doc :from :relation :follow})
 
 (def ^:private composite-keys #{:doc :props :sources :layout :presents :when :title :order :example :accepts :args
                                 :edits :value :commands :translators})
@@ -2683,6 +2683,8 @@
                                     (for [i ins :when (and (not (optional? i)) (or (state-ref? i) (object-ref? i)) (nil? (value i)))]
                                       (slot i))))]]
             [k (cond-> (assoc src :inputs (mapv value ins)
+                              ;; a rule set by its name, for whoever asks the source again (:follow)
+                              :given (mapv (fn [i] (if (rules-ref? i) {"rules" (name (second i))} ::bound)) ins)
                               ;; the slots it reads and what each holds: a view says so in its heading
                               :slots (vec (for [i ins
                                                 :let [i (bare i)]
@@ -2743,13 +2745,22 @@
   "The capability to read one data source: its name and query (for showing), and
   functions that run it — never the graph it runs over. A source that is a
   component's data (:from) is read the same way (`component-source`)."
-  [{:keys [snapshot] :as env} source-name {:keys [query inputs waiting from] :as src}]
+  [{:keys [snapshot] :as env} source-name {:keys [query inputs waiting from follow given] :as src}]
   (if from
     (component-source env source-name src)
   (let [text   (g/print-form query)
         inputs (vec inputs)
         col    (delay (views/first-column snapshot text inputs))]
     {:name      source-name
+     ;; followed (co.fwoar.moldable.progress): the query and its inputs as a stream is
+     ;; asked for them — an object by its ref, a rule set by its name
+     :follow    (when (and follow (not waiting))
+                  {"q"  text
+                   "in" (vec (map (fn [x g]
+                                    (cond (map? g) g
+                                          (and (integer? x) (g/node? (:db snapshot) x)) (:ref (g/describe (:db snapshot) x))
+                                          :else x))
+                                  inputs (concat given (repeat ::bound))))})
      :query     query
      :text      text
      :inputs    inputs
@@ -2843,7 +2854,10 @@
                     (catch #?(:clj Exception :cljs :default) e
                       (str "<span class=\"g-err mono\">query error: " (esc (or (ex-message e) (str e))) "</span>"))))]
     (str "<figure class=\"dl-block ui-view ui-" (name tag) "\" data-view=\"" (name tag) "\" data-source=\"" (esc (name (:name source))) "\""
-         " data-q=\"" (esc text) "\" data-in=\"" (attr-json inputs) "\"" (when waiting " data-waiting=\"1\"") attrs ">"
+         " data-q=\"" (esc text) "\" data-in=\"" (attr-json inputs) "\"" (when waiting " data-waiting=\"1\"")
+         ;; a source followed: what a port asks again for it as it changes (co.fwoar.moldable.progress)
+         (when-let [f (:follow source)] (str " data-follow=\"" (attr-json f) "\""))
+         attrs ">"
          (when (or title (seq slots))
            (str "<header class=\"ui-view-head\">"
                 (when title (str "<h3 class=\"ui-title\">" (esc title) "</h3>"))
