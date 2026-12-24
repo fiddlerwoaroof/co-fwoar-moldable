@@ -981,6 +981,40 @@ try {
       click(region.querySelector("p"));
       await until(() => slot("picked"));
       return slot("picked")`), "person:1");
+  // a source followed (:follow, co.fwoar.moldable.progress): the application's own server
+  // streams it (POST /api/follow, co.fwoar.moldable.follow), so a fact asserted while the
+  // UI is shown is drawn in place; where the stream is refused, the view says it is not followed
+  const chores = `{:ui/title "Chores" :ui/state {:kind "chore"}
+ :ui/sources {:chores {:query [:find ?t :in $ ?k :where [?e :object/type ?k] [?e :object/title ?t]] :inputs [[:state :kind]] :follow true}}
+ :ui/layout [:stack [:table {:source :chores :title "Chores"}]]}`;
+  check("a followed source is saved in a UI of the project's own",
+    await page(`const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+      await post("/api/facts", { assert: { ref: "chore:1", attr: ":object/type", value: "chore" } });
+      await post("/api/facts", { assert: { ref: "chore:1", attr: ":object/title", value: "sweep" } });
+      return (await (await post("/api/ui-save", { name: "chores", source: ${JSON.stringify(chores)} })).json()).problems`), 0);
+  await goto("/ui/chores");
+  check("the library's own app follows it: a fact asserted while it is shown is drawn in the same view, and nothing else is drawn again",
+    await page(`const fig = await until(() => document.querySelector(".ui-root [data-view=table][data-follow]"));
+      const titles = () => [...fig.querySelectorAll("tbody tr")].map((r) => r.textContent.trim()).sort();
+      const heading = fig.querySelector(".ui-view-head");
+      await until(() => titles().includes("sweep"));
+      const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+      await post("/api/facts", { assert: { ref: "chore:2", attr: ":object/type", value: "chore" } });
+      await post("/api/facts", { assert: { ref: "chore:2", attr: ":object/title", value: "dust" } });
+      const came = await until(() => titles().includes("dust"));
+      return [!!came, titles(), fig === document.querySelector(".ui-root [data-view=table][data-follow]"), heading === fig.querySelector(".ui-view-head"),
+              !fig.querySelector(".ui-follow-off")]`),
+    [true, ["dust", "sweep"], true, true, true]);
+  check("a host with no stream of a followed source: the view stays as it was drawn and says it is not followed",
+    await page(`const real = window.fetch;
+      window.fetch = (u, o) => (String(u).includes("/api/follow") ? Promise.resolve(new Response("{}", { status: 404 })) : real(u, o));
+      window.uiRunCommand(["set-slot", "kind", "errand"]);
+      await drawn(); await idle();
+      const note = await until(() => document.querySelector(".ui-root [data-view=table][data-follow] .ui-follow-off"));
+      window.fetch = real;
+      return [!!note, note && /^not followed: this server does not keep it current/.test(note.textContent),
+              !!document.querySelector(".ui-root [data-view=table][data-follow-off]")]`),
+    [true, true, true]);
 } catch (e) {
   failed++;
   stopped = e.unanswered ? 3 : 1;

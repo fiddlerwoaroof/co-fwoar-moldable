@@ -32,6 +32,7 @@
             [co.fwoar.moldable.builtin :as builtin]
             [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.change :as change]
+            [co.fwoar.moldable.follow :as follow]
             [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.import :as import]
             [co.fwoar.moldable.meta :as meta]
@@ -554,6 +555,8 @@
     :post (case uri
             "/api/session" nil
             ("/api/ui-draft" "/api/ui-applicable" "/api/ui-attributes" "/api/ui-records" "/api/ui-panes" "/api/ui-view") ["read" nil]
+            ;; a source a view follows, as it changes: read as any reading is
+            "/api/follow" ["read" nil]
             "/api/ui-save" ["design" nil]
             ("/api/ui-prompt" "/api/ui-explain") ["ask" {:model (str (get req "model" ""))}]
             ;; a view's change to its object: `edit`, asked of the token narrowed to
@@ -613,10 +616,15 @@
   (co.fwoar.moldable.cap; `keeper`) sent as a Bearer authorization or held in
   the session cookie that POST /api/session trades a token for. opts:
   :auth? (default true; false: every request may do everything), :anonymous
-  (what a request with no token may do; default #{\"read\"}) and :env (the
-  environment, a map: an entry point's)."
+  (what a request with no token may do; default #{\"read\"}), :env (the
+  environment, a map: an entry point's) and :follow (how a followed source is
+  asked again: co.fwoar.moldable.follow/timing's keys, over its).
+
+  A response that streams (POST /api/follow) is `:co.fwoar.moldable/stream`, a
+  function of the OutputStream it is written to (co.fwoar.moldable.sse): a server
+  that runs the handler writes it as it is made (co.fwoar.moldable.sse/http-kit)."
   ([root] (handler root nil))
-  ([^File root {:keys [auth? anonymous env] :or {auth? true anonymous #{"read"}}}]
+  ([^File root {:keys [auth? anonymous env] follow-timing :follow :or {auth? true anonymous #{"read"}}}]
   (let [access {:auth? auth? :anonymous (set anonymous) :keeper (keeper root env)}]
   (standalone! root)
   (when auth? ((:secret (:keeper access)))) ; made now, not on the first request
@@ -755,6 +763,11 @@
                                                                      (when-let [k (try (edn/read-string attr) (catch Exception _ nil))]
                                                                        (when (d/entid db [:attr/ident k])
                                                                          (or (d/q '[:find ?doc . :in $ ?a :where [?s :attr/ident ?a] [?s :attr/doc ?doc]] db k) ""))))})}))
+            ;; a source a view follows (co.fwoar.moldable.progress), as it changes: its
+            ;; rows now, then again each time the project's files say otherwise — the
+            ;; snapshot is built again when one of them changes, whoever changed it
+            "/api/follow"
+            (follow/response #(snapshot root) @req follow-timing)
             "/api/ui-save"
             (respond-json 200 (store/save! (str (get @req "name" "")) (str (get @req "source" ""))))
             ;; a file to import, kept as it was given (data/<name>): what was there by

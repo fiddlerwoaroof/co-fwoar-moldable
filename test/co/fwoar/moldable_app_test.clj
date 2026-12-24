@@ -902,3 +902,42 @@
                (get bad "problems")))
         (is (seq (get bad "problems")))
         (is (nil? (get bad "root")))))))
+
+(deftest a-followed-source-is-streamed-as-it-changes
+  ;; POST /api/follow (co.fwoar.moldable.follow): the source's rows now, then again when
+  ;; the graph changes — here, a fact asserted while the stream is open — under `read`
+  (let [root   (temp-dir)
+        h      (app/handler root {:follow {:every 50 :for 5000}})
+        keeper (app/keeper root {})
+        full   (cap/mint keeper [])
+        call   (fn [uri body & [token]]
+                 (h (cond-> {:request-method :post :uri uri :headers {} :body (json/write-str body)}
+                      token (assoc-in [:headers "authorization"] (str "Bearer " token)))))
+        q      "[:find ?n :where [?e :object/type \"task\"] [?e :task/note ?n]]"
+        asked  {"query" q "inputs" [] "view" "list"}
+        frames (fn [^java.io.ByteArrayOutputStream out]
+                 (vec (for [part (str/split (.toString out "UTF-8") #"\n\n") :when (str/starts-with? part "data: ")]
+                        (json/read-str (subs part 6)))))
+        until  (fn [f] (loop [n 0] (or (f) (when (< n 100) (Thread/sleep 50) (recur (inc n))))))]
+    (call "/api/schema" {"set" {"ident" ":task/note"}} full)
+    (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":object/type" "value" "task"}} full)
+    (call "/api/facts" {"assert" {"ref" "task:a" "attr" ":task/note" "value" "first"}} full)
+    (testing "it needs `read`, which a visitor with no token has here"
+      (is (= 403 (:status ((app/handler root {:anonymous #{}}) {:request-method :post :uri "/api/follow" :headers {} :body (json/write-str asked)})))))
+    (testing "a stream of events, the rows now and again as a fact changes them"
+      (let [r   (call "/api/follow" asked)
+            out (java.io.ByteArrayOutputStream.)
+            run (future ((:co.fwoar.moldable/stream r) out))]
+        (is (= 200 (:status r)))
+        (is (= "text/event-stream; charset=utf-8" (get-in r [:headers "Content-Type"])))
+        (is (= [["first"]] (until #(get (first (frames out)) "rows"))))
+        (call "/api/facts" {"assert" {"ref" "task:b" "attr" ":object/type" "value" "task"}} full)
+        (call "/api/facts" {"assert" {"ref" "task:b" "attr" ":task/note" "value" "second"}} full)
+        (is (= [["first"] ["second"]] (until #(let [rows (get (peek (frames out)) "rows")] (when (= 2 (count rows)) (sort-by first rows))))))
+        (future-cancel run)))
+    (testing "a bad query is said as an error in the stream, not a failure of it"
+      (let [r   (call "/api/follow" (assoc asked "query" "[:find"))
+            out (java.io.ByteArrayOutputStream.)
+            run (future ((:co.fwoar.moldable/stream r) out))]
+        (is (string? (until #(get (first (frames out)) "error"))))
+        (future-cancel run)))))

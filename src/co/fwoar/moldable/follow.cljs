@@ -8,6 +8,10 @@
   difference from the last drawing (co.fwoar.moldable.dom/draw!), so nothing else of
   the UI is drawn again. A source no drawing follows any longer is let go.
 
+  A host that has no such stream (it answers 404), or one that fails, leaves the view
+  as it was drawn and says so beside its body — not followed, and why — rather than
+  showing it as if it were kept current (`unfollowed!`).
+
   This is what a UI showing work going on in the background does: it is watched,
   not read, so it changes as the work goes on — and only it (facts#7ac442e1,
   facts#e90bbcd2; co.fwoar.moldable.interact/underneath keeps what is read)."
@@ -36,7 +40,7 @@
 (drawer! "table" (fn [{:strs [html]} _] html))
 (drawer! "workflow" (fn [{:strs [rows]} fig] (progress/workflow-html (dom/data fig "of") rows)))
 
-(defonce ^{:private true :doc "The sources followed: data-follow text -> {:stream :last}."}
+(defonce ^{:private true :doc "The sources followed: data-follow text -> {:stream :last :off}."}
   followed (atom {}))
 
 (defn- draw-from!
@@ -50,6 +54,27 @@
           :when (string? html)]
     (when-not (dom/drawn? out) (dom/remember! out))
     (dom/draw! out html)))
+
+(defn- off-note
+  "What a view says when its source is not followed: why, in words."
+  [message]
+  (if (re-find #"\b40[45]\b" (str message))
+    "not followed: this server does not keep it current — what is shown is as it was drawn"
+    (str "not followed: " message " — what is shown is as it was drawn")))
+
+(defn- unfollowed!
+  "Each view drawing the source `key` says it is not followed (`message`, why): a note
+  after its body, once."
+  [key message]
+  (doseq [fig ($$ js/document "[data-follow]")
+          :when (= key (dom/data fig "follow"))
+          :let [out (.querySelector fig ".dl-out")]
+          :when out]
+    (.setAttribute fig "data-follow-off" "1")
+    (if-let [note (.querySelector fig ".ui-follow-off")]
+      (set! (.-textContent note) (off-note message))
+      (.insertAdjacentHTML out "afterend"
+                           (str "<p class=\"ui-note ui-follow-off\">" (dom/esc (off-note message)) "</p>")))))
 
 (defn- json-attr [fig k]
   (try (js->clj (js/JSON.parse (or (dom/data fig k) "null"))) (catch :default _ nil)))
@@ -67,8 +92,13 @@
                               (when (and (mine) (contains? ev "rows"))
                                 (swap! followed assoc-in [key :last] ev)
                                 (draw-from! key ev)))
-                            ;; (a stream the server ends is asked for again while it is followed)
-                            {:on-end #(when (mine) (swap! followed assoc-in [key :stream] (open)))}))]
+                            ;; (a stream the server ends is asked for again while it is followed;
+                            ;; one it refuses, or that fails, is not, and the view says so)
+                            {:on-end #(when (mine) (swap! followed assoc-in [key :stream] (open)))
+                             :on-error (fn [message]
+                                         (when (mine)
+                                           (swap! followed assoc-in [key :off] message)
+                                           (unfollowed! key message)))}))]
     (swap! followed assoc key {:stream (open)})))
 
 (defn sync!
@@ -83,8 +113,10 @@
             :let [key (dom/data fig "follow")]
             :when (and key (not (contains? @followed key)))]
       (follow! key fig))
-    ;; a view drawn again after its source came is drawn from what came
-    (doseq [[key {:keys [last]}] @followed :when last]
-      (draw-from! key last))))
+    ;; a view drawn again after its source came is drawn from what came; one whose
+    ;; stream was refused says so again
+    (doseq [[key {:keys [last off]}] @followed]
+      (when last (draw-from! key last))
+      (when off (unfollowed! key off)))))
 
 (client/on-draw! ::follow (fn [_] (sync!)))

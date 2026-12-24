@@ -30,6 +30,7 @@
             [co.fwoar.moldable.app :as app]
             [co.fwoar.moldable.cap :as cap]
             [co.fwoar.moldable.models :as models]
+            [co.fwoar.moldable.sse :as sse]
             [org.httpkit.server :as http]))
 
 (def ^:private repository "https://github.com/fiddlerwoaroof/co-fwoar-moldable")
@@ -90,7 +91,8 @@
    (let [root (.getCanonicalFile (io/file dir))]
      (models/activate! (or env {}))
      (.mkdirs (io/file root "ui"))
-     (http/run-server (app/handler root opts) {:ip "127.0.0.1" :port port}))))
+     ;; (a followed source's stream is written to http-kit's channel as it is made)
+     (http/run-server (sse/http-kit (app/handler root opts)) {:ip "127.0.0.1" :port port}))))
 
 (defn -main [& args]
   (let [env (into {} (System/getenv))]
