@@ -2669,10 +2669,14 @@ dialog.ui-sheet.ui-palette {
 /* a workflow's steps (co.fwoar.moldable.progress): a line each, its state a word and
    a mark — done, running, awaiting its action, due, pending, skipped, failed */
 .ui-workflow { list-style: none; margin: 0; padding: 0; }
-.ui-step { display: flex; flex-wrap: wrap; gap: 0.4em; align-items: baseline; padding: 0.2em 0; }
+/* (a step is one line of three columns: its number, its label — which wraps in its own
+   column, however long — and its state; what an awaiting step waits for goes under the
+   label: never the number alone on a line, the label and badge below it) */
+.ui-step { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.4em; row-gap: 0.1em; align-items: baseline; padding: 0.2em 0; }
 .ui-step-n { min-width: 1.4em; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
-.ui-step-state { font-size: 0.85em; padding: 0 0.4em; border-radius: 0.6em; border: 1px solid currentColor; opacity: 0.8; }
-.ui-step-awaits { font-size: 0.9em; color: var(--ink-soft); }
+.ui-step-label { min-width: 0; overflow-wrap: break-word; }
+.ui-step-state { justify-self: end; white-space: nowrap; font-size: 0.85em; padding: 0 0.4em; border-radius: 0.6em; border: 1px solid currentColor; opacity: 0.8; }
+.ui-step-awaits { grid-column: 2 / -1; font-size: 0.9em; color: var(--ink-soft); }
 .ui-step-done .ui-step-label, .ui-step-skipped .ui-step-label { opacity: 0.7; }
 .ui-step-skipped .ui-step-label { text-decoration: line-through; }
 .ui-step-running .ui-step-state, .ui-step-due .ui-step-state { color: var(--oxblood); }
