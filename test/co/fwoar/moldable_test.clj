@@ -54,6 +54,24 @@
              :href         (fn [ref] (str "/people/" ref))
              :link-attr    :person/knows}))
 
+(deftest a-transaction-is-counted-by-what-it-changed-net
+  ;; DataScript reports each step of an entity stated several times in one transaction
+  ;; (Datahike only the net); the count is of what changed, on either engine
+  (let [net  #(#'g/net-count (:tx-data (d/transact! %1 %2)))
+        conn (d/create-conn {:k {:db/unique :db.unique/identity}})]
+    (testing "a new entity's value A, then B, then A again: its key and A are added"
+      (let [rep (d/transact! conn [{:k "x" :v "A"} {:k "x" :v "B"} {:k "x" :v "A"}])]
+        (is (< 2 (count (:tx-data rep))) "DataScript reports the churn")
+        (is (= 2 (#'g/net-count (:tx-data rep))))))
+    (testing "A to B and back to A again is no change"
+      (is (zero? (net conn [{:k "x" :v "B"} {:k "x" :v "A"}]))))
+    (testing "a value retracted and added again is no change"
+      (is (zero? (net conn [[:db/retract [:k "x"] :v "A"] [:db/add [:k "x"] :v "A"]]))))
+    (testing "a value added and retracted is no change"
+      (is (zero? (net conn [[:db/add [:k "x"] :w "Z"] [:db/retract [:k "x"] :w "Z"]]))))
+    (testing "a plain change is a retraction and an addition"
+      (is (= 2 (net conn [{:k "x" :v "C"}]))))))
+
 (deftest the-store-builds-another-applications-graph
   (adapt!)
   (g/adapt! {:ident :person/id})

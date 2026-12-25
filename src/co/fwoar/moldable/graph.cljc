@@ -850,11 +850,14 @@
       (d/transact! conn (tx->edn (:refs vocab) tx)))))
 
 (defn- net-count
-  "How many facts a transaction changed: a fact it both added and retracted is no
-  change. (DataScript reports both datoms of such a pair, Datahike neither: counted
-  so, the engines agree.)"
+  "How many facts a transaction changed, net: a fact's datoms in a transaction
+  alternate, so it changed only where it was added once more, or retracted once more,
+  than the other — added, retracted and added again is an addition; added then
+  retracted, or retracted then added again, is no change. (DataScript reports every
+  step of an entity stated several times in one transaction, Datahike only the net:
+  counted so, the engines agree.)"
   [tx-data]
-  (count (remove (fn [ds] (and (some :added ds) (some (complement :added) ds)))
+  (count (remove (fn [ds] (= (count (filter :added ds)) (count (remove :added ds))))
                  (vals (group-by (juxt :e :a :v) tx-data)))))
 
 (defn apply-tx!
