@@ -77,8 +77,9 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import (java.io File)
-           (java.nio.charset StandardCharsets)
+  (:import (java.io File PushbackReader StringReader)
+           (java.nio ByteBuffer)
+           (java.nio.charset CodingErrorAction StandardCharsets)
            (java.nio.file Files)
            (java.nio.file.attribute PosixFilePermissions)
            (java.security MessageDigest SecureRandom)
@@ -147,15 +148,54 @@
   (str prefix (.encodeToString (.withoutPadding (Base64/getUrlEncoder))
                                (.getBytes (json/write-str {"i" id "c" caveats "s" sig}) StandardCharsets/UTF_8))))
 
+(defn- utf8-text
+  "Bytes as text, where they are UTF-8; throws where they are not (nothing is put in
+  the place of a malformed sequence: two readers put different things there)."
+  ^String [^bytes bs]
+  (str (.decode (doto (.newDecoder StandardCharsets/UTF_8)
+                  (.onMalformedInput CodingErrorAction/REPORT)
+                  (.onUnmappableCharacter CodingErrorAction/REPORT))
+                (ByteBuffer/wrap bs))))
+
+(defn- whole-text?
+  "Has a string no half of a surrogate pair? (One is signed as whatever the signer's
+  UTF-8 makes of it, and that differs between platforms.)"
+  [^String s]
+  (let [n (.length s)]
+    (loop [i 0]
+      (cond
+        (>= i n) true
+        (Character/isHighSurrogate (.charAt s i))
+        (if (and (< (inc i) n) (Character/isLowSurrogate (.charAt s (inc i)))) (recur (+ i 2)) false)
+        (Character/isLowSurrogate (.charAt s i)) false
+        :else (recur (inc i))))))
+
 (defn decode
-  "Token text -> {:id :caveats :sig}, or nil if it is not one of this keeper's tokens."
+  "Token text -> {:id :caveats :sig}, or nil if it is not one of this keeper's tokens.
+
+  One text names one token, and every checker of these tokens reads a text alike (the
+  edge Worker's, wiki.edge.macaroon, is held to this one by a fuzzer): after the prefix,
+  base64url only (padded, if at all, as its length asks); UTF-8, and nothing malformed;
+  one JSON object and nothing before or after it, no control character in it; `i` and
+  `s` strings and `c` an array of strings, none with half a surrogate pair. Anything
+  else is no token — and nothing here throws, however deep the JSON."
   [{:keys [prefix]} token]
   (try
     (when (and (string? token) (str/starts-with? token prefix))
-      (let [m (json/read-str (String. (.decode (Base64/getUrlDecoder) (subs token (count prefix))) StandardCharsets/UTF_8))]
-        (when (and (string? (get m "i")) (string? (get m "s")) (every? string? (get m "c")))
-          {:id (get m "i") :caveats (vec (get m "c")) :sig (get m "s")})))
-    (catch Exception _ nil)))
+      (let [body (subs token (count prefix))]
+        (when (re-matches #"[A-Za-z0-9_-]*=*" body)
+          (let [text (utf8-text (.decode (Base64/getUrlDecoder) body))]
+            (when (and (str/starts-with? text "{") (str/ends-with? text "}")
+                       (not (re-find #"[\u0000-\u001f]" text)))
+              (let [rdr (PushbackReader. (StringReader. text) 64)
+                    m   (json/read rdr)
+                    {id "i" cs "c" sig "s"} (when (map? m) m)]
+                (when (and (= -1 (.read rdr))
+                           (string? id) (string? sig) (vector? cs) (every? string? cs)
+                           (every? whole-text? (list* id sig cs)))
+                  {:id id :caveats cs :sig sig})))))))
+    (catch Exception _ nil)
+    (catch StackOverflowError _ nil)))
 
 (defn- check-caveat-text [c]
   (when (or (str/blank? c) (re-find #"[\r\n]" c))
@@ -217,7 +257,8 @@
   [caveat {:keys [op ns model ref act now endpoint spend reads-nothing]}]
   (let [[kind arg] (str/split caveat #"\s+" 2)
         arg (or arg "")]
-    (case kind
+    ;; a caveat is one line (mint and attenuate make no other): one of two never holds
+    (case (if (re-find #"[\r\n]" caveat) nil kind)
       "allow"  (contains? (list-of arg) op)
       "ns"     (or (nil? ns) (contains? (list-of arg) ns))
       "model"  (or (nil? model) (contains? (list-of arg) model))
@@ -237,6 +278,9 @@
   [{:keys [secret revoked]} {:keys [id caveats sig]}]
   (let [^bytes root (secret)]
     (and (not (contains? (revoked) id))
+         ;; a signature is written one way: pairs of hexadecimal digits (unhex would
+         ;; read a sign, another script's digits, and drop an odd character)
+         (some? (re-matches #"(?:[0-9a-fA-F]{2})*" sig))
          (MessageDigest/isEqual (reduce hmac (hmac root id) caveats)
                                 (try (unhex sig) (catch Exception _ (byte-array 0)))))))
 
