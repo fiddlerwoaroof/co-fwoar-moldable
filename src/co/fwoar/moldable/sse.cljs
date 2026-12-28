@@ -11,14 +11,16 @@
   "Open the stream at `url` (POST of `body`, a map sent as JSON) and give `on-event`
   each frame's value, as data, until it ends; then `on-end`. A malformed frame is
   passed over. -> {:abort (fn [])}, which ends it without `on-error`. opts: :on-end,
-  :on-error (fn [message]), :busy? (true: the page is not done drawing until the
+  :on-error (fn [message status]) — `status` the HTTP status where the server answered
+  one that is not ok (a refusal), nil where the stream failed on the way (a connection
+  lost, a host not reached), :busy? (true: the page is not done drawing until the
   stream ends — what a test waits for; a long job's stream is not)."
   [url body on-event {:keys [on-end on-error busy?]}]
   (let [ctrl    (js/AbortController.)
         decoder (js/TextDecoder.)
         read    (fn [^js res]
                   (when (or (not (.-ok res)) (nil? (.-body res)))
-                    (throw (js/Error. (str "server returned " (.-status res)))))
+                    (throw (ex-info (str "server returned " (.-status res)) {:status (.-status res)})))
                   (let [reader (.getReader (.-body res))]
                     ((fn pump [buf]
                        (-> (.read reader)
@@ -35,6 +37,6 @@
                                        :body (js/JSON.stringify (clj->js (or body {}))) :signal (.-signal ctrl)})
                     (.then read)
                     (.catch (fn [e] (when-not (= "AbortError" (.-name e))
-                                      (when on-error (on-error (.-message e)))))))]
+                                      (when on-error (on-error (ex-message e) (:status (ex-data e))))))))]
     (when busy? (client/busy! p))
     {:abort #(.abort ctrl)}))
