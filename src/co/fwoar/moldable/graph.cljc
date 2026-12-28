@@ -13,7 +13,9 @@
     (adapt! {:entid       (fn [db ref]) -> the entity a ref names, or nil
              :object?     (fn [db eid]) -> is this entity one of the host's objects?
              :describe    (fn [db eid]) -> {:eid :ref :title :ns :exists}
-             :primary-type (fn [db eid]) -> the one type an entity is given
+             :primary-type (fn [db e]) -> the one type an entity is given (`e`
+                           its id, or the entity itself where the caller has it:
+                           read it with `entity`)
              :object-types (fn [db]) -> [{:name :isa [supertype ...] :doc}]: types the
                            application's objects declare (a prototype its instances
                            refine), made types of the graph as it is derived
@@ -60,7 +62,17 @@
   entity is called wherever it is drawn (a table's cell, a graph's node)."
   [db eid]
   ((:describe @host) db eid))
-(defn primary-type "The one type an entity is given." [db eid] ((:primary-type @host) db eid))
+(defn entity
+  "An entity, given its id or the entity itself (co.fwoar.moldable.db/entity's): a
+  caller that asks several things of one entity passes the entity it has, and
+  what each reads of it is read once."
+  [db e]
+  (if (number? e) (d/entity db e) e))
+
+(defn primary-type
+  "The one type an entity is given: `e` its id, or the entity (`entity`)."
+  [db e]
+  ((:primary-type @host) db e))
 
 (defn kw
   "\":node/ref\" -> :node/ref; anything else is returned unchanged."
@@ -176,7 +188,9 @@
     {:parents parents
      :h       h
      :depth   (into {} (for [n (keys parents)] [n (depth n)]))
-     :when    (into {} (d/q '[:find ?n ?q :where [?t :type/name ?n] [?t :type/when ?q]] db))})))
+     :when    (into {} (d/q '[:find ?n ?q :where [?t :type/name ?n] [?t :type/when ?q]] db))
+     ;; (each type's supertypes, as `supertypes` is asked them)
+     :supertypes (atom {})})))
 
 (def ^:private lattices
   "The lattices of the graphs drawn from lately, [[db lattice] ...], the latest first:
@@ -196,9 +210,15 @@
         l)))
 
 (defn supertypes
-  "Every supertype of a type, by name (not the type itself)."
+  "Every supertype of a type, by name (not the type itself). (Kept with the
+  lattice for each type asked about: a drawing asks it of every object it
+  presents.)"
   [lattice type]
-  (set (map name (ancestors (:h lattice) (keyword type)))))
+  (let [kept (:supertypes lattice)]
+    (or (when kept (get @kept type))
+        (let [made (set (map name (ancestors (:h lattice) (keyword type))))]
+          (when kept (swap! kept assoc type made))
+          made))))
 
 (defn types-of
   "Every type an entity has, most specific first: by depth in the lattice, its
@@ -218,8 +238,9 @@
   them). `primary` is its primary type, where the caller has already found it."
   ([db lattice eid] (extra-types db lattice eid (primary-type db eid)))
   ([db lattice eid primary]
-   ;; (an entity the snapshot derived nothing for has only its primary type's own)
-   (let [isa (:entity/isa (d/entity db eid))]
+   ;; (an entity the snapshot derived nothing for has only its primary type's own;
+   ;; `eid` may be the entity itself, as `entity` reads it)
+   (let [isa (:entity/isa (entity db eid))]
      (if (empty? isa)
        []
        (let [plain (set (cons primary (supertypes lattice primary)))
