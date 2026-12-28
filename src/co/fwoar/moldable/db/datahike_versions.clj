@@ -202,7 +202,7 @@
   over it fails."
   [^Value value tx]
   (let [past (dh/as-of (.-stored value) tx)]
-    (Value. past past (.-schema value))))
+    (Value. past past (.-schema value) nil)))
 
 (defn commit-of-tx
   "The commit, in the history of commit `from`, that transaction `tx` left: its id, or nil

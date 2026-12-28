@@ -153,7 +153,14 @@
 
 ;; `value` is what is read; `stored` what is written over. They differ only while the store
 ;; is empty, when the schema is laid over the one and not yet in the other.
-(deftype Value [value stored schema]
+(defn- seen
+  "`stored` read through `pred` (a filter, co.fwoar.moldable.db/filtered), or as it is."
+  [stored pred]
+  (if pred (dh/filter stored (fn [_ dt] (pred dt))) stored))
+
+;; `pred`, where it is not nil, is the filter the value is read through: kept by what is laid
+;; over it.
+(deftype Value [value stored schema pred]
   clojure.lang.ILookup
   (valAt [this k] (.valAt this k nil))
   (valAt [_ k not-found] (if (= :schema k) schema (get stored k not-found)))
@@ -162,14 +169,23 @@
   (-pull [_ pattern eid] (dh/pull value pattern eid))
   (-entity [_ eid] (dh/entity value eid))
   (-entid [_ eid] (dbu/entid value eid))
-  (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema (first (dated tx-data))))] (Value. after after schema)))
+  (-with [_ tx-data] (let [after (dh/db-with stored (worked-out stored schema (first (dated tx-data))))] (Value. (seen after pred) after schema pred)))
   (-datoms [_ index components] (remove own? (apply dh/datoms value index components)))
+  db/Worked
+  (-with-worked [_ tx-data]
+    (let [ops   (worked-out stored schema (first (dated tx-data)))
+          after (dh/db-with stored ops)]
+      [(Value. (seen after pred) after schema pred) ops]))
+  db/Filterable
+  (-filtered [_ p]
+    (let [both (if pred (fn [dt] (and (pred dt) (p dt))) p)]
+      (Value. (seen value p) stored schema both)))
   schema/LaidOver
   (-with-schema [_ new tx-data]
     ;; (as the connection's -transact-schema! below, written nowhere)
     (let [own   (if (seq (to-install stored schema)) (to-install stored new) (replaced stored new))
           after (dh/db-with stored (worked-out stored new tx-data own))]
-      (Value. after after new)))
+      (Value. (seen after pred) after new pred)))
   db/Temporal
   (-history? [_] (kept? stored))
   (-as-of [_ t] (Past. (dh/as-of value t) schema))
@@ -181,7 +197,7 @@
   co.fwoar.moldable.db, under `schema` (datascript's form)."
   [stored schema]
   (let [own (to-install stored schema)]
-    (Value. (if (seq own) (dh/db-with stored own) stored) stored schema)))
+    (Value. (if (seq own) (dh/db-with stored own) stored) stored schema nil)))
 
 (deftype Conn [conn schema]
   clojure.lang.IDeref

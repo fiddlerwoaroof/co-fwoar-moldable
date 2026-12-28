@@ -68,6 +68,20 @@
 (defn db-with "The value with a transaction laid over it; nothing is written." [db tx-data]
   (if (other? db) (-with db tx-data) (d/db-with db tx-data)))
 
+(defprotocol Worked
+  "A database value of an engine that is not datascript that can say what a transaction
+  laid over it came to."
+  (-with-worked [db tx-data] "-> [the value with it laid over, what it came to]"))
+
+(defn with-worked
+  "`db-with`, and what the transaction came to: -> [value ops], `ops` being transaction data
+  that, laid over `db` again, makes the same value — on an engine that works a transaction
+  out first (Datahike's), only what it changed, by number; on datascript `tx-data` itself."
+  [db tx-data]
+  (if (satisfies? Worked db)
+    (-with-worked db tx-data)
+    [(db-with db tx-data) tx-data]))
+
 ;; --------------------------------------------------------------------------- reading
 
 ;; (declared: an Answering reads its part through the functions below)
@@ -121,6 +135,19 @@
 
 (defn datoms "The datoms of an index that begin with `components`, in its order." [db index & components]
   (if (other? db) (-datoms db index components) (apply d/datoms db index components)))
+
+(defprotocol Filterable
+  "A database value of an engine that is not datascript that can be read through a filter."
+  (-filtered [db pred] "The value read with only the datoms `pred` keeps."))
+
+(defn filtered
+  "`db` read as if it held only the datoms `pred` — (fn [datom]) — keeps: queries, entities,
+  indexes and what is laid over it later (`db-with`) see no other. Nothing is copied or
+  walked: the predicate is asked as the value is read (datascript's `filter`, Datahike's)."
+  [db pred]
+  (if (other? db)
+    (-filtered db pred)
+    (d/filter db (fn [_ datom] (pred datom)))))
 
 ;; ------------------------------------------------------------------------- the past
 ;; An engine that keeps its history (Datahike, with :keep-history?) can read a value as it
