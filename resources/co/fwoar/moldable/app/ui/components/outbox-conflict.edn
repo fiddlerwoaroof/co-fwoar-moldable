@@ -1,0 +1,24 @@
+;; A change this device made of a text that had been changed on the server meanwhile, as a
+;; card: what it was, how each side changed the text both began from, whether the two fit
+;; together, and what can be done — put the two together (the sheet outbox-settle), send
+;; this device's as it is over the server's, or keep the server's. Everything it shows is
+;; the :outbox component's, asked of the one draft.
+{:doc      "a draft that conflicted: both changes, side by side, and what can be done with it"
+ :presents :outbox-conflict
+ :title    "Conflict"
+ :props    {:object {:type :object :required true :doc "the draft: its id, a plain value"}}
+ :sources  {:what   {:from :box :relation :what}
+            :yours  {:from :box :relation :yours}
+            :theirs {:from :box :relation :theirs}
+            :meet   {:from :box :relation :meet}}
+ :layout   [:stack
+            [:outbox {:as :box :draft [:prop :object]}]
+            [:heading {:level 3 :source :what}]
+            [:together
+             [:differences {:source :yours :label "Your change"}]
+             [:differences {:source :theirs :label "The server's change" :empty "What it was changed from is not known here."}]]
+            [:text {:source :meet}]
+            [:actions
+             [:button {:command [:settle [:prop :object]] :label "Put together…" :primary true}]
+             [:button {:command [:send-again [:prop :object]] :label "Send mine instead"}]
+             [:button {:command [:discard [:prop :object]] :label "Keep the server's"}]]]}

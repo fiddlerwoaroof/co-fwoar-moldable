@@ -610,7 +610,10 @@
     :copy-link  {:doc "Copy a link to this section" :args [[:section :heading]] :do [[:copy-link :section]]}
     :open-link  {:doc "Open the link" :args [[:link :link]] :do [[:open-url :link]]}}
    ;; the framework's own presentation types, under the graph's and a document's
-   :types (merge markdown-presentations/types {:kind [:value] :attribute [:value]})
+   :types (merge markdown-presentations/types {:kind [:value] :attribute [:value]
+                                               ;; a draft of a device's outbox, by its id
+                                               ;; (co.fwoar.moldable.outbox-view)
+                                               :outbox-conflict [:value] :outbox-unmade [:value]})
    :translators
    [{:from :entity :gesture :select   :command [:open :object]}
     {:from :entity :gesture :menu     :command [:open-window :object]}
@@ -5676,22 +5679,28 @@
                title (assoc "title" title))))})
 
 
+(declare ^:private option-value)
+
 (register! :field
   {:kind :control
    :doc "a text field whose text stays in the browser: it provides what is typed in it (:value) to whatever reads it when a command is issued — an argument of a view that :accepts a command. (An :input, by contrast, puts what is typed in a slot, and the UI is drawn again.)"
    :props {:label       {:type :string :doc "a label before it"}
            :placeholder {:type :string :doc "what to show while it is empty"}
            :value       {:type :string :doc "what it holds to begin with"}
+           :initial     {:type :source :doc "in place of :value: a source whose first value it holds to begin with"}
            :lines       {:type :number :doc "lines of text it shows: more than one, a text area (for prose, a note)"}
            :code        {:type :value  :doc "true when what is typed is code, a query, a ref or Markdown source rather than prose"}
            :source      {:type :source :doc "what it completes to as it is typed: a source's rows — the first column the value (an entity gives its ref), the second what it is called (an entity's title if absent). Of a long result (more than fifty) the field comes with the first and asks for those that fit as it is typed"}
            :strict      {:type :value  :doc "true when only one of the :source's values is accepted: what is typed must be one of them, or what exactly one of them is called (then that one is what it holds)"}
            :decides     {:type :value  :doc "true, in a sheet, when what it holds decides how another of the sheet's values is asked for (the attribute that value is of): when it changes the sheet is made again from what its fields hold (the command sheet-follow)"}}
    :provides {:value {:doc "what is typed in it (read in the browser)" :columns ["value"] :live true
-                      :rows (fn [_ {:keys [value]} _] (if (seq value) [[value]] []))}}
+                      :rows (fn [_ {:keys [value initial]} _]
+                              (let [value (or value (some-> initial rows-of ffirst option-value))]
+                                (if (seq value) [[value]] [])))}}
    ;; a field holding its text, provided under its live name
-   :prepare (fn [_ {:keys [label placeholder value as lines code source strict decides]} _]
+   :prepare (fn [_ {:keys [label placeholder value initial as lines code source strict decides]} _]
               (let [area? (and (number? lines) (> lines 1))
+                    value (or value (some-> initial rows-of ffirst option-value))
                     ;; in the order of what they are called: found as they are read
                     options (when (and source (not area?)) (views/row-options (rows-of source)))
                     ;; more than a field is sent with: it says what to ask for the

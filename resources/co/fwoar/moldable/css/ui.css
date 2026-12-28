@@ -297,6 +297,27 @@ ul.g-tree.ui-tree-views li {
   font-size: 0.8rem;
   color: var(--ink-soft);
 }
+/* how one text differs from another: struck and underlined, so that it is not colour alone */
+.ui-differences {
+  overflow-wrap: anywhere;
+}
+.ui-differences p {
+  margin: 0.2rem 0;
+  min-height: 1em;
+  white-space: pre-wrap;
+}
+.ui-differences del {
+  color: var(--ink-soft);
+}
+.ui-differences ins {
+  font-weight: 600;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+.ui-differences .ui-skipped {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
 .ui-choose select {
   font: inherit;
   font-size: 0.9rem;

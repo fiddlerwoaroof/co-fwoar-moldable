@@ -19,6 +19,10 @@
                the device saw) — or \"add\" (it only adds: a note, a reply)
      \"expect\"  what a \"set\" expected the server to hold; \"expects\", the key of the
                body that says so
+     \"sets\"    the key of the body that holds the whole of what it writes, where that is
+               one text (a value changed, a page saved); \"was\", that text as the
+               device read it, where \"expect\" is not it: what a person is shown, and
+               starts from, to settle it with what the server holds (`reconciling`)
      \"about\"   the object it is about
      \"doc\"     what it does, in a few words
      \"lays\"    what it changes of the device's copy, shown at once (`lay`):
@@ -52,7 +56,9 @@
     Redo     a refused draft goes back in the queue under the id it has: the server may
              hold an earlier sending of it, and under its id says so. (One that
              conflicted is made again as a new write, a new id, over what the server
-             said it holds: its own id is answered \"conflict\" for good.)
+             said it holds: its own id is answered \"conflict\" for good. It may be
+             made again with another text, one the person made of theirs and the
+             server's: a new write, as any.)
     Refresh  the device's copy was brought to the server's, which is done only while
              nothing is queued: what was shown of the device's own writes is the copy's now
              — of those the server's graph has: it is built some time after a write, and
@@ -94,6 +100,7 @@
   in its turn, so that nothing waits for good on a device that may not write."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.differing :as differing]
             [co.fwoar.moldable.platform :as platform]
             [co.fwoar.moldable.trace :as trace]))
 
@@ -138,6 +145,7 @@
              "kind"    "set"
              "expect"  old
              "expects" "old"
+             "sets"    "new"
              "about"   scope
              "doc"     (str "change " attr " of " scope)
              "lays"    (cond-> [{"object" scope "attr" attr "old" old "new" new}]
@@ -284,12 +292,14 @@
 
 (defn- draft
   "A write the server did not take, kept: its content, what became of it, and what the
-  server said — why, and what it holds now where it said."
+  server said — why, and what it holds now where it said (\"current\"; and, of a thing
+  written whole, the text of it now: \"currently\")."
   [write did {:strs [status body]}]
   (cond-> {"id" (get write "id") "write" write "outcome" did}
     (number? status)                               (assoc "status" status)
     (and (map? body) (string? (get body "error"))) (assoc "said" (get body "error"))
-    (and (map? body) (contains? body "current"))   (assoc "current" (get body "current") "holds" true)))
+    (and (map? body) (contains? body "current"))   (assoc "current" (get body "current") "holds" true)
+    (and (map? body) (map? (get body "currently"))) (assoc "currently" (get body "currently"))))
 
 (defn- asked
   "The outbox after the answer to its ask (`send-oldest`), and what it came to: the
@@ -401,20 +411,53 @@
   (and (or (not (contains? laid "old")) (= held old) (and (nil? held) (= "" old)))
        (or (nil? from) (some? (some #{held} from)))))
 
+(defn- will-hold
+  "What a draft's write would be made over now: what the server said it holds, or what the
+  writes still queued, which go before it, make of that."
+  [outbox {:strs [write current]}]
+  (let [lays (get write "lays")
+        same #(= (select-keys (first lays) ["object" "attr"]) (select-keys % ["object" "attr"]))]
+    (reduce (fn [held laid] (if (and laid (same laid) (over? laid held)) (get laid "new") held))
+            current (map #(first (get % "lays")) (get outbox "queue")))))
+
+(defn reconciling
+  "What a person needs to settle a draft that conflicted with what the server holds, or nil
+  where there is no one text on each side to settle (a refusal, a move, a number):
+
+    {\"was\"     the text both began from (nil where the device does not know it)
+     \"mine\"    what the write says
+     \"theirs\"  what the server holds — or will, once the writes queued have gone
+     \"text\"    the two changes put together (co.fwoar.moldable.differing/merged): where
+               to start from; mine, where both changed the same words
+     \"clashes\" those words: [[mine theirs] ...]}"
+  [outbox {:strs [write outcome holds currently] :as draft}]
+  (let [{:strs [sets expect]} write
+        blank  #(if (nil? %) "" %)
+        whole? (contains? write "was")
+        mine   (blank (get-in write ["body" sets]))
+        theirs (if whole? (get currently "text") (blank (will-hold outbox draft)))
+        was    (if whole? (get write "was") (blank expect))]
+    (when (and sets holds (= "conflict" outcome) (string? mine) (string? theirs) (or (nil? was) (string? was)))
+      (merge {"was" was "mine" mine "theirs" theirs} (differing/merged was mine theirs)))))
+
 (defn- redone
-  "A draft's write as it is made again: over what the server said it holds, where it
-  said — or what the writes still queued, which go before it, make of that."
-  [outbox {:strs [write holds current]}]
-  (let [{:strs [expects lays]} write
-        same  #(= (select-keys (first lays) ["object" "attr"]) (select-keys % ["object" "attr"]))
-        will  (when (and holds expects)
-                (reduce (fn [held laid] (if (and laid (same laid) (over? laid held)) (get laid "new") held))
-                        current (map #(first (get % "lays")) (get outbox "queue"))))]
-    (if (and holds expects)
-      (cond-> (assoc write "expect" will)
-        (map? (get write "body")) (assoc-in ["body" expects] will)
-        (seq lays)                (assoc-in ["lays" 0 "old"] will))
-      write)))
+  "A draft's write as it is made again: over what the server said it holds, where it said
+  (`will-hold`) — as it was, or setting `text`, which was made of it and of what the server
+  holds."
+  [outbox {:strs [write holds currently] :as draft} text]
+  (let [{:strs [expects lays sets]} write
+        will (when (and holds expects) (will-hold outbox draft))]
+    (cond-> write
+      (and holds expects)                    (assoc "expect" will)
+      (and holds expects (map? (get write "body"))) (assoc-in ["body" expects] will)
+      (and holds expects (seq lays))         (assoc-in ["lays" 0 "old"] will)
+      ;; (what the next conflict, if there is one, is settled from)
+      (contains? write "was")                (assoc "was" (get currently "text"))
+      (some? text)                           (assoc-in ["body" sets] text)
+      (and (some? text) (seq lays))          (assoc-in ["lays" 0 "new"] text)
+      ;; (the marks in the text are the ones the server put there, of the notes it has now)
+      (and (some? text) (contains? (get write "body") "materialized") (contains? currently "materialized"))
+      (assoc-in ["body" "materialized"] (get currently "materialized")))))
 
 (defn step
   "One step of an outbox -> {\"state\" (the outbox after) [\"keep\" (what to keep of it,
@@ -456,10 +499,14 @@
                                                     asked again at the next \"send\"; or
                                                     \"stale\", of an ask made under a
                                                     pairing the device has left
-    {\"op\" \"redo\" \"draft\" id \"id\" new-id}         a draft made again: one refused, Redo,
+    {\"op\" \"redo\" \"draft\" id \"id\" new-id [\"text\" t]}
+                                                    a draft made again: one refused, Redo,
                                                     under the id it has; one that conflicted,
                                                     Write, under the new id (\"id\" in the
-                                                    answer says which it went under)
+                                                    answer says which it went under) — with
+                                                    \"text\", setting that in place of what
+                                                    it set, where there is a text to settle
+                                                    (`reconciling`)
     {\"op\" \"discard\" \"draft\" id}                  a draft let go of
     {\"op\" \"paired\" [\"name\" name \"under\" n]}   what any other answer said of the
                                                     pairing in force (its Write-Pairing
@@ -523,6 +570,8 @@
                         others (fn [o] (update o "drafts" (fn [ds] (vec (remove #(= (get said "draft") (get % "id")) ds)))))]
                     (cond
                       (nil? found) (no "no such draft")
+                      (and (some? (get said "text")) (nil? (reconciling outbox found)))
+                      (no "there is no text of this one to settle: send it again as it is, or discard it")
                       (in-the-way outbox (get found "write"))
                       (no (declined (get found "write") (in-the-way outbox (get found "write"))))
                       ;; refused: the same write under the same id — the server may hold an
@@ -533,7 +582,7 @@
                                 {"did" "queued" "id" (get found "id")}))
                       (not (and (string? id) (seq id)))  (no "a write is handed in with its id")
                       (contains? (ids outbox) id)        (no "that id is another write's")
-                      :else (sent (queue (others outbox) id (redone outbox found) true) {"did" "queued" "id" id})))
+                      :else (sent (queue (others outbox) id (redone outbox found (get said "text")) true) {"did" "queued" "id" id})))
       "discard"   (if (some #(= (get said "draft") (get % "id")) (get outbox "drafts"))
                     (out (update outbox "drafts" (fn [ds] (vec (remove #(= (get said "draft") (get % "id")) ds))))
                          {"did" "discarded"})

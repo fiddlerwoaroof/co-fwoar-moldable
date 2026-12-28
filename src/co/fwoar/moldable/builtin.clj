@@ -26,7 +26,8 @@
   object-chooser (another object: an attribute that holds one), files-chooser (files
   given to a command: the :files gadget) and kind-chooser (a kind of value some view
   edits: what an :acceptor asks for) and outbox-draft-chooser (a draft of the outbox's:
-  which one); and object-moves, the moves an object may make
+  which one); outbox-conflict and outbox-unmade, what a draft is shown as, and
+  outbox-settle, the sheet two changes of one text are put together in; and object-moves, the moves an object may make
   from what it holds now (its attributes' :graph/moves), a button each, and move-values,
   the sheet a move that asks for a value asks in. An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
@@ -61,6 +62,8 @@
                               "object-moves" "move-values"
                               ;; how a kind of value is edited, wherever one is asked for
                               "text-editor" "object-chooser" "files-chooser" "kind-chooser"
-                              "outbox-draft-chooser"]
+                              "outbox-draft-chooser"
+                              ;; a change the server did not take: shown, and settled with what it holds
+                              "outbox-conflict" "outbox-unmade" "outbox-settle"]
                            :let [t (text (str "components/" n ".edn"))] :when t]
                        [n t])))

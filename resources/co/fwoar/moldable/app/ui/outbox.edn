@@ -6,13 +6,19 @@
 ;; (outbox/lay: [_ :moldable/draft id]), and the commands ask that. (Not {:shows …}: that
 ;; asks what the document's layout names, which is the same with a draft and with none.)
 {:ui/title "Waiting to be sent"
- :ui/doc   "The changes this device has made that the server has not answered for — the oldest first: they are sent in that order as soon as the server is there — and the changes the server did not take, kept as drafts with what it said. Send a draft again or discard it."
- :ui/exemplifies [:outbox :outbox-draft-chooser]
+ :ui/doc   "The changes this device has made that the server has not answered for — the oldest first: they are sent in that order as soon as the server is there — and the changes the server did not take, kept as drafts with what it said. Where a text was changed on both sides the two are shown, to be put together; any draft can be sent again as it is, or let go of."
+ :ui/exemplifies [:outbox :outbox-draft-chooser :outbox-conflict :outbox-unmade :outbox-settle :differences]
  :ui/sources {:says    {:from :box :relation :says}
               :pending {:from :box :relation :pending}
-              :drafts  {:from :box :relation :drafts}}
+              :conflicts {:from :box :relation :conflicts}
+              :unmade  {:from :box :relation :unmade}}
  :ui/commands
- {:send-again {:doc  "Send again a change the server did not take: one it refused as it was, one that conflicted over what the server said it holds"
+ {:settle     {:doc  "Put together a change of yours and the server's, both of one text, and send that"
+               :args [[:draft :any "outbox-draft"] [:text :any "text"]]
+               :when {:query [:find ?d . :where [?d :moldable/draft _]]
+                      :enabled-by "There is nothing to settle: the server took every change this device made. One that met another is kept here as a draft."}
+               :do   [[:outbox-settle :draft :text]]}
+  :send-again {:doc  "Send again a change the server did not take: one it refused as it was, one that conflicted over what the server said it holds"
                :args [[:draft :any "outbox-draft"]]
                :when {:query [:find ?d . :where [?d :moldable/draft _]]
                       :enabled-by "There is nothing to send again: the server took every change this device made. One it does not take is kept here as a draft."}
@@ -27,8 +33,5 @@
   [:outbox {:as :box}]
   [:text {:source :says}]
   [:table {:source :pending :title "Waiting to be sent" :columns ["change" "of" "state"]}]
-  [:table {:source :drafts :title "Not made: kept as drafts"
-           :columns ["change" "of" "outcome" "expected" "the server holds" "the server said"]}]
-  [:actions
-   [:button {:command [:send-again] :label "Send one again…"}]
-   [:button {:command [:discard] :label "Discard one…"}]]]}
+  [:tiles {:source :conflicts :presents :outbox-conflict :view "outbox-conflict" :size "large"}]
+  [:tiles {:source :unmade :presents :outbox-unmade :view "outbox-unmade" :size "large"}]]}

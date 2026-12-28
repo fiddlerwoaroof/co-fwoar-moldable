@@ -43,7 +43,7 @@
   (testing "a change: the object its scope, the body naming no entity"
     (is (= {"route" "change" "headers" {"Moldable-Scope" "task:1"}
             "body" {"attr" ":task/status" "old" "open" "new" "doing"}
-            "kind" "set" "expect" "open" "expects" "old" "about" "task:1"
+            "kind" "set" "expect" "open" "expects" "old" "sets" "new" "about" "task:1"
             "doc" "change :task/status of task:1"
             "lays" [{"object" "task:1" "attr" ":task/status" "old" "open" "new" "doing"}]}
            (change "task:1" "open" "doing")))
@@ -228,6 +228,70 @@
       (is (= "refused" (get (outbox/step state {"op" "discard" "draft" "nope"}) "did"))))
     (testing "an answer does not take a draft away"
       (is (= state (get (outbox/step state {"op" "answer" "id" "w1" "status" 200 "outcome" "applied"}) "state"))))))
+
+(defn- conflicted
+  "The outbox after `write` (as w1) met `said`, a conflict's body."
+  [write said]
+  (first (steps unnamed [{"op" "write" "id" "w1" "write" write}
+                         {"op" "answer" "id" "w1" "status" 409 "outcome" "conflict" "body" said}])))
+
+(defn- settling [state] (outbox/reconciling state (first (get state "drafts"))))
+
+(deftest a-conflict-of-two-texts-is-settled
+  (testing "a value: what each made of what both began from, and the two put together"
+    (let [state (conflicted (outbox/request ["change" "task:1" ":task/detail" "call the baker" "call the good baker"])
+                            {"current" "call the baker today"})]
+      (is (= {"was" "call the baker" "mine" "call the good baker" "theirs" "call the baker today"
+              "text" "call the good baker today" "clashes" []}
+             (settling state)))
+      (let [[out events] (traced #(outbox/step state {"op" "redo" "draft" "w1" "id" "w2" "text" "call the good baker today"}))
+            again        (first (get-in out ["state" "queue"]))]
+        (is (= {"attr" ":task/detail" "old" "call the baker today" "new" "call the good baker today"} (get again "body"))
+            "over what the server said it holds, never blind")
+        (is (= [{"object" "task:1" "attr" ":task/detail" "old" "call the baker today" "new" "call the good baker today"}] (get again "lays"))
+            "and shown so")
+        (is (= [] (get-in out ["state" "drafts"])))
+        (is (= {:act "Write" :c "c1" :id "w2" :kind "set" :expect "call the baker today" :val "call the good baker today" :redo true}
+               (first events)))
+        (testing "and met by another change, it is settled from there"
+          (is (= {"was" "call the baker today" "mine" "call the good baker today" "theirs" "no" "text" "call the good baker today"}
+                 (dissoc (settling (get (outbox/step (get out "state") {"op" "answer" "id" "w2" "status" 409 "outcome" "conflict" "body" {"current" "no"}}) "state"))
+                         "clashes")))))))
+  (testing "both changed the same words: mine stands in the text, and the clash is said"
+    (is (= {"text" "red" "clashes" [["red" "blue"]]}
+           (select-keys (settling (conflicted (outbox/request ["change" "task:1" ":task/colour" "grey" "red"]) {"current" "blue"}))
+                        ["text" "clashes"]))))
+  (testing "taken away, and nothing there: empty texts"
+    (is (= {"was" "" "mine" "a" "theirs" "b"}
+           (select-keys (settling (conflicted (outbox/request ["change" "task:1" ":task/detail" nil "a"]) {"current" "b"})) ["was" "mine" "theirs"]))))
+  (testing "a thing written whole: the server says its text beside its version"
+    (let [write (fn [base] {"route" "save" "body" {"text" "one\nTWO" "at" 1 "materialized" ["n"]} "kind" "set" "expect" 1
+                            "expects" "at" "sets" "text" "was" base "replaces" "p"})
+          now   {"current" 2 "currently" {"text" "ONE\ntwo" "materialized" ["n" "m"]}}
+          state (conflicted (write "one\ntwo") now)
+          redo  (fn [state said] (first (get-in (outbox/step state (merge {"op" "redo" "draft" "w1" "id" "w2"} said)) ["state" "queue"])))]
+      (is (= {"was" "one\ntwo" "mine" "one\nTWO" "theirs" "ONE\ntwo" "text" "ONE\nTWO" "clashes" []} (settling state)))
+      (is (= {"text" "ONE\nTWO" "at" 2 "materialized" ["n" "m"]} (get (redo state {"text" "ONE\nTWO"}) "body")))
+      (is (= "ONE\ntwo" (get (redo state {"text" "ONE\nTWO"}) "was")))
+      (is (= {"text" "one\nTWO" "at" 2 "materialized" ["n"]} (get (redo state {}) "body")) "as it is: over the version there is now")
+      (testing "not knowing what it was read as, the whole is a clash"
+        (is (= {"was" nil "text" "one\nTWO" "clashes" [["one\nTWO" "ONE\ntwo"]]}
+               (select-keys (settling (conflicted (write nil) now)) ["was" "text" "clashes"]))))
+      (testing "and not told what it is now, there is nothing to settle"
+        (is (nil? (settling (conflicted (write "one\ntwo") {})))))))
+  (testing "no text to settle: a refusal, a number, a note — and no text is sent for one"
+    (doseq [[write said] [[(outbox/request ["change" "ada" ":person/born" 1815 1816]) {"current" 1820}]
+                          [(note "task:1" "hello") {}]
+                          [(change "task:1" "open" "doing") {}]]
+            :let [state (conflicted write said)
+                  out   (outbox/step state {"op" "redo" "draft" "w1" "id" "w2" "text" "x"})]]
+      (is (nil? (settling state)))
+      (is (= "refused" (get out "did")))
+      (is (= state (get out "state"))))
+    (let [[state] (steps unnamed [{"op" "write" "id" "w1" "write" (change "task:1" "open" "doing")}
+                                  {"op" "answer" "id" "w1" "status" 403 "outcome" "refused" "body" {"current" "waiting"}}])]
+      (is (nil? (settling state)) "the server may hold an earlier sending under its id: it says what it said")
+      (is (= "refused" (get (outbox/step state {"op" "redo" "draft" "w1" "id" "w2" "text" "x"}) "did"))))))
 
 (deftest what-became-of-a-write-is-taken-wherever-it-stands-in-the-queue
   ;; given up on, refused when sent again, made again behind another — and then the first
