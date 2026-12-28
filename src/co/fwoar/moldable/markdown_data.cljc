@@ -44,10 +44,16 @@
                                 (let [n     (count x)
                                       p     (when present (present x))
                                       attrs (cond-> (value (nth x 1)) p (assoc "presentation" (value p)))]
-                                  (loop [k 2 out (transient [(name (nth x 0)) attrs])]
-                                    (if (< k n)
-                                      (recur (inc k) (conj! out (value (nth x k))))
-                                      (persistent! out)))))
+                                  ;; (made in an array, and the vector made of it: a
+                                  ;; transient costs more than a small node holds)
+                                  (let [out (object-array n)]
+                                    (aset out 0 (name (nth x 0)))
+                                    (aset out 1 attrs)
+                                    (loop [k 2]
+                                      (when (< k n)
+                                        (aset out k (value (nth x k)))
+                                        (recur (inc k))))
+                                    (vec out))))
                (map? x)     (if (zero? (count x))
                               no-attributes
                               (persistent-sorted x))
