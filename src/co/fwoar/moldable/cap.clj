@@ -210,11 +210,21 @@
     (encode keeper {:id id :caveats (vec caveats)
                     :sig (hex (reduce hmac (hmac root id) caveats))})))
 
+(defn- written-signature?
+  "Is `sig` text as a signature is written (`hex`): pairs of lower-case hexadecimal
+  digits? `unhex` would read more — a sign, another script's digits, an upper-case
+  digit — and drop an odd character, so one signature would have many texts."
+  [sig]
+  (and (string? sig) (some? (re-matches #"(?:[0-9a-f]{2})*" sig))))
+
 (defn attenuate
   "The token narrowed by further caveats. Needs no secret: the new signature is
-  derived from the one the token carries."
+  derived from the one the token carries — which must be written as a signature is
+  (a token narrowed from one whose signature is some other text of the same bytes would
+  be a sound token made of one that is refused)."
   [keeper token caveats]
   (let [t (or (decode keeper token) (fail "not a capability token"))]
+    (when-not (written-signature? (:sig t)) (fail "not a capability token"))
     (run! check-caveat-text caveats)
     (encode keeper (-> t
                 (update :caveats into caveats)
@@ -278,9 +288,12 @@
   [{:keys [secret revoked]} {:keys [id caveats sig]}]
   (let [^bytes root (secret)]
     (and (not (contains? (revoked) id))
-         ;; a signature is written one way: pairs of hexadecimal digits (unhex would
-         ;; read a sign, another script's digits, and drop an odd character)
-         (some? (re-matches #"(?:[0-9a-fA-F]{2})*" sig))
+         ;; a signature is written one way, as the keeper writes it (`hex`): pairs of
+         ;; lower-case hexadecimal digits (unhex would read a sign, another script's
+         ;; digits, an upper-case digit, and drop an odd character) — so a token has
+         ;; one text, and what names a token by its text (a revocation, a log, a
+         ;; cache's key) names every text that would be let in
+         (written-signature? sig)
          (MessageDigest/isEqual (reduce hmac (hmac root id) caveats)
                                 (try (unhex sig) (catch Exception _ (byte-array 0)))))))
 
