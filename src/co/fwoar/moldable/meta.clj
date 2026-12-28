@@ -22,6 +22,10 @@
     :moldable/required   of a view or component: the props it must be given
     :moldable/needs      of a component: the capabilities it is granted
     :moldable/command    of a view: the commands of its own (its :commands)
+    :moldable/draft      a change a device made that the server did not take, kept in
+                         its outbox: the write's id. Not part of the UI and never in a
+                         store — laid over the graph a device draws
+                         (co.fwoar.moldable.outbox/lay), for the commands that need one
 
   `schema` is those attributes, for an application to add to its own; and
   `transaction` what there is, read from the store and the registries, for it
@@ -74,7 +78,8 @@
      ":moldable/effect" (a "Of a command: an effect it performs."
                            ":db/cardinality" ":db.cardinality/many")
      ":moldable/translator" (a "Of a document or command: a translator binding (from gesture -> command)."
-                               ":db/cardinality" ":db.cardinality/many"))))
+                               ":db/cardinality" ":db.cardinality/many")
+     ":moldable/draft" (a "A change a device made that the server did not take, kept in its outbox as a draft: the write's id. Laid over the graph that device draws, never written to a store."))))
 
 (def kinds "The kinds of thing described." ["document" "view" "component" "command" "capability"])
 

@@ -1,0 +1,34 @@
+;; What this device has changed and the server has not yet answered for, and what the
+;; server did not take: the device's outbox (co.fwoar.moldable.outbox), read through the
+;; invisible component that provides it. Shown at /ui/outbox. In a browser nothing waits:
+;; a change made there is sent as it is made. What is done with a draft applies while
+;; there is one: whoever draws over an outbox lays its drafts over the graph it draws
+;; (outbox/lay: [_ :moldable/draft id]), and the commands ask that. (Not {:shows …}: that
+;; asks what the document's layout names, which is the same with a draft and with none.)
+{:ui/title "Waiting to be sent"
+ :ui/doc   "The changes this device has made that the server has not answered for — the oldest first: they are sent in that order as soon as the server is there — and the changes the server did not take, kept as drafts with what it said. Send a draft again or discard it."
+ :ui/exemplifies [:outbox :outbox-draft-chooser]
+ :ui/sources {:says    {:from :box :relation :says}
+              :pending {:from :box :relation :pending}
+              :drafts  {:from :box :relation :drafts}}
+ :ui/commands
+ {:send-again {:doc  "Send again a change the server did not take: one it refused as it was, one that conflicted over what the server said it holds"
+               :args [[:draft :any "outbox-draft"]]
+               :when {:query [:find ?d . :where [?d :moldable/draft _]]
+                      :enabled-by "There is nothing to send again: the server took every change this device made. One it does not take is kept here as a draft."}
+               :do   [[:outbox-redo :draft]]}
+  :discard    {:doc  "Discard a change the server did not take: it will not be made"
+               :args [[:draft :any "outbox-draft"]]
+               :when {:query [:find ?d . :where [?d :moldable/draft _]]
+                      :enabled-by "There is nothing to discard: the server took every change this device made. One it does not take is kept here as a draft."}
+               :do   [[:outbox-discard :draft]]}}
+ :ui/layout
+ [:stack
+  [:outbox {:as :box}]
+  [:text {:source :says}]
+  [:table {:source :pending :title "Waiting to be sent" :columns ["change" "of" "state"]}]
+  [:table {:source :drafts :title "Not made: kept as drafts"
+           :columns ["change" "of" "outcome" "expected" "the server holds" "the server said"]}]
+  [:actions
+   [:button {:command [:send-again] :label "Send one again…"}]
+   [:button {:command [:discard] :label "Discard one…"}]]]}

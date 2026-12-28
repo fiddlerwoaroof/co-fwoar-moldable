@@ -119,8 +119,12 @@
   Where the attribute declares its moves the change must be one of them, and a move
   that asks for a value is given it in `with` ({\":attr\" value}: :with, the
   value asked for set with the move; {} where it asks for none).
-  `ident` is the attribute an object's id is held in. Nothing is written."
-  [db schema ident scope {:strs [attr old new with]}]
+  `ident` is the attribute an object's id is held in. Nothing is written.
+  `holds`, where given, is (fn [attr]) -> [value]: what the object holds of the
+  attribute now where the application writes it (nil: ask the graph). A graph that is
+  built again after each change is behind until it is: a change that follows another
+  at once is compared with what is held, and laid over the graph as that makes it."
+  [db schema ident scope {:strs [attr old new with]} & [holds]]
   (when-not scope (refuse 400 "a change names the object it is scoped to (the " scope-header " header)"))
   (let [a    (attr-name attr)
         spec (get schema a)
@@ -136,7 +140,13 @@
       (refuse 400 a " is one of " (str/join ", " (get spec ":graph/values")) ", not " (shown new)))
     (let [eid (d/entid db [ident scope])]
       (when-not eid (refuse 404 "no object " scope))
-      (let [current (get (d/entity db eid) k)
+      (let [built   (get (d/entity db eid) k)
+            current (if-let [[v] (when holds (holds a))] v built)
+            db      (if (= current built)
+                      db
+                      (d/db-with db (cond-> []
+                                      (some? built)   (conj [:db/retract eid k built])
+                                      (some? current) (conj [:db/add eid k current]))))
             ;; an object that holds nothing is changed from the empty text as from
             ;; nothing: a view that edits in place shows both alike (:edit)
             old     (if (and (nil? current) (= "" old)) nil old)
@@ -181,6 +191,6 @@
   "Check a change (`checked`) and have the application write it: `write` is
   (fn [{:keys [ref eid attr old new with]}]), and what it answers is answered. The
   writer makes the change last — under its own lock, comparing again where what
-  it writes to can change beneath it."
-  [db schema ident scope body write]
-  (write (checked db schema ident scope body)))
+  it writes to can change beneath it. `holds` is `checked`'s."
+  [db schema ident scope body write & [holds]]
+  (write (checked db schema ident scope body holds)))

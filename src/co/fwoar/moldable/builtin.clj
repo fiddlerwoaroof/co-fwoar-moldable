@@ -13,6 +13,9 @@
     uis      the list of UIs (what /ui shows): each document in brief, the ways to a
              new one, the components and views with the examples of each
     layout   the ways a document is laid out, each used once
+    outbox   what a device has changed and the server has not answered for, and the
+             changes it did not take, kept as drafts to send again or discard
+             (co.fwoar.moldable.outbox-view; in a browser nothing waits)
     designer the designer's frame, drawn in the browser around the working copy
              (internal: co.fwoar.moldable.designer draws it with the state it holds)
 
@@ -22,19 +25,22 @@
   value is edited (:edits), text-editor (prose: an attribute whose role is text) and
   object-chooser (another object: an attribute that holds one), files-chooser (files
   given to a command: the :files gadget) and kind-chooser (a kind of value some view
-  edits: what an :acceptor asks for); and object-moves, the moves an object may make
+  edits: what an :acceptor asks for) and outbox-draft-chooser (a draft of the outbox's:
+  which one); and object-moves, the moves an object may make
   from what it holds now (its attributes' :graph/moves), a button each, and move-values,
   the sheet a move that asks for a value asks in. An application
   gives them to its store (co.fwoar.moldable.store/configure!: :builtin,
   :builtin-components); one of its own by the same name takes a document's
   place, and a view of its own that presents the same type under the same title
   takes a view's."
-  (:require [clojure.java.io :as io]))
+  (:require [clojure.java.io :as io]
+            ;; (the outbox's component, which the document `outbox` is made of)
+            [co.fwoar.moldable.outbox-view]))
 
 (defn- text [path] (some-> (io/resource (str "co/fwoar/moldable/app/ui/" path)) (slurp :encoding "UTF-8")))
 
 (defn documents "The documents the framework comes with -> {name EDN-text}." []
-  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "uis" "layout" "designer"]
+  (into (sorted-map) (for [n ["browse" "describe" "inspect" "query" "facts" "schema" "import" "moldable" "uis" "layout" "outbox" "designer"]
                            :let [t (text (str n ".edn"))] :when t]
                        [n t])))
 
@@ -54,6 +60,7 @@
                               ;; what an object may do from where it stands: its attributes' moves
                               "object-moves" "move-values"
                               ;; how a kind of value is edited, wherever one is asked for
-                              "text-editor" "object-chooser" "files-chooser" "kind-chooser"]
+                              "text-editor" "object-chooser" "files-chooser" "kind-chooser"
+                              "outbox-draft-chooser"]
                            :let [t (text (str "components/" n ".edn"))] :when t]
                        [n t])))

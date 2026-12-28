@@ -1,0 +1,14 @@
+;; Which of the changes the server did not take: what a command that sends one again or
+;; discards it asks for (its argument says it holds an "outbox-draft"). A menu of the
+;; drafts the device keeps (the :outbox component's :choices), each said as the outbox
+;; says it; the value is the draft's id.
+{:doc     "a change this device made that the server did not take, kept as a draft: which one"
+ :edits   "outbox-draft"
+ :title   "Draft"
+ :props   {:value {:type :string :doc "the draft as it stands: its id"}}
+ :value   :chosen
+ :sources {:drafts {:from :box :relation :choices}
+           :chosen {:from :pick :relation :value}}
+ :layout  [:stack
+           [:outbox {:as :box}]
+           [:menu {:as :pick :source :drafts :label "Draft"}]]}
