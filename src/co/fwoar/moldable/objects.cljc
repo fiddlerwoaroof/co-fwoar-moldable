@@ -7,6 +7,7 @@
   both draw the same thing."
   (:require [clojure.string :as str]
             [co.fwoar.moldable.db :as d]
+            [co.fwoar.moldable.graph :as g]
             [co.fwoar.moldable.platform :as platform]))
 
 (defn form-encode
@@ -58,7 +59,7 @@
    :entid         (fn [db ref] (d/entid db [:object/id ref]))
    :object?       (fn [db eid] (some? (:object/id (d/entity db eid))))
    :describe      describe
-   :primary-type  (fn [db eid] (or (:object/type (d/entity db eid)) "entity"))
+   :primary-type  (fn [db e] (or (:object/type (g/entity db e)) "entity"))
    :href          (fn [ref] (str "/ui/inspect?path=" (form-encode ref)))
    :link-attr     :object/links
    :explorer-href (fn [src inputs _view]

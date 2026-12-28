@@ -27,22 +27,40 @@
   "A node: a tag and its attributes (the engine always gives a node both), so a
   vector of keywords (a document's `:finish`) is not one."
   [x]
-  (and (vector? x) (keyword? (first x)) (map? (second x))))
+  (and (vector? x) (>= (count x) 2) (keyword? (nth x 0)) (map? (nth x 1))))
+
+(def ^:private no-attributes (sorted-map))
 
 (defn data
   "A parsed tree (or any node of one) as plain data (see the namespace)."
   ([tree] (data tree nil))
   ([tree {resolve :node present :presentation}]
+   ;; (a tree of a long page has tens of thousands of nodes and texts, each met
+   ;; here once: a text is asked about first, and nothing is made but what is given)
    (letfn [(value [x]
              (cond
+               (string? x)  x
                (node? x)    (or (when resolve (resolve x))
-                                (let [[tag attrs & children] x
-                                      p (when present (present x))]
-                                  (into [(name tag) (cond-> (value attrs) p (assoc "presentation" (value p)))]
-                                        (map value) children)))
-               (map? x)     (into (sorted-map) (map (fn [[k v]] [(name k) (value v)])) x)
+                                (let [n     (count x)
+                                      p     (when present (present x))
+                                      attrs (cond-> (value (nth x 1)) p (assoc "presentation" (value p)))
+                                      ;; (made in an array, and the vector made of it: a
+                                      ;; transient costs more than a small node holds)
+                                      out   (object-array n)]
+                                  (aset out 0 (name (nth x 0)))
+                                  (aset out 1 attrs)
+                                  (loop [k 2]
+                                    (when (< k n)
+                                      (aset out k (value (nth x k)))
+                                      (recur (inc k))))
+                                  (vec out)))
+               (map? x)     (if (zero? (count x))
+                              no-attributes
+                              (persistent-sorted x))
                (keyword? x) (name x)
                (set? x)     (vec (sort (map value x)))
                (sequential? x) (mapv value x)
-               :else x))]
+               :else x))
+           (persistent-sorted [m]
+             (reduce-kv (fn [out k v] (assoc out (name k) (value v))) no-attributes m))]
      (value tree))))
