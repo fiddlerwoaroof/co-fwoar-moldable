@@ -309,3 +309,37 @@
     (and (= 410 status) (not= "follow" route)) "reopen"
     (contains? #{400 401 403 404 410} status) "unfollow"
     :else "again"))
+
+(def ^{:doc "The first wait before a lost stream is opened again, in milliseconds."} reopen-base 1000)
+(def ^{:doc "The longest wait before a lost stream is opened again, in milliseconds."} reopen-cap 30000)
+
+(defn reopen-wait
+  "How long to wait before the `attempt`th try (0, 1, …) at opening again a stream that
+  was lost, in milliseconds: full jitter — a wait drawn evenly from [0, base·2^attempt),
+  the bound capped at `reopen-cap`. `random` is (fn []) -> a number in [0, 1) (the
+  platform's, or a test's). Every page a server had streams to loses them together
+  when it restarts or the network goes; with a wait drawn from the whole of the bound
+  they come back spread over it, not in waves at each doubling, and the bound still
+  doubles, so a server that is down long is asked rarely (facts#8fc2b25f)."
+  [attempt random]
+  (let [bound (min reopen-cap (* reopen-base (reduce * 1 (repeat (min attempt 16) 2))))]
+    (long (* bound (random)))))
+
+(defn stream-lost
+  "What a client does when its stream failed or ended -> {\"do\" \"unfollow\"} (the server
+  refused it: say so beside its views, and ask no more), or {\"do\" \"again\" \"wait\" ms
+  \"attempt\" n} (open it again after `wait`; `attempt` is what to give the next loss).
+  `lost`: \"status\" (what the server answered as it was opened, where it answered one
+  that is not ok; nil where it failed on the way — a connection lost, a host not
+  reached — or where it ended), \"opened\" (it had said its id), \"ended\" (the server
+  ended it, rather than its failing), \"attempt\" (the tries since a stream last
+  opened; 0 where one has just been open). A refusal is what `stream-refused` says
+  for opening it (400, 401, 403, 404, 410); any other status (a 5xx: the server could
+  not answer now) and a failure on the way are tried again, as is a stream that ended
+  before it opened; one the server ended once open is opened again at once."
+  [{:strs [status opened ended attempt]} random]
+  (let [attempt (or attempt 0)]
+    (cond
+      (and status (= "unfollow" (stream-refused "follow" status))) {"do" "unfollow"}
+      (and ended opened) {"do" "again" "wait" 0 "attempt" 0}
+      :else {"do" "again" "wait" (reopen-wait attempt random) "attempt" (inc attempt)})))

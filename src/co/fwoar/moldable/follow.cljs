@@ -11,12 +11,15 @@
   the views that follow it: each has its body drawn again from what came, by the drawer
   of its kind (`drawer!`), by its difference from the last drawing
   (co.fwoar.moldable.dom/draw!), so nothing else of the UI is drawn again. A stream that
-  ends, or drops once open, is opened again with all that is followed; one the server
-  has forgotten (410) too.
+  the server ends once open is opened again at once with all that is followed; one the
+  server has forgotten (410) too. One lost — the connection gone, whether or not it had
+  opened, or the server unable to answer (5xx) — is opened again after a wait of full
+  jitter that doubles, from a second to thirty, and is a second again once one opens
+  (progress/stream-lost, facts#8fc2b25f); meanwhile its views stay as they were drawn.
 
-  A host that has no such stream (it answers 404), or one that refuses it, leaves the
-  view as it was drawn and says so beside its body — not followed, and why — rather than
-  showing it as if it were kept current (`unfollowed!`).
+  A host that has no such stream (it answers 404), or one that refuses it (401, 403),
+  leaves the view as it was drawn and says so beside its body — not followed, and why —
+  rather than showing it as if it were kept current (`unfollowed!`).
 
   This is what a UI showing work going on in the background does: it is watched,
   not read, so it changes as the work goes on — and only it (facts#7ac442e1,
@@ -50,9 +53,9 @@
   followed (atom {}))
 
 (defonce ^{:private true :doc "The page's one stream: {:stream (its id, once it said it) :held (the keys the
-  server carries) :opening :token (whose events are heard) :handle (to end it) :wait (before it is opened
-  again after it dropped)}."}
-  link (atom {:held [] :opening false :wait 1000}))
+  server carries) :opening :token (whose events are heard) :handle (to end it) :attempt (the tries at
+  opening it since one last opened: progress/stream-lost's) :timer (the wait before it is opened again)}."}
+  link (atom {:held [] :opening false :attempt 0}))
 
 (defn- draw-from!
   "Each view drawing the followed source `key` drawn again from `payload`."
@@ -113,6 +116,20 @@
   (some-> @link :handle :abort (apply []))
   (swap! link assoc :stream nil :held [] :opening false :token nil :handle nil))
 
+(defn- lost!
+  "The page's stream failed or ended (`lost`, as progress/stream-lost reads it, less the
+  tries): dropped, and opened again after the wait that says — or, refused, its sources
+  `keys*` are not followed (`message`, why)."
+  [keys* message lost]
+  (let [{what "do" wait "wait" attempt "attempt"} (progress/stream-lost (assoc lost "attempt" (:attempt @link)) js/Math.random)]
+    (dropped!)
+    (some-> (:timer @link) js/clearTimeout)
+    (if (= "unfollow" what)
+      (do (swap! link assoc :timer nil)
+          (off! keys* message))
+      (swap! link assoc :attempt attempt
+             :timer (js/setTimeout #(do (swap! link assoc :timer nil) (reconcile!)) wait)))))
+
 (defn- open!
   "Open the page's stream, asking for the sources of `body` ({sources})."
   [body]
@@ -126,24 +143,19 @@
                           (when (mine?)
                             (let [{what "do" stream "stream" k "key"} (progress/stream-event ev)]
                               (case what
-                                "opened" (do (swap! link assoc :stream stream :opening false :wait 1000)
+                                "opened" (do (swap! link assoc :stream stream :opening false :attempt 0)
                                              (reconcile!))
                                 "route"  (when (and (contains? @followed k) (contains? ev "rows"))
                                            (swap! followed assoc-in [k :last] ev)
                                            (draw-from! k ev))
                                 nil))))
-                        ;; (a stream the server ends is opened again at once; one that drops once
-                        ;; open, after a wait that doubles; one refused as it is opened is not,
-                        ;; and the views say so)
-                        {:on-end #(when (mine?) (dropped!) (reconcile!))
-                         :on-error (fn [message]
+                        ;; (what follows a stream that ended or failed is progress/stream-lost's: one
+                        ;; refused is not opened again, and the views say so; any other is)
+                        {:on-end #(when (mine?)
+                                    (lost! keys* nil {"opened" (some? (:stream @link)) "ended" true}))
+                         :on-error (fn [message status]
                                      (when (mine?)
-                                       (let [was (:stream @link) wait (:wait @link)]
-                                         (dropped!)
-                                         (if was
-                                           (do (swap! link assoc :wait (min 30000 (* 2 wait)))
-                                               (js/setTimeout reconcile! wait))
-                                           (off! keys* message)))))}))))
+                                       (lost! keys* message {"opened" (some? (:stream @link)) "status" status})))}))))
 
 (defn- ask!
   "Send a request against the stream (`route`, `body`) and act on its answer."

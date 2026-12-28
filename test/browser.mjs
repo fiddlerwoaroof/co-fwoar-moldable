@@ -5,7 +5,7 @@
 import { browser } from "./cdp.mjs";
 
 const base = process.argv[2];
-const { page, goto, waitsRunOut, close } = await browser({ base, window: "1400,1000", profile: "moldable-e2e-" });
+const { send, page, goto, waitsRunOut, close } = await browser({ base, window: "1400,1000", profile: "moldable-e2e-" });
 
 let passed = 0, failed = 0, stopped = 0;
 function check(name, got, want) {
@@ -1015,6 +1015,43 @@ try {
       return [!!note, note && /^not followed: this server does not keep it current/.test(note.textContent),
               !!document.querySelector(".ui-root [data-view=table][data-follow-off]")]`),
     [true, true, true]);
+  // the stream lost before it opened is opened again, after a wait that grows (full
+  // jitter: co.fwoar.moldable.progress/stream-lost, facts#8fc2b25f); one refused is not.
+  // (the page's fetch is stubbed before its script runs, so its first opening is the
+  // one that fails)
+  const stubFollow = async (answers) => (await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const answers = ${answers}, real = window.fetch;
+      window.__followTries = 0;
+      window.fetch = (u, o) => {
+        if (new URL(String(u), location.href).pathname !== "/api/follow") return real(u, o);
+        const a = answers[window.__followTries++];
+        return a === "lost" ? Promise.reject(new TypeError("Failed to fetch"))
+          : a ? Promise.resolve(new Response("{}", { status: a })) : real(u, o);
+      };
+    })()` })).result.identifier;
+  const unstub = (identifier) => send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  let stub = await stubFollow(`["lost", 503]`);
+  await goto("/ui/chores");
+  check("a stream lost before it opened, then answered 503, is opened again, and the view follows: a fact asserted then is drawn, and nothing says it is not followed",
+    await page(`const fig = await until(() => document.querySelector(".ui-root [data-view=table][data-follow]"));
+      const titles = () => [...fig.querySelectorAll("tbody tr")].map((r) => r.textContent.trim()).sort();
+      const tried = await until(() => window.__followTries >= 3 && window.__followTries);
+      await idle();
+      const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+      await post("/api/facts", { assert: { ref: "chore:3", attr: ":object/type", value: "chore" } });
+      await post("/api/facts", { assert: { ref: "chore:3", attr: ":object/title", value: "mop" } });
+      const came = await until(() => titles().includes("mop"));
+      return [tried, !!came, !document.querySelector(".ui-root .ui-follow-off"), !document.querySelector(".ui-root [data-follow-off]")]`),
+    [3, true, true, true]);
+  await unstub(stub);
+  stub = await stubFollow(`[403]`);
+  await goto("/ui/chores");
+  check("a stream refused as it is opened (403) is not opened again: the view says it is not followed, and why",
+    await page(`const note = await until(() => document.querySelector(".ui-root [data-view=table][data-follow] .ui-follow-off"));
+      await new Promise((r) => setTimeout(r, 2500));
+      return [!!note, note && note.textContent, window.__followTries]`),
+    [true, "not followed: server returned 403 — what is shown is as it was drawn", 1]);
+  await unstub(stub);
 } catch (e) {
   failed++;
   stopped = e.unanswered ? 3 : 1;
