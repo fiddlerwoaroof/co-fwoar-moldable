@@ -16,6 +16,7 @@
             [co.fwoar.moldable.markdown-presentations :as markdown-presentations]
             [co.fwoar.moldable.models :as models]
             [co.fwoar.moldable.objects]
+            [co.fwoar.moldable.openai :as openai]
             [co.fwoar.moldable.plugin :as plugin]
             [co.fwoar.moldable.progress :as progress]
             [co.fwoar.moldable.prompt :as prompt]
@@ -4668,3 +4669,38 @@
     (is (= #{"edit"} (interact/hidden env #{"save" "try"})))
     (is (= #{"edit" "try"} (interact/hidden env #{"try"} ["try"])))
     (is (= #{"edit"} (interact/hidden env #{} ["try"])))))
+
+(deftest openai-tool-call-deltas-get-distinct-indices
+  (let [stream (fn [chunks]
+                 (second (reduce (fn [[st acc] batch]
+                                   (let [[st' norm] (openai/normalize-tool-call-deltas st batch)]
+                                     [st' (into acc norm)]))
+                                 [{} []]
+                                 chunks)))]
+    (testing "standard OpenAI chunked parallel calls preserve their indices"
+      (let [out (stream [[{"index" 0 "id" "call_a" "function" {"name" "search_wiki" "arguments" ""}}]
+                         [{"index" 0 "function" {"arguments" "{\"query\":\"law\"}"}}]
+                         [{"index" 1 "id" "call_b" "function" {"name" "read_page" "arguments" ""}}]
+                         [{"index" 1 "function" {"arguments" "{\"ref\":\"custom\"}"}}]])]
+        (is (= [0 0 1 1] (mapv #(get % "index") out)))))
+    (testing "parallel calls omitting index (Gemini) get distinct indices and keep extra_content"
+      (let [out (stream [[{"id" "call_1" "function" {"name" "search_wiki" "arguments" "{\"query\":\"mos\"}"}
+                           "extra_content" {"google" {"thought_signature" "sig1"}}}
+                          {"id" "call_2" "function" {"name" "read_page" "arguments" "{\"ref\":\"law\"}"}}]
+                         [{"id" "call_3" "function" {"name" "read_page" "arguments" "{\"ref\":\"gratian\"}"}}]])]
+        (is (= [0 1 2] (mapv #(get % "index") out)))
+        (is (= "sig1" (get-in (first out) ["extra_content" "google" "thought_signature"])))
+        (is (nil? (get (second out) "extra_content")))))
+    (testing "parallel calls reusing index 0 with distinct ids get remapped, and continuation chunks follow"
+      (let [out (stream [[{"index" 0 "id" "call_1" "function" {"name" "search_wiki" "arguments" "{\"query\":\"mos\"}"}}]
+                         [{"index" 0 "id" "call_2" "function" {"name" "read_page" "arguments" "{\"ref\":"}}]
+                         [{"index" 0 "function" {"arguments" "\"law\"}"}}]])]
+        (is (= [0 1 1] (mapv #(get % "index") out)))))
+    (testing "split id and name chunks stay on the same index"
+      (let [out (stream [[{"index" 0 "id" "call_1"}]
+                         [{"index" 0 "function" {"name" "read_page" "arguments" "{}"}}]])]
+        (is (= [0 0] (mapv #(get % "index") out)))))
+    (testing "parallel calls with neither id nor index allocate distinct slots by name"
+      (let [out (stream [[{"function" {"name" "search_wiki" "arguments" "{\"query\":\"a\"}"}}
+                          {"function" {"name" "read_page" "arguments" "{\"ref\":\"b\"}"}}]])]
+        (is (= [0 1] (mapv #(get % "index") out)))))))
