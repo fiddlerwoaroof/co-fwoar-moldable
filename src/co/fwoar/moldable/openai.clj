@@ -185,5 +185,9 @@
                          (vreset! tc-state st')
                          (on-delta ["toolcall" norm])))
                      (when-let [piece (not-empty (get delta "content"))]
-                       (on-delta ["content" piece]))))
+                       (if (get-in delta ["extra_content" "google" "thought"])
+                         (when-let [s (not-empty (str/replace piece #"^<thought>|</thought>$" ""))]
+                           (on-delta ["reasoning" s]))
+                         (when-let [s (not-empty (str/replace piece #"^</thought>" ""))]
+                           (on-delta ["content" s]))))))
                  (recur it))))))))))
