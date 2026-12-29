@@ -2755,25 +2755,39 @@
   are made in the browser."
   [env source-name {:keys [from relation]}]
   (let [data (fn [] (provided env from relation))
-        rows (fn [] (:rows (data)))]
+        rows (fn [] (:rows (data)))
+        ;; a plain value in a column given a presentation type is a presentation of it, as a query's is
+        cell (fn [types i v]
+               (let [type (nth types i nil) html (views/esc (str v))]
+                 (if (and type (some? v) (not (coll? v))) (views/value-presentation type v html) html)))]
     {:name     source-name
      :from     from
      :relation relation
      :live     (when (:live? (data)) (live-name from relation))
      :text     (str (name relation) " of " (name from))
      :inputs   []
-     :render   (fn [_ _]
+     :render   (fn [_ {:keys [types]}]
                  {:rows (count (rows))
                   :html (str "<table class=\"g-table\"><thead><tr>"
                              (apply str (for [c (:columns (data))] (str "<th>" (views/esc c) "</th>")))
                              "</tr></thead><tbody>"
                              (apply str (for [r (rows)]
-                                          (str "<tr>" (apply str (for [v r] (str "<td>" (views/esc (str v)) "</td>"))) "</tr>")))
+                                          (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (cell types i v) "</td>")) r)) "</tr>")))
                              "</tbody></table>")})
-     :cells    (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv #(views/esc (str %)) r)) (rows))})
+     :cells    (fn [types] {:columns (:columns (data)) :rows (mapv (fn [r] (vec (map-indexed #(cell types %1 %2) r))) (rows))})
      :entities (fn [] [])
      :records  (fn [] {:columns (:columns (data)) :rows (rows)})
-     :data     (fn [_ & _] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
+     :data     (fn [types & _]
+                 {:columns (:columns (data))
+                  :rows (mapv (fn [r]
+                                (vec (map-indexed
+                                      (fn [i v]
+                                        (let [v (plain v) type (nth types i nil)]
+                                          (if (and type (some? v) (not (coll? v)))
+                                            {"object" (str v) "type" (name type) "value" true "text" v}
+                                            v)))
+                                      r)))
+                              (rows))})
      :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))
      :strings  (fn [] (mapv str (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows)))))))}))
 

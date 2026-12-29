@@ -1811,7 +1811,7 @@
            ;; an argument it lacks that says a slot is what the slot holds
            supplied (interact/slot-args specs supplied (if own? (mode-state) (:state @rt)))]
        (if (and (not (::accepted given)) (interact/needs-sheet? cmd supplied))
-         (-> (busy! (accept-values! name cmd (vec supplied) at))
+         (-> (busy! (accept-values! name cmd (interact/named-args given supplied) at))
              (.then (fn [values]
                       (run-command! (interact/accepted-command specs name (vec supplied) values)
                                     (assoc given ::accepted true) at)))

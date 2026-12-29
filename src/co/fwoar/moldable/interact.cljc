@@ -631,6 +631,18 @@
                       (some (fn [[i [_ type]]] (and (= "any" type) (nil? (nth supplied i nil))))
                             (map-indexed vector specs)))))))
 
+(defn named-args
+  "The arguments a command was given with each name in `given` (\"object\", \"target\":
+  what a translator's command says) as what it stands for: what a sheet that asks for
+  the rest shows as held."
+  [given supplied]
+  (mapv (fn [v]
+          (if (and (string? v) (contains? given v))
+            (let [{:keys [object value?]} (presentation (get given v))]
+              (if value? {"value" (str object)} object))
+            v))
+        supplied))
+
 (defn supplied-args
   "The arguments already held for a command as `{arg v}` (strings or tagged
   values) to pass to `/api/ui-accept`. An object given as itself ({\"object\"
