@@ -111,3 +111,18 @@
     (char? x)    (write-string (str x))
     (inst? x)    (write-string (platform/instant-text x))
     :else (throw (ex-info "json: a value that cannot be written" {:value (platform/type-name x)}))))
+
+(defn pretty
+  "`x` as JSON text laid out for reading: an object's keys and a list's items a line
+  each, indented by two; an empty one, and a list of plain values that is short, on its
+  line. The spelling is `write`'s."
+  ([x] (pretty x ""))
+  ([x in]
+   (let [in' (str in "  ")
+         block (fn [open close parts] (str open "\n" (str/join ",\n" (map #(str in' %) parts)) "\n" in close))]
+     (cond
+       (and (map? x) (seq x))
+       (block "{" "}" (for [[k v] x] (str (write-string (key-text k)) ": " (pretty v in'))))
+       (and (sequential? x) (seq x) (or (some coll? x) (> (count (write x)) 60)))
+       (block "[" "]" (map #(pretty % in') x))
+       :else (write x)))))
