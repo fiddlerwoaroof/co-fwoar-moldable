@@ -2755,25 +2755,39 @@
   are made in the browser."
   [env source-name {:keys [from relation]}]
   (let [data (fn [] (provided env from relation))
-        rows (fn [] (:rows (data)))]
+        rows (fn [] (:rows (data)))
+        ;; a plain value in a column given a presentation type is a presentation of it, as a query's is
+        cell (fn [types i v]
+               (let [type (nth types i nil) html (views/esc (str v))]
+                 (if (and type (some? v) (not (coll? v))) (views/value-presentation type v html) html)))]
     {:name     source-name
      :from     from
      :relation relation
      :live     (when (:live? (data)) (live-name from relation))
      :text     (str (name relation) " of " (name from))
      :inputs   []
-     :render   (fn [_ _]
+     :render   (fn [_ {:keys [types]}]
                  {:rows (count (rows))
                   :html (str "<table class=\"g-table\"><thead><tr>"
                              (apply str (for [c (:columns (data))] (str "<th>" (views/esc c) "</th>")))
                              "</tr></thead><tbody>"
                              (apply str (for [r (rows)]
-                                          (str "<tr>" (apply str (for [v r] (str "<td>" (views/esc (str v)) "</td>"))) "</tr>")))
+                                          (str "<tr>" (apply str (map-indexed (fn [i v] (str "<td>" (cell types i v) "</td>")) r)) "</tr>")))
                              "</tbody></table>")})
-     :cells    (fn [_] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv #(views/esc (str %)) r)) (rows))})
+     :cells    (fn [types] {:columns (:columns (data)) :rows (mapv (fn [r] (vec (map-indexed #(cell types %1 %2) r))) (rows))})
      :entities (fn [] [])
      :records  (fn [] {:columns (:columns (data)) :rows (rows)})
-     :data     (fn [_ & _] {:columns (:columns (data)) :rows (mapv (fn [r] (mapv plain r)) (rows))})
+     :data     (fn [types & _]
+                 {:columns (:columns (data))
+                  :rows (mapv (fn [r]
+                                (vec (map-indexed
+                                      (fn [i v]
+                                        (let [v (plain v) type (nth types i nil)]
+                                          (if (and type (some? v) (not (coll? v)))
+                                            {"object" (str v) "type" (name type) "value" true "text" v}
+                                            v)))
+                                      r)))
+                              (rows))})
      :values   (fn [] (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows))))))
      :strings  (fn [] (mapv str (vec (distinct (remove #(or (nil? %) (coll? %)) (map first (rows)))))))}))
 
@@ -3104,7 +3118,7 @@
                   end (loop [i at quoted nil]
                         (if (>= i n)
                           n
-                          (let [c (.charAt html i)]
+                          (let [c (get html i)]
                             (cond quoted                  (recur (inc i) (when-not (= c quoted) quoted))
                                   (or (= c \") (= c \')) (recur (inc i) c)
                                   (= c \>)                i
@@ -3119,14 +3133,15 @@
 
 (defn- attr-span
   "Where an attribute's value is in a tag's attributes (`html` from `at` to `end`)
-  -> [start end] of what is between its quotes, or nil."
+  -> [start end] of what is between its quotes, or nil. (Looked for in the tag alone: in
+  the whole text, an attribute a tag has not is looked for to the end of the document.)"
   [html at end attr]
-  (let [open (str " " attr "=\"")]
-    (when-let [i (str/index-of html open at)]
-      (when (< i end)
-        (let [start (+ i (count open))]
-          (when-let [close (str/index-of html "\"" start)]
-            (when (<= close end) [start close])))))))
+  (let [tag  (subs html at end)
+        open (str " " attr "=\"")]
+    (when-let [i (str/index-of tag open)]
+      (let [start (+ i (count open))]
+        (when-let [close (str/index-of tag "\"" start)]
+          [(+ at start) (+ at close)])))))
 
 (defn identified
   "What a component drew, with the node's :id and :class on its main element:
@@ -3182,7 +3197,7 @@
         (let [depth (max 0 (- depth (closings from (- at (count name) 1))))
               raw?  (contains? #{"script" "style"} name)
               leaf? (or raw? (contains? void-elements name)
-                        (and (> end at) (= \/ (.charAt html (dec end)))))]
+                        (and (> end at) (= \/ (get html (dec end)))))]
           (recur (rest tags)
                  ;; (a script's text is not markup: read on from after its end)
                  (if raw?
@@ -3254,7 +3269,7 @@
   between quotes is a value, whatever it says. Plain string code."
   [html at end]
   (loop [i at quoted nil from -1 acc #{}] ; from: where the name being read began, or -1
-    (let [c    (when (< i end) (.charAt html i))
+    (let [c    (when (< i end) (get html i))
           done (fn [] (if (< -1 from i) (conj acc (subs html from i)) acc))]
       (cond
         (nil? c)                         (done)
@@ -3373,7 +3388,7 @@
                                                (when-let [[a b] (attr-span html at end attr)]
                                                  (off? (subs html a b))))
                                              gadget-attributes))]
-                       (let [close (if (and (> end at) (= \/ (.charAt html (dec end)))) (dec end) end)
+                       (let [close (if (and (> end at) (= \/ (get html (dec end)))) (dec end) end)
                              cls   (attr-span html at end "class")
                              marks (str " data-command-disabled=\"\""
                                         (when-not (names "aria-disabled") " aria-disabled=\"true\"")
@@ -3402,7 +3417,7 @@
   says; an attribute given a value is not it. Plain string code."
   [html at end attr]
   (loop [i at quoted nil from -1] ; from: where the name being read began, or -1
-    (let [c    (when (< i end) (.charAt html i))
+    (let [c    (when (< i end) (get html i))
           hit? (fn [] (and (< -1 from i) (= attr (subs html from i))))]
       (cond
         (nil? c)                         (when (hit?) [from i])

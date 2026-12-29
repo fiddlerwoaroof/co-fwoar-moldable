@@ -230,7 +230,19 @@
                      :ui/layout [:stack {} [:markdown {:as :body :object "ada"}] [:table {:source :toc}]]}
                 html (:html (ui/render {:db db :schema {}} doc {:text (fn [_] "# A\n\n## One\n\n## Two\n")}))]
             (is (str/includes? html "One"))
-            (is (str/includes? html "two"))))))
+            (is (str/includes? html "two"))
+            (is (not (str/includes? html "g-val")) "plain text where no type is said")
+            (testing "whose plain values are presentations where the column says of what"
+              (let [doc  (assoc doc
+                                :ui/types {:word {:isa :value}}
+                                :ui/layout [:stack {} [:markdown {:as :body :object "ada"}]
+                                            [:table {:source :toc :presents [:word :word :word]}]])
+                    snap {:db db :schema {}}
+                    opts {:text (fn [_] "# A\n\n## One\n\n## Two\n")}]
+                (is (re-find #"<td><span class=\"g-val\" data-pt=\"word\" data-pobj=\"One\"" (:html (ui/render snap doc opts))))
+                (is (some #{{"object" "One" "type" "word" "value" true "text" "One"}}
+                          (tree-seq coll? seq (ui/panes snap doc opts)))
+                    "in the pane a port draws too")))))))
     (is (nil? (find-ns 'wiki.ui)))))
 
 (deftest a-list-detail-marks-what-is-chosen
@@ -3308,6 +3320,10 @@
     (is (true? (interact/needs-sheet? cmd ["example-concept"])))
     (is (false? (interact/needs-sheet? cmd ["example-concept" "=hi"])))
     (is (= {"page" "example-concept"} (interact/supplied-args specs ["example-concept"])))
+    (is (= {"page" "example-concept" "note" {"value" "m"}}
+           (interact/supplied-args specs (interact/named-args {"object" pres "target" {:object "m" :value? true}}
+                                                              ["object" "target"])))
+        "a sheet shows what a name stands for, not the name")
     (is (= ["ann" "example-concept" {"value" "note text"}]
            (interact/accepted-command specs "ann" ["example-concept"] {"page" "  " "note" "note text"})))
     (is (= "a=1&b=two%20words" (interact/state-query {"b" "two words" "c" nil "a" "1"})))

@@ -1105,6 +1105,10 @@ img.ui-toolbar-icon {
 .ui-root .g-val {
   border-bottom: 1px dotted var(--ink-faint);
 }
+/* alone in its cell it fills it: the cell is what is pointed at, and dropped on */
+.ui-root td > .g-val:only-child {
+  display: block;
+}
 .ui-root .g-val.ui-sensitive {
   border-bottom-color: transparent;
 }
