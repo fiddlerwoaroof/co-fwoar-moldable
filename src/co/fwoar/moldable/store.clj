@@ -803,6 +803,16 @@
                   p (ui/warnings (:layout d) [:ui/components tag :layout])]
               p))))
 
+(defn saved-file
+  "The file a UI document of that name is saved in (a view's: its component's), or a
+  failure where it is no name."
+  ^File [name]
+  (if-let [tag (view-tag name)]
+    (dir "components" (str tag ".edn"))
+    (if (re-matches name-re (str name))
+      (dir (str name ".edn"))
+      (throw (ex-info "a UI's name is letters, digits, - and _" {:status 400})))))
+
 (defn save!
   "Write a UI document's text to ui/<name>.edn -> {\"name\" \"problems\" n
   \"warnings\" n}. The text must read as a document; one with problems is saved
@@ -814,7 +824,7 @@
     ;; a view document is saved as the composite it stands for
     (let [doc  (ui/parse (str source))
           view (ui/doc->view doc)
-          f    (dir "components" (str tag ".edn"))
+          f    (saved-file name)
           lib  (dissoc (:components (library)) (keyword tag))]
       (.mkdirs (.getParentFile f))
       (spit f (print-composite view))
@@ -822,16 +832,13 @@
        "problems" (+ (count (ui/check doc lib))
                      (count (ui/check-composite [(keyword tag)] (keyword tag) view)))
        "warnings" (count (ui/warnings (:layout view) [(keyword tag) :layout]))})
-    (do
-      (when-not (re-matches name-re (str name))
-        (throw (ex-info "a UI's name is letters, digits, - and _" {:status 400})))
-      (let [doc (ui/parse (str source))
-            f   (dir (str name ".edn"))]
-        (.mkdirs (.getParentFile f))
-        (spit f source)
-        {"name" name
-         "problems" (count (ui/check doc (:components (library))))
-         "warnings" (count (document-warnings doc))}))))
+    (let [f   (saved-file name)
+          doc (ui/parse (str source))]
+      (.mkdirs (.getParentFile f))
+      (spit f source)
+      {"name" name
+       "problems" (count (ui/check doc (:components (library))))
+       "warnings" (count (document-warnings doc))})))
 
 (defn- presented-types
   "Every presentation type a layout's components are told to give their rows
