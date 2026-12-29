@@ -33,6 +33,8 @@
             [co.fwoar.moldable.kept :as kept]
             [co.fwoar.moldable.grid]
             [co.fwoar.moldable.live :as live]
+            [co.fwoar.moldable.outbox :as outbox]
+            [co.fwoar.moldable.outbox-view]
             [co.fwoar.moldable.replay :as replay]
             [co.fwoar.moldable.route :as route]
             [co.fwoar.moldable.routes :as routes]
@@ -1145,16 +1147,12 @@
                                    (say (str count " object" (when (not= 1 count) "s") " of type " type " from " file))))
                           (.catch (fn [e] (say (str "not imported: " (.-message e)))))))
       ;; the graph edited (the :schema and :facts components): the store writes the
-      ;; change, and the UI is drawn again over the graph as it now is
+      ;; change, and the UI is drawn again over the graph as it now is. (What is asked of
+      ;; the store is the effect's request — co.fwoar.moldable.outbox, said once for
+      ;; every side; the browser sends it at once, and is told at once)
       ("schema-set" "schema-remove" "schema-declare" "fact-assert" "fact-retract")
-      (let [form (fn [x] (js->clj (js/JSON.parse (let [t (value-text x)] (if (seq t) t "{}")))))]
-        (-> (dom/post-json (dom/api (if (#{"schema-set" "schema-remove" "schema-declare"} effect) "schema" "facts"))
-                           (case effect
-                             "schema-set"    {:set (form a)}
-                             "schema-remove" {:remove (value-text a)}
-                             "schema-declare" {:declare (form a)}
-                             "fact-assert"   {:assert (assoc (form b) "ref" (value-text a))}
-                             "fact-retract"  {:retract {"ref" (value-text a) "attr" (value-text b) "json" (value-text c)}}))
+      (let [{:strs [route body]} (outbox/request [effect (value-text a) (value-text b) (value-text c)])]
+        (-> (dom/post-json (dom/api route) body)
             (.then (fn [_] (dom/wrote!) (pointer-doc! "") true))
             (.catch (fn [e] (pointer-doc! (str "not done: " (.-message e))) false))))
       ;; one attribute of an object changed from the value it holds to another: the
@@ -1163,16 +1161,13 @@
       "change" (let [value (fn [x] (cond (and (map? x) (:value? x)) (:object x)
                                          (map? x) (:object x)
                                          (and (string? x) (str/starts-with? x "=")) (subs x 1)
-                                         :else x))]
-                 (-> (dom/fetch-json (dom/api "change")
+                                         :else x))
+                     {:strs [route headers body]}
+                     (outbox/request ["change" (plain a) (value b) (value c) (value d) (value e) (value f)])]
+                 (-> (dom/fetch-json (dom/api route)
                                      {:method "POST"
-                                      :headers {"Content-Type" "application/json"
-                                                "Moldable-Scope" (str (plain a))}
-                                      ;; (a move that asks for a value: the attribute it asks
-                                      ;; for, and the value, set with it)
-                                      :body (js/JSON.stringify
-                                             (clj->js (cond-> {:attr (str (value b)) :old (value c) :new (value d)}
-                                                        (seq (str (value e))) (assoc :with {(str (value e)) (value f)}))))})
+                                      :headers (merge {"Content-Type" "application/json"} headers)
+                                      :body (js/JSON.stringify (clj->js body))})
                      ;; (the reader's own write: what its rebuild brings is drawn, not noted)
                      (.then (fn [_] (dom/wrote!) (pointer-doc! "") true))
                      (.catch (fn [e] (pointer-doc! (str "not changed: " (.-message e))) false))))

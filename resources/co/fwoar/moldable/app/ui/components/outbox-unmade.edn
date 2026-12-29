@@ -1,0 +1,16 @@
+;; A change this device made that the server did not take, where there are no two texts to
+;; settle: one it refused, a move, a number. What it was, what the server said, and the two
+;; things that can be done.
+{:doc      "a draft with nothing to put together: what it was, why it was not made, and what can be done with it"
+ :presents :outbox-unmade
+ :title    "Not made"
+ :props    {:object {:type :object :required true :doc "the draft: its id, a plain value"}}
+ :sources  {:what {:from :box :relation :what}
+            :told {:from :box :relation :told}}
+ :layout   [:stack
+            [:outbox {:as :box :draft [:prop :object]}]
+            [:heading {:level 3 :source :what}]
+            [:text {:source :told}]
+            [:actions
+             [:button {:command [:send-again [:prop :object]] :label "Send again" :primary true}]
+             [:button {:command [:discard [:prop :object]] :label "Discard"}]]]}

@@ -1,0 +1,21 @@
+;; The sheet a draft that conflicted is settled in: it :accepts the outbox's command
+;; settle, which lacks the text to send. How each side changed what both began from stays in
+;; sight over the field, which begins with the two put together; what the field holds is
+;; what is sent, and nothing is until the sheet is accepted.
+{:doc     "a draft and what the server holds, put together: the text to send"
+ :accepts {:command :settle :ui :outbox}
+ :title   "Put the two together"
+ :props   {:draft {:type :value :doc "the draft: its id"}
+           :text  {:type :string :doc "the text, as proposed"}}
+ :args    {:text :written}
+ :sources {:yours    {:from :box :relation :yours}
+           :theirs   {:from :box :relation :theirs}
+           :meet     {:from :box :relation :meet}
+           :together {:from :box :relation :together}
+           :written  {:from :sent :relation :value}}
+ :layout  [:stack
+           [:outbox {:as :box :draft [:prop :draft]}]
+           [:differences {:source :yours :label "Your change"}]
+           [:differences {:source :theirs :label "The server's change" :empty "What it was changed from is not known here."}]
+           [:text {:source :meet}]
+           [:field {:as :sent :label "What will be sent" :lines 12 :value [:prop :text] :initial :together}]]}

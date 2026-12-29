@@ -31,7 +31,8 @@
             [co.fwoar.moldable.db :as d]
             [co.fwoar.moldable.json :as json]
             [co.fwoar.moldable.merkle :as merkle]
-            [co.fwoar.moldable.platform :as platform]))
+            [co.fwoar.moldable.platform :as platform]
+            [co.fwoar.moldable.trace :as trace]))
 
 ;; ------------------------------------------------------------- what is said whole
 
@@ -140,6 +141,8 @@
   "What a copy whose version is `version` asks first: {\"path\" \"query\"}."
   [version]
   (let [{:keys [root meta commit chunking]} (read-mark version)]
+    ;; (spec/sync, CatchUp: the copy says what it holds)
+    (trace/emit! {:act "Hello" :root (when (= chunking merkle/chunking) root) :meta meta})
     {"path" "/api/sync"
      "query" (cond-> {"chunking" merkle/chunking}
                (and root (= chunking merkle/chunking)) (assoc "root" root)
@@ -177,13 +180,24 @@
             done  (brought snapshot answer (merkle/difference mine nodes root))]
         (assoc done :tree {:root root :nodes (reachable nodes root)})))))
 
-(defn take-answer
-  "A copy takes an answer of the server's (data): `walking` where it is walking down a
-  tree (what the last step left), `snapshot` what it holds, `version` the mark it holds it
-  at (a difference from another is not taken), `mine` its tree where it has made one (else
-  it is made here, only for a walk). -> one of
-  {:same true :mark}; {:snapshot :mark :tree?} the copy brought; {:ask request :walking};
-  {:whole why} — the copy cannot follow it and asks for the whole."
+(defn- took!
+  "Say which step of CatchUp (spec/sync) taking `answer` was, for the trace: the answer's
+  kind, the root and schema it names (a walk's nodes: those walked to), and what it came
+  to (`out`, take-answer's) — the copy brought, more nodes asked for, or neither."
+  [walking answer out]
+  (let [kind   (get answer "sync")
+        nodes? (and walking (contains? answer "nodes"))
+        of     (if nodes? (:answer walking) answer)]
+    (trace/emit! (cond-> {:act   (cond nodes? "RecvNodes" (= "same" kind) "RecvSame" (= "difference" kind) "RecvDiff"
+                                       (= "walk" kind) "RecvWalk" :else "Recv")
+                          :root  (get of "root") :meta (get of "meta_hash")
+                          :taken (some? (:snapshot out)) :more (some? (:ask out))}
+                   (and (not nodes?) (= "difference" kind)) (assoc :from (get answer "from"))
+                   (:whole out) (assoc :why (:whole out))))
+    out))
+
+(defn- taking
+  "What `take-answer` answers."
   [{:keys [snapshot mine walking version]} answer]
   (let [kind (get answer "sync")
         from (:root (read-mark version))]
@@ -215,6 +229,16 @@
           (step {:snapshot snapshot :answer answer :got {root n}
                  :mine (or mine (merkle/tree (:db snapshot)))})))
       :else {:whole (str "an answer of no kind known: " kind)})))
+
+(defn take-answer
+  "A copy takes an answer of the server's (data): `walking` where it is walking down a
+  tree (what the last step left), `snapshot` what it holds, `version` the mark it holds it
+  at (a difference from another is not taken), `mine` its tree where it has made one (else
+  it is made here, only for a walk). -> one of
+  {:same true :mark}; {:snapshot :mark :tree?} the copy brought; {:ask request :walking};
+  {:whole why} — the copy cannot follow it and asks for the whole."
+  [copy answer]
+  (took! (:walking copy) answer (taking copy answer)))
 
 (defn snapshot-data
   "A snapshot as GET /graph.json writes it (data, for a JSON writer)."

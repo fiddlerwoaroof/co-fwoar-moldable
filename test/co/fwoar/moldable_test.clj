@@ -213,7 +213,7 @@
         (is (contains? (get table "commands") "open"))
         (is (not (contains? (get table "commands") "ask")) "the wiki's commands are not the framework's")))
     (testing "the framework's capabilities, and no application's"
-      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets :opens} (set (keys @ui/capabilities)))))
+      (is (= #{:place :inspect :commands :markdown :markdown-doc :page :import :schema :facts :history :query :query-data :query-presets :opens :outbox} (set (keys @ui/capabilities)))))
     (testing "Markdown is drawn: a piece of text, or the text an object's ref names (GitHub's dialect)"
       (let [draw (fn [layout] (:html (ui/render {:db db :schema {}} {:ui/title "t" :ui/layout layout}
                                                 {:text (fn [ref] (when (= ref "ada") "# Ada\n\n## Works\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Works\n"))})))]
