@@ -169,6 +169,28 @@
           "description" (get function "description" "")
           "input_schema" (or (get function "parameters") {"type" "object" "properties" {}})})))
 
+;; the API takes four cache breakpoints in a request, and refuses one with more
+(def ^:private most-breakpoints 4)
+
+(defn- marks
+  "How many of `messages`' blocks are marked as cache breakpoints."
+  [messages]
+  (count (for [m messages, b (let [c (get m "content")] (when (sequential? c) c)) :when (get b "cache_control")] b)))
+
+(defn- keep-marks
+  "`messages` with only the last `n` of their cache breakpoints: what an earlier one
+  would have cached is the beginning of what a later one does."
+  [messages n]
+  (let [drop-count (volatile! (- (marks messages) n))]
+    (mapv (fn [m]
+            (if (sequential? (get m "content"))
+              (update m "content"
+                      (partial mapv (fn [b] (if (and (get b "cache_control") (pos? @drop-count))
+                                              (do (vswap! drop-count dec) (dissoc b "cache_control"))
+                                              b))))
+              m))
+          messages)))
+
 (def ^:private fallback-beta "server-side-fallback-2026-07-01")
 
 (defn request
@@ -177,6 +199,8 @@
   share the budget here, and a stream has no timeout to keep it short."
   ^MessageCreateParams [{:keys [model messages max-tokens tools extra-body cache-tail]}]
   (let [{:keys [system messages]} (translate messages)
+        room   (- most-breakpoints (if cache-tail 1 0))
+        messages (keep-marks messages room)
         effort (get extra-body "effort" "high")
         b (-> (MessageCreateParams/builder)
               (.model ^String model)
@@ -191,8 +215,10 @@
                                  (.effort (BetaOutputConfig$Effort/of ^String effort))
                                  (.build))))]
     (when (seq system)
-      ;; the conventions and the catalog lead every Ask request: a stable prefix, cached
-      (.system b (JsonValue/from [{"type" "text" "text" system "cache_control" {"type" "ephemeral"}}])))
+      ;; the conventions and the catalog lead every Ask request: a stable prefix, cached —
+      ;; by a breakpoint of its own while there is one to spare, else by the messages' first
+      (.system b (JsonValue/from [(cond-> {"type" "text" "text" system}
+                                    (< (marks messages) room) (assoc "cache_control" {"type" "ephemeral"}))])))
     (when (seq tools)
       (.tools b (JsonValue/from (tool-definitions tools))))
     (when cache-tail
